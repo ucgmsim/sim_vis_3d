@@ -9,7 +9,9 @@ from those two pure functions it holds plain constants, so a reader in another
 language can be checked against it (``schema/svs-format.json`` is generated
 from it).
 
-Format version 2 (DESIGN.md §23 as amended by §26 and §27):
+Format version 2 (DESIGN.md §23 as amended by §26 and §27), and version 3,
+which adds the multi-grid layout of DESIGN.md §32 (``/grids/{grid}/...``, see
+`GRIDS_GROUP`) and otherwise equals version 2:
 
 - One HDF5 file, written with ``libver=LIBVER``, little-endian, with a
   `ATTR_UNITS` attribute on every dataset.
@@ -52,11 +54,16 @@ from numpy.typing import ArrayLike, NDArray
 # File-level constants
 # ==========================================================================
 
-FORMAT_VERSION: Final = 2
+FORMAT_VERSION: Final = 3
 """Version of the store format, stored in root attribute `ATTR_FORMAT_VERSION`.
-Any change a reader must know about bumps it (DESIGN.md §4.1)."""
+Any change a reader must know about bumps it (DESIGN.md §4.1). Version 3 adds
+the multi-grid layout (`GRIDS_GROUP`, DESIGN.md §32); a single-grid store keeps
+the version-2 layout exactly and is written as `FORMAT_VERSION_SINGLE_GRID`."""
 
-READERS_ACCEPT: Final = (2,)
+FORMAT_VERSION_SINGLE_GRID: Final = 2
+"""`ATTR_FORMAT_VERSION` of a single-grid store (the version-2 layout, unchanged)."""
+
+READERS_ACCEPT: Final = (2, 3)
 """Format versions readers accept; they refuse any other."""
 
 FILE_SUFFIX: Final = ".svs.h5"
@@ -143,7 +150,9 @@ value it used in its `ATTR_LAYOUT` (``pyramid_max_values``)."""
 # ==========================================================================
 
 FIELDS: Final = ("mag",)
-"""Stored wavefield fields: the velocity magnitude only."""
+"""Stored wavefield fields: the full vector velocity magnitude
+``mag = sqrt(vx² + vy² + vz²)`` only. No component, horizontal-only or
+vertical-only field is stored anywhere in a store (every grid, every level)."""
 
 DECADES: Final = 4
 """Most decades of the log companding below vref (the floor is never below
@@ -423,6 +432,36 @@ ATTR_COMPRESSION_RATIO: Final = "compression_ratio"
 """Optional root attribute: raw float32 bytes of the three ``.ssi``
 components over the stored bytes of the coded datasets (dimensionless,
 float)."""
+ATTR_LEVEL0_NK: Final = "level0_nk"
+"""Root attribute (and `GRIDS_GROUP` attribute), slab stores only (DESIGN.md
+§32.3, ``prepare --slab-depth-m``): the number K0 >= 1 of level-0 layers
+stored for the volume (k = 0 .. K0 - 1, the layers whose depth below the free
+surface is at most the slab depth: SW4 z for a Cartesian grid, the per-layer
+mean z for a curvilinear one) when volume_finest_level N > 0 (int). Then
+``/vol0/mag``, ``/material/vol0/vs_code`` and `PEAK_LEVEL0` exist with K0
+layers, and levels N and coarser cover the whole grid as without a slab; the
+layout's ``level0_nk`` equals K0. Absent: no slab (level 0 is stored for the
+whole grid if N = 0, not at all otherwise). Readers use level 0 where it
+exists and the finest other level elsewhere."""
+ATTR_SLAB_DEPTH_M: Final = "slab_depth_m"
+"""Root (and `GRIDS_GROUP`) attribute, with `ATTR_LEVEL0_NK`: the depth of the
+deepest level-0 layer stored (m, SW4 z, mean z if curvilinear): the slab depth
+actually achieved, at most the requested one (float)."""
+ATTR_GRID_COUNT: Final = "grid_count"
+"""Root attribute, multi-grid stores only (format 3): the number of
+``/grids/{grid}`` groups, grid 0 the top grid and grid numbers increasing
+downwards (int >= 2). Its presence is what makes a store multi-grid: the
+root's shape, levels, layout, spacing, origin, curvilinear flag and
+volume_finest_level then describe grid 0 (which owns the surface datasets),
+and ``/vol{L}/mag``, ``/peak/mag`` and ``/material/vol{L}/vs_code`` are absent
+(each grid has its own under ``/grids/{grid}``)."""
+ATTR_INTERFACE_LAYER: Final = "interface_layer"
+"""Root attribute, multi-grid stores only: which grid keeps the node layer
+SW4 writes in both grids at an interface (str, `INTERFACE_LAYER_UPPER`)."""
+INTERFACE_LAYER_UPPER: Final = "upper"
+"""`ATTR_INTERFACE_LAYER` value: the upper (finer, shallower) grid keeps the
+shared layer as its last layer; the lower grid's first source layer is
+dropped (`ATTR_SOURCE_K_DROPPED`), so stacked grids store each depth once."""
 ATTR_VOLUME_FINEST_LEVEL: Final = "volume_finest_level"
 """Optional root attribute: the finest pyramid level N stored for the volume
 (int, 0 <= N < levels; absent means 0, DESIGN.md §31). ``/vol{L}/mag`` exists
@@ -494,7 +533,8 @@ be partial). There is no t = 0 frame."""
 
 VOLUME: Final = "/vol{level}/{field}"
 """Dataset ``(nt, ni_L, nj_L, nkv_L)`` u1, coded: the field at pyramid level
-L, every level at full depth (``nkv_L = nk_L``). With time_aggregate ``max``
+L, every level at full depth (``nkv_L = nk_L``) except level 0 of a store with
+a shallow slab (`ATTR_LEVEL0_NK`), which holds layers k < level0_nk only. With time_aggregate ``max``
 frame n is the per-node maximum over its window of SW4 frames, taken on the
 ``.ssi``'s nodes before the decimation and the pyramid."""
 
@@ -507,6 +547,11 @@ PEAK: Final = "/peak/{field}"
 frames of the field at the volume's finest level N
 (`ATTR_VOLUME_FINEST_LEVEL`, level 0 when absent), the block mean of the
 level-0 peaks with level N's factors."""
+
+PEAK_LEVEL0: Final = "/peak/{field}_level0"
+"""Dataset ``(ni, nj, nk_slab)`` u1, coded, slab stores only (`ATTR_LEVEL0_NK`,
+nk_slab = level0_nk): the level-0 per-node peaks of the slab layers k < nk_slab
+(factors (1, 1, 1)); `PEAK` keeps the whole grid at level N."""
 
 SURFACE_PEAK: Final = "/peak/surface_{field}"
 """Dataset ``(ni, nj)`` u1, coded: the same on the free surface."""
@@ -563,8 +608,9 @@ pyramid with the wavefield's factors, the block mean of log10 Vs, stored as
 Vs (m/s). Float-material stores only (written before DESIGN.md §31)."""
 
 MATERIAL_VS_CODE: Final = "/material/vol{level}/vs_code"
-"""Dataset ``(ni_L, nj_L, nk_L)`` u1 zstd, chunked like the volume
-(`PEAK_CHUNK`), for N <= L < levels (N = `ATTR_VOLUME_FINEST_LEVEL`): the Vs
+"""Dataset ``(ni_L, nj_L, nkv_L)`` u1 zstd, chunked like the volume
+(`PEAK_CHUNK`), for N <= L < levels (N = `ATTR_VOLUME_FINEST_LEVEL`) and for
+level 0 over the slab layers k < level0_nk of a slab store (`ATTR_LEVEL0_NK`): the Vs
 pyramid (block mean of log10 Vs with the wavefield's factors) as
 `vs_encode` codes, with attributes `MATERIAL_ATTRS` (min and max are the
 code range, the same on every Vs code dataset; p1 and p99 are over the
@@ -643,6 +689,122 @@ GRID_LAYER_WEIGHT: Final = "/grid/layer_weight"
 weight w(k) of the separable fit z(i, j, k) = layer_depth(k) - (e(i, j) - mean e) w(k),
 e = surface elevation (least squares over (i, j) per layer; 1 at k = 0, 0 at a
 flat bottom). The viewer displaces index space by it to draw the relief."""
+
+# ==========================================================================
+# Multi-grid stores (format 3, DESIGN.md §32)
+# ==========================================================================
+
+GRIDS_GROUP: Final = "/grids/{grid}"
+"""Group of one grid of a multi-grid store (`ATTR_GRID_COUNT`), ``{grid}`` =
+0 (the top grid) ... grid_count - 1, increasing downwards. It carries
+`GRID_ATTRS` (and `STATS_KEY` statistics of the grid's level-0 peaks) and holds
+the grid's wavefield, peak and Vs-code pyramids at its own spacing, node
+counts and lateral window; chunk tables are at ``/index/grids/{grid}/...``.
+Stored node (i, j, k) of a grid's level 0 sits at SW4 (x, y, z) =
+``origin_m + (i, j, k) h_m`` (z nominal for a curvilinear grid; level L node n
+at level-0 index ``f n + (f - 1) / 2`` as for the root pyramid)."""
+
+GRIDS_VOLUME: Final = "/grids/{grid}/vol{level}/{field}"
+"""Dataset ``(nt, ni_L, nj_L, nkv_L)`` u1 of one grid: as `VOLUME`, with the
+grid's own levels ``volume_finest_level <= L < levels`` and level 0 over its
+slab when the group has `ATTR_LEVEL0_NK` (group attributes)."""
+
+GRIDS_PEAK_LEVEL0: Final = "/grids/{grid}/peak/{field}_level0"
+"""Dataset ``(ni_g, nj_g, nk_slab_g)`` u1: as `PEAK_LEVEL0`, for a grid whose group
+has `ATTR_LEVEL0_NK`."""
+
+GRIDS_PEAK: Final = "/grids/{grid}/peak/{field}"
+"""Dataset ``(ni_N, nj_N, nk_N)`` u1: as `PEAK`, at the grid's own
+volume_finest_level."""
+
+GRIDS_MATERIAL_VS_CODE: Final = "/grids/{grid}/material/vol{level}/vs_code"
+"""Dataset ``(ni_L, nj_L, nk_L)`` u1: as `MATERIAL_VS_CODE`, for one grid. Every
+grid and `MATERIAL_VS_SURFACE_CODE` share one code range (min, max), so Vs
+colours agree across grids."""
+
+GRIDS_LAYER_DEPTH_M: Final = "/grids/{grid}/grid/layer_depth_m"
+"""Dataset ``(nk,)`` f32, m, curvilinear grids only: as `GRID_LAYER_DEPTH_M`
+for this grid, d(k) of the separable fit z = d(k) - (e - mean e) w(k), with e
+the dataset the group attribute `ATTR_SURFACE_ELEVATION` names."""
+
+GRIDS_LAYER_WEIGHT: Final = "/grids/{grid}/grid/layer_weight"
+"""Dataset ``(nk,)`` f32, curvilinear grids only: w(k) of that fit."""
+
+GRIDS_SURFACE_ELEVATION_M: Final = "/grids/{grid}/grid/surface_elevation_m"
+"""Dataset ``(ni, nj)`` f32, m, curvilinear grids below the top grid only:
+e = -z of the grid's own first source layer (its upper interface) at its
+level-0 nodes. Grid 0 refers to `GRID_SURFACE_ELEVATION_M` instead."""
+
+ATTR_SW4_GRID_INDEX: Final = "sw4_grid_index"
+"""`GRIDS_GROUP` attribute: SW4's index of the grid (0 = coarsest, deepest) (int)."""
+ATTR_SOURCE_INDEX_START: Final = "source_index_start"
+"""`GRIDS_GROUP` attribute: SW4's global 1-based (i, j, k) of the first source
+node used (k after `ATTR_SOURCE_K_DROPPED`) (int[3])."""
+ATTR_SOURCE_K_DROPPED: Final = "source_k_dropped"
+"""`GRIDS_GROUP` attribute: source layers dropped at the grid's top: 1 for a
+grid below another (its first layer is the upper grid's last,
+`INTERFACE_LAYER_UPPER`), 0 for grid 0 (int)."""
+ATTR_Z_FIRST_M: Final = "z_first_m"
+"""`GRIDS_GROUP` attribute, Cartesian grids only: SW4 z of the first stored
+level-0 layer (m, origin_m[2])."""
+ATTR_Z_LAST_M: Final = "z_last_m"
+"""`GRIDS_GROUP` attribute, Cartesian grids only: SW4 z of the last stored
+level-0 layer, ``z_first_m + (nk - 1) h_m`` (m)."""
+ATTR_DEPTH_TOP_M: Final = "depth_top_m"
+"""`GRIDS_GROUP` attribute: SW4 z of the grid's upper bound (m): the interface
+with the grid above (exclusive), or the nominal top (origin z) for grid 0."""
+ATTR_DEPTH_BOTTOM_M: Final = "depth_bottom_m"
+"""`GRIDS_GROUP` attribute: SW4 z of the grid's lower bound (m, inclusive):
+the interface with the grid below, or the deepest source layer for the last
+grid. Grid n owns depths depth_top_m < z <= depth_bottom_m (grid 0 also every
+z above), so the grids tile depth exactly once; depth_top_m of grid n + 1
+equals depth_bottom_m of grid n. Inside a Cartesian grid z maps to level-0
+layer clamp(round((z - z_first_m) / h_m), 0, nk - 1); inside a curvilinear
+grid to the nearest layer of the separable fit (`GRIDS_LAYER_DEPTH_M`)."""
+ATTR_SURFACE_ELEVATION: Final = "surface_elevation"
+"""`GRIDS_GROUP` attribute, curvilinear grids only: the path of the (ni, nj)
+elevation e of the grid's layer fit (str): `GRID_SURFACE_ELEVATION_M` for grid
+0, `GRIDS_SURFACE_ELEVATION_M` of the grid otherwise."""
+ATTR_LAYER_FIT_ERROR_M: Final = "layer_fit_max_error_m"
+"""`GRIDS_GROUP` attribute, curvilinear grids only: the largest |z - fit| over
+the grid's level-0 nodes (m)."""
+ATTR_TOP_SURFACE_FIT_ERROR_M: Final = "top_surface_fit_max_error_m"
+"""`GRIDS_GROUP` attribute, curvilinear grids below grid 0 only: the largest
+|z - fit| when the fit uses the top grid's free-surface elevation sampled at
+this grid's nodes instead of its own e (m; NaN when the nodes do not
+coincide). Small values mean one surface describes every curvilinear grid."""
+
+GRID_ATTRS: Final = (
+    ATTR_SW4_GRID_INDEX,
+    "h_m",
+    "source_h_m",
+    "source_factors",
+    "shape",
+    "origin_m",
+    "curvilinear",
+    "levels",
+    ATTR_VOLUME_FINEST_LEVEL,
+    "layout",
+    ATTR_SOURCE_INDEX_START,
+    ATTR_SOURCE_K_DROPPED,
+    ATTR_DEPTH_TOP_M,
+    ATTR_DEPTH_BOTTOM_M,
+    "input_tolerance_m_s",
+)
+"""Attributes every `GRIDS_GROUP` carries (the root's names mean the same for
+the grid: ``h_m`` its stored level-0 spacing after decimation, ``shape`` its
+level-0 node counts, ``layout`` its pyramid)."""
+
+GRID_ATTRS_OPTIONAL: Final = (
+    ATTR_LEVEL0_NK,
+    ATTR_SLAB_DEPTH_M,
+    ATTR_Z_FIRST_M,
+    ATTR_Z_LAST_M,
+    ATTR_SURFACE_ELEVATION,
+    ATTR_LAYER_FIT_ERROR_M,
+    ATTR_TOP_SURFACE_FIT_ERROR_M,
+)
+"""`GRIDS_GROUP` attributes present for Cartesian or curvilinear grids only."""
 
 # ==========================================================================
 # Display (DESIGN.md §7, §26.3)
@@ -867,7 +1029,16 @@ LINE_NAME_UTF8: Final = "/context/lines/{line_kind}/name_utf8"
 # Dataset tables, for checking writers and non-Python readers
 # ==========================================================================
 
-CODED_DATASETS: Final = (VOLUME, SURFACE, PEAK, SURFACE_PEAK)
+CODED_DATASETS: Final = (
+    VOLUME,
+    SURFACE,
+    PEAK,
+    SURFACE_PEAK,
+    PEAK_LEVEL0,
+    GRIDS_VOLUME,
+    GRIDS_PEAK,
+    GRIDS_PEAK_LEVEL0,
+)
 """Path templates of the coded (u1, zstd, chunk-tabled) datasets."""
 
 DATASET_DTYPES: Final = {
@@ -884,6 +1055,14 @@ DATASET_DTYPES: Final = {
     GRID_SURFACE_ELEVATION_M: "<f4",
     GRID_LAYER_DEPTH_M: "<f4",
     GRID_LAYER_WEIGHT: "<f4",
+    PEAK_LEVEL0: "|u1",
+    GRIDS_VOLUME: "|u1",
+    GRIDS_PEAK: "|u1",
+    GRIDS_PEAK_LEVEL0: "|u1",
+    GRIDS_MATERIAL_VS_CODE: "|u1",
+    GRIDS_LAYER_DEPTH_M: "<f4",
+    GRIDS_LAYER_WEIGHT: "<f4",
+    GRIDS_SURFACE_ELEVATION_M: "<f4",
     LUT: "|u1",
     SEGMENT_QUAD_VERTICES_KM: "<f4",
     SEGMENT_TRIANGLES: "<u4",
@@ -929,6 +1108,14 @@ DATASET_UNITS: Final = {
     GRID_SURFACE_ELEVATION_M: UNITS_METRES,
     GRID_LAYER_DEPTH_M: UNITS_METRES,
     GRID_LAYER_WEIGHT: UNITS_DIMENSIONLESS,
+    PEAK_LEVEL0: UNITS_VELOCITY,
+    GRIDS_VOLUME: UNITS_VELOCITY,
+    GRIDS_PEAK: UNITS_VELOCITY,
+    GRIDS_PEAK_LEVEL0: UNITS_VELOCITY,
+    GRIDS_MATERIAL_VS_CODE: UNITS_VELOCITY,
+    GRIDS_LAYER_DEPTH_M: UNITS_METRES,
+    GRIDS_LAYER_WEIGHT: UNITS_DIMENSIONLESS,
+    GRIDS_SURFACE_ELEVATION_M: UNITS_METRES,
     LUT: UNITS_DIMENSIONLESS,
     SEGMENT_QUAD_VERTICES_KM: UNITS_KM,
     SEGMENT_TRIANGLES: UNITS_DIMENSIONLESS,
@@ -993,6 +1180,21 @@ ATTR_TYPES: Final[Mapping[str, str]] = {
     ATTR_PREPARE_OPTIONS: "json",
     ATTR_COMPRESSION_RATIO: "float",
     ATTR_VOLUME_FINEST_LEVEL: "int",
+    ATTR_GRID_COUNT: "int",
+    ATTR_INTERFACE_LAYER: "str",
+    ATTR_LEVEL0_NK: "int",
+    ATTR_SLAB_DEPTH_M: "float",
+    # Group attributes: /grids/{grid} (others as the root's).
+    ATTR_SW4_GRID_INDEX: "int",
+    ATTR_SOURCE_INDEX_START: "int[3]",
+    ATTR_SOURCE_K_DROPPED: "int",
+    ATTR_Z_FIRST_M: "float",
+    ATTR_Z_LAST_M: "float",
+    ATTR_DEPTH_TOP_M: "float",
+    ATTR_DEPTH_BOTTOM_M: "float",
+    ATTR_SURFACE_ELEVATION: "str",
+    ATTR_LAYER_FIT_ERROR_M: "float",
+    ATTR_TOP_SURFACE_FIT_ERROR_M: "float",
     # Group attributes: /stats and /display.
     STATS_KEY: "float",
     SURFACE_STATS_KEY: "float",
@@ -1042,11 +1244,19 @@ DATASET_SHAPES: Final[Mapping[str, tuple[str | int, ...]]] = {
     FRAME_MAX: ("nt",),
     MATERIAL: ("ni", "nj", "nk"),
     MATERIAL_VS_LEVEL: ("ni_L", "nj_L", "nk_L"),
-    MATERIAL_VS_CODE: ("ni_L", "nj_L", "nk_L"),
+    MATERIAL_VS_CODE: ("ni_L", "nj_L", "nkv_L"),
+    PEAK_LEVEL0: ("ni", "nj", "nk_slab"),
     MATERIAL_VS_SURFACE_CODE: ("ni", "nj"),
     GRID_SURFACE_ELEVATION_M: ("ni", "nj"),
     GRID_LAYER_DEPTH_M: ("nk",),
     GRID_LAYER_WEIGHT: ("nk",),
+    GRIDS_VOLUME: ("nt", "ni_gL", "nj_gL", "nkv_gL"),
+    GRIDS_PEAK: ("ni_gN", "nj_gN", "nk_gN"),
+    GRIDS_PEAK_LEVEL0: ("ni_g", "nj_g", "nk_slab_g"),
+    GRIDS_MATERIAL_VS_CODE: ("ni_gL", "nj_gL", "nkv_gL"),
+    GRIDS_LAYER_DEPTH_M: ("nk_g",),
+    GRIDS_LAYER_WEIGHT: ("nk_g",),
+    GRIDS_SURFACE_ELEVATION_M: ("ni_g", "nj_g"),
     LUT: LUT_SHAPE,
     SEGMENT_QUAD_VERTICES_KM: ("4*Nc", 3),
     SEGMENT_TRIANGLES: ("2*Nc", 3),
@@ -1084,4 +1294,8 @@ extents of the volume.s finest level N; ``Nc`` occupied cells of a
 segment; ``nr`` slip frames; ``nm`` moment-rate samples; ``nlines``
 isochrone polylines and ``P`` their vertices, per segment; ``npl`` context
 places and ``nbp`` their name bytes; ``nf`` features, ``nv`` vertices and
-``nbl`` name bytes of one context line kind."""
+``nbl`` name bytes of one context line kind; ``ni_g``, ``nj_g``, ``nk_g`` a
+grid's level-0 node counts (its ``shape`` attribute), ``ni_gL`` ... its level-L
+extents with its own factors and ``ni_gN`` ... those at its own
+volume_finest_level; ``nkv_gL`` as ``nkv_L`` with the grid's layout; ``nk_slab``
+and ``nk_slab_g`` the root's and a grid's `ATTR_LEVEL0_NK`."""

@@ -670,9 +670,11 @@ def coded_store(
     fields: fake_rupture.FakeFields,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Prepared:
-    """The default fake case in the §31 default form (volume and Vs from level 1)."""
+    """The default fake case in the §31 form (volume and Vs from level 1, no slab)."""
     out = tmp_path_factory.mktemp("coded") / "case.svs.h5"
-    return run_prepare(fake_case, out, fields=fields, volume_finest_level=1)
+    return run_prepare(
+        fake_case, out, fields=fields, volume_finest_level=1, slab_depth_m=0.0
+    )
 
 
 def test_volume_finest_level_layout(coded_store: Prepared, store: Prepared) -> None:

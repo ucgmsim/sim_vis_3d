@@ -1,4 +1,4 @@
-"""SW4 ``ssioutput`` files (``*.ssi``): the 3D wavefield of SW4's top grid.
+"""SW4 ``ssioutput`` files (``*.ssi``): the 3D wavefield of SW4's grids.
 
 The layout, from ``ESSI3D.C`` and ``ESSI3DHDF5.C`` and checked against the
 test case's files (``sw4_case/README.md`` A.1):
@@ -21,6 +21,20 @@ test case's files (``sw4_case/README.md`` A.1):
 
 Frame n (0-based) is SW4 step (n + 1) x dumpInterval, which the file does not
 record (`frame_times`).
+
+**All grids** (``ssioutput grids=all``, ucgmsim/sw4 PR 49, SW4 user guide
+"ssioutput"): the root datasets still hold the top grid, and every other grid
+g is a group ``grid<g>`` holding the same dataset names at its own shape and
+chunks. The root carries ``number of grids``, ``grids`` (SW4 indices,
+ascending, 0 = coarsest and deepest), ``top grid`` and ``grid layout``; each
+grid (the root for the top grid, the group otherwise) carries ``grid index``,
+``grid spacing``, ``index start`` (global 1-based (i, j, k) of element
+[0, 0, 0]), ``index count``, ``origin`` (SW4 x, y, z of that element, nominal z
+when curvilinear), ``curvilinear`` and, for Cartesian grids, ``z first`` and
+``z last``. Every numeric attribute is a 1-D array. Interface layers are
+written in both neighbouring grids. With ``mode=mag`` the three components
+are replaced by one dataset ``mag ijk layout`` of |u|. `SsiFile.grids` lists
+the grids top first, downwards; a plain top-grid file is the one-grid case.
 """
 
 import math
@@ -38,6 +52,9 @@ from numpy.typing import NDArray
 COMPONENT_DATASETS = ("vel_0 ijk layout", "vel_1 ijk layout", "vel_2 ijk layout")
 """SW4's dataset names of the x, y and z components."""
 
+MAG_DATASET = "mag ijk layout"
+"""SW4's dataset of |u| written by ``ssioutput mode=mag`` instead of the components."""
+
 Z_COORDINATES = "z coordinates"
 """SW4's dataset of curvilinear node depths, present only with topography."""
 
@@ -53,6 +70,40 @@ HEADER_DATASETS = (
 
 FILTER_NAMES = {32013: "H5Z-ZFP", 32017: "SZ", 1: "deflate", 4: "szip"}
 """Names of the HDF5 filters SW4 can compress ``.ssi`` files with, for errors."""
+
+
+@dataclass(frozen=True)
+class SsiGrid:
+    """One grid of an ``.ssi`` file."""
+
+    position: int
+    """Position in `SsiFile.grids`: 0 for the top grid, increasing downwards."""
+    sw4_index: int | None
+    """SW4's grid index (0 = coarsest, deepest); None in a plain top-grid file."""
+    group: str
+    """HDF5 group of its datasets: ``"/"`` for the top grid, else ``"/grid<g>"``."""
+    h_m: float
+    """Node spacing (m)."""
+    shape: tuple[int, int, int, int]
+    """``(nt, ni, nj, nk)``."""
+    chunks: tuple[int, int, int, int] | None
+    """Chunk shape, or None if contiguous."""
+    index_start: tuple[int, int, int]
+    """Global 1-based (i, j, k) of element [0, 0, 0] in SW4's grid."""
+    origin_m: tuple[float, float, float]
+    """SW4 (x, y, z) of element [0, 0, 0] (m); nominal z if curvilinear."""
+    curvilinear: bool
+    """Whether the grid is curvilinear (its node z are in ``z coordinates``)."""
+    z_first_m: float | None
+    """z of the first layer written (m), Cartesian grids only."""
+    z_last_m: float | None
+    """z of the last layer written (m), Cartesian grids only."""
+
+    @property
+    def nodes(self) -> tuple[int, int, int]:
+        """``(ni, nj, nk)``."""
+        _, ni, nj, nk = self.shape
+        return ni, nj, nk
 
 
 @dataclass(frozen=True)
@@ -81,6 +132,8 @@ class SsiHeader:
     """HDF5 filter ids of the component datasets, in pipeline order."""
     has_z_coordinates: bool
     """Whether the file has curvilinear node depths (topography)."""
+    mode: str = "vel"
+    """``vel`` (three components) or ``mag`` (|u| only, ``ssioutput mode=mag``)."""
 
 
 def frame_times(header: SsiHeader, dump_interval: int) -> NDArray[np.float64]:
@@ -161,6 +214,22 @@ def zfp_accuracy(cd_values: Sequence[int]) -> float:
     return math.ldexp(1.0, mode - low + _ZFP_MIN_EXP)
 
 
+def _attr(obj: h5py.Group, name: str) -> NDArray:
+    """A numeric attribute as a 1-D array (SW4 writes them as arrays)."""
+    return np.atleast_1d(np.asarray(obj.attrs[name]))
+
+
+def _dataset_tolerance(dataset: h5py.Dataset) -> float:
+    """The `zfp_accuracy` of a dataset's H5Z-ZFP filter; 0 without one."""
+    plist = dataset.id.get_create_plist()
+    tolerance = 0.0
+    for n in range(plist.get_nfilters()):
+        code, _, values, _ = plist.get_filter(n)
+        if code == ZFP_FILTER_ID:
+            tolerance = max(tolerance, zfp_accuracy(values))
+    return tolerance
+
+
 def _check_filters(dataset: h5py.Dataset, path: Path) -> tuple[int, ...]:
     """The dataset's filter ids; raise a clear error if HDF5 lacks one."""
     plist = dataset.id.get_create_plist()
@@ -222,18 +291,50 @@ class SsiFile:
         )
         try:
             self.header = self._read_header()
-            self._datasets = [self._handle[name] for name in COMPONENT_DATASETS]
+            self.grids = self._read_grids()
+            """The grids, top first and downwards (one for a plain top-grid file)."""
+            self._datasets = [
+                [self._handle[name] for name in self.data_paths(grid.position)]
+                for grid in self.grids
+            ]
             self._probe()
         except BaseException:
             self._handle.close()
             raise
 
+    @property
+    def mode(self) -> str:
+        """``vel`` (three components) or ``mag`` (|u| only)."""
+        return self.header.mode
+
+    @property
+    def all_grids(self) -> bool:
+        """Whether the file was written with ``grids=all``."""
+        return "number of grids" in self._handle.attrs
+
+    def data_paths(self, grid: int = 0) -> list[str]:
+        """The wavefield datasets of a grid: three components, or ``mag``.
+
+        Parameters
+        ----------
+        grid : int, optional
+            Position in `grids`.
+
+        Returns
+        -------
+        list[str]
+            Absolute HDF5 paths.
+        """
+        group = "" if grid == 0 else self.grids[grid].group
+        names = (MAG_DATASET,) if self.mode == "mag" else COMPONENT_DATASETS
+        return [f"{group}/{name}" for name in names]
+
     def _read_header(self) -> SsiHeader:
-        """Read and check the header datasets and the component layout."""
+        """Read and check the header datasets and the top grid's data layout."""
+        mode = "mag" if MAG_DATASET in self._handle else "vel"
+        data_names = (MAG_DATASET,) if mode == "mag" else COMPONENT_DATASETS
         missing = [
-            name
-            for name in (*HEADER_DATASETS, *COMPONENT_DATASETS)
-            if name not in self._handle
+            name for name in (*HEADER_DATASETS, *data_names) if name not in self._handle
         ]
         if missing:
             raise ValueError(
@@ -243,7 +344,7 @@ class SsiFile:
             name: np.asarray(self._handle[name][()], dtype=np.float64)
             for name in HEADER_DATASETS
         }
-        components = [self._handle[name] for name in COMPONENT_DATASETS]
+        components = [self._handle[name] for name in data_names]
         shapes = {dataset.shape for dataset in components}
         if len(shapes) != 1 or len(components[0].shape) != 4:
             raise ValueError(
@@ -263,11 +364,102 @@ class SsiFile:
             chunks=None if chunks is None else _four(chunks),
             filters=next(_check_filters(dataset, self.path) for dataset in components),
             has_z_coordinates=Z_COORDINATES in self._handle,
+            mode=mode,
         )
+
+    def _grid(self, position: int, group: h5py.Group, top: bool) -> SsiGrid:
+        """One grid of an all-grid file from its attributes and datasets."""
+        names = (MAG_DATASET,) if self.mode == "mag" else COMPONENT_DATASETS
+        missing = [name for name in names if name not in group]
+        if missing:
+            raise ValueError(f"{self.path}:{group.name} lacks {', '.join(missing)}.")
+        datasets = [group[name] for name in names]
+        shapes = {dataset.shape for dataset in datasets}
+        if len(shapes) != 1 or len(datasets[0].shape) != 4:
+            raise ValueError(
+                f"{self.path}:{group.name}'s data are not 4-D of one shape: {sorted(shapes)}."
+            )
+        for dataset in datasets:
+            _check_filters(dataset, self.path)
+        if datasets[0].shape[0] != self.header.shape[0]:
+            raise ValueError(
+                f"{self.path}:{group.name} has {datasets[0].shape[0]} frames, the top"
+                f" grid {self.header.shape[0]}."
+            )
+        curvilinear = bool(_attr(group, "curvilinear")[0])
+        if curvilinear and Z_COORDINATES not in group:
+            raise ValueError(f"{self.path}:{group.name} is curvilinear without z.")
+        start = _attr(group, "index start")
+        count = _attr(group, "index count")
+        origin = _attr(group, "origin").astype(np.float64)
+        shape = _four(datasets[0].shape)
+        if tuple(int(c) for c in count) != shape[1:]:
+            raise ValueError(
+                f"{self.path}:{group.name} index count {count} is not its shape {shape}."
+            )
+        chunks = datasets[0].chunks
+        return SsiGrid(
+            position=position,
+            sw4_index=int(_attr(group, "grid index")[0]),
+            group="/" if top else group.name,
+            h_m=float(_attr(group, "grid spacing")[0]),
+            shape=shape,
+            chunks=None if chunks is None else _four(chunks),
+            index_start=(int(start[0]), int(start[1]), int(start[2])),
+            origin_m=(float(origin[0]), float(origin[1]), float(origin[2])),
+            curvilinear=curvilinear,
+            z_first_m=None if curvilinear else float(_attr(group, "z first")[0]),
+            z_last_m=None if curvilinear else float(_attr(group, "z last")[0]),
+        )
+
+    def _read_grids(self) -> list[SsiGrid]:
+        """Every grid, top first and downwards."""
+        header, handle = self.header, self._handle
+        if "number of grids" not in handle.attrs:
+            nk = header.shape[3]
+            x0, y0, z0 = header.origin_m
+            h = header.h_m
+            flat = not header.has_z_coordinates
+            return [
+                SsiGrid(
+                    position=0,
+                    sw4_index=None,
+                    group="/",
+                    h_m=h,
+                    shape=header.shape,
+                    chunks=header.chunks,
+                    index_start=(round(x0 / h) + 1, round(y0 / h) + 1, 1),
+                    origin_m=header.origin_m,
+                    curvilinear=header.has_z_coordinates,
+                    z_first_m=z0 if flat else None,
+                    z_last_m=z0 + (nk - 1) * h if flat else None,
+                )
+            ]
+        indices = [int(g) for g in _attr(handle, "grids")]
+        top = int(_attr(handle, "top grid")[0])
+        if top not in indices or len(indices) != int(
+            _attr(handle, "number of grids")[0]
+        ):
+            raise ValueError(
+                f"{self.path}'s grid attributes are inconsistent: grids {indices},"
+                f" top grid {top}."
+            )
+        grids = [self._grid(0, handle, top=True)]
+        if grids[0].sw4_index != top:
+            raise ValueError(
+                f"{self.path}'s root grid index is not the top grid {top}."
+            )
+        lower = sorted((g for g in indices if g != top), reverse=True)
+        for position, g in enumerate(lower, start=1):
+            name = f"grid{g}"
+            if name not in handle:
+                raise ValueError(f"{self.path} lists grid {g} but has no group {name}.")
+            grids.append(self._grid(position, handle[name], top=False))
+        return grids
 
     def _probe(self) -> None:
         """Decode one value, so a filter that cannot decode the file fails here."""
-        dataset = self._datasets[0]
+        dataset = self._datasets[0][0]
         if dataset.size:
             try:
                 dataset[0, 0, 0, 0]
@@ -289,6 +481,8 @@ class SsiFile:
         i: slice = slice(None),
         j: slice = slice(None),
         k: slice = slice(None),
+        *,
+        grid: int = 0,
     ) -> NDArray[np.float32]:
         """Read a box of one component over a range of frames.
 
@@ -300,6 +494,8 @@ class SsiFile:
             Frames to read.
         i, j, k : slice, optional
             Node ranges along SW4 x, y and z; all by default.
+        grid : int, optional
+            Position in `grids` (0, the top grid, by default).
 
         Returns
         -------
@@ -310,42 +506,123 @@ class SsiFile:
         ------
         IndexError
             If `component` is not 0, 1 or 2.
+        ValueError
+            If the file holds only the magnitude (``mode=mag``).
         """
+        if self.mode == "mag":
+            raise ValueError(f"{self.path} holds |u| only (mode=mag), no components.")
         if component not in (0, 1, 2):
             raise IndexError(f"An SW4 component is 0, 1 or 2, not {component}.")
-        values = self._datasets[component][frames, i, j, k]
+        values = self._datasets[grid][component][frames, i, j, k]
         return np.asarray(values, dtype=np.float32)
 
-    def input_tolerance(self) -> float:
-        """The absolute error bound of the components (m/s for velocity).
+    def read_data(
+        self,
+        frames: slice,
+        i: slice = slice(None),
+        j: slice = slice(None),
+        k: slice = slice(None),
+        *,
+        grid: int = 0,
+    ) -> list[NDArray[np.float32]]:
+        """Read a box of every wavefield dataset of a grid.
+
+        Parameters
+        ----------
+        frames : slice
+            Frames to read.
+        i, j, k : slice, optional
+            Node ranges along SW4 x, y and z; all by default.
+        grid : int, optional
+            Position in `grids`.
+
+        Returns
+        -------
+        list[NDArray[np.float32]]
+            The three components (``vel``) or the one magnitude (``mag``),
+            ``(nf, ni', nj', nk')`` each.
+        """
+        return [
+            np.asarray(dataset[frames, i, j, k], dtype=np.float32)
+            for dataset in self._datasets[grid]
+        ]
+
+    def read_magnitude(
+        self,
+        frames: slice,
+        i: slice = slice(None),
+        j: slice = slice(None),
+        k: slice = slice(None),
+        *,
+        grid: int = 0,
+    ) -> NDArray[np.float32]:
+        """Read |u| over a box: stored (``mag``) or computed from the components.
+
+        Parameters
+        ----------
+        frames : slice
+            Frames to read.
+        i, j, k : slice, optional
+            Node ranges along SW4 x, y and z; all by default.
+        grid : int, optional
+            Position in `grids`.
+
+        Returns
+        -------
+        NDArray[np.float32]
+            ``(nf, ni', nj', nk')`` magnitudes, float32.
+        """
+        data = self.read_data(frames, i, j, k, grid=grid)
+        if len(data) == 1:
+            return data[0]
+        out = np.square(data[0])
+        out += np.square(data[1])
+        out += np.square(data[2])
+        return np.sqrt(out, out=out)
+
+    def input_tolerance(self, grid: int | None = None) -> float:
+        """The absolute error bound of the wavefield data (m/s for velocity).
+
+        Parameters
+        ----------
+        grid : int or None, optional
+            Position in `grids`; None takes the largest over every grid.
 
         Returns
         -------
         float
-            The largest `zfp_accuracy` over the three components' H5Z-ZFP
-            filters; 0 if they are uncompressed or not fixed-accuracy.
+            The largest `zfp_accuracy` over the grid's (or every grid's)
+            H5Z-ZFP filters; 0 if uncompressed or not fixed-accuracy.
         """
-        tolerance = 0.0
-        for name in COMPONENT_DATASETS:
-            plist = self._handle[name].id.get_create_plist()
-            for n in range(plist.get_nfilters()):
-                code, _, values, _ = plist.get_filter(n)
-                if code == ZFP_FILTER_ID:
-                    tolerance = max(tolerance, zfp_accuracy(values))
-        return tolerance
+        chosen = range(len(self.grids)) if grid is None else [grid]
+        return max(
+            (
+                _dataset_tolerance(dataset)
+                for g in chosen
+                for dataset in self._datasets[g]
+            ),
+            default=0.0,
+        )
 
-    def z_coordinates(self) -> NDArray[np.float64] | None:
-        """Read the curvilinear depth of every node.
+    def z_coordinates(self, grid: int = 0) -> NDArray[np.float64] | None:
+        """Read the curvilinear depth of every node of a grid.
+
+        Parameters
+        ----------
+        grid : int, optional
+            Position in `grids`.
 
         Returns
         -------
         NDArray[np.float64] or None
-            ``(ni, nj, nk)`` SW4 z (m, down), or None for a flat (Cartesian)
-            top grid.
+            ``(ni, nj, nk)`` SW4 z (m, down), or None for a Cartesian grid.
         """
-        if not self.header.has_z_coordinates:
+        if not self.grids[grid].curvilinear:
             return None
-        return np.asarray(self._handle[Z_COORDINATES][()], dtype=np.float64)
+        group = "" if grid == 0 else self.grids[grid].group
+        return np.asarray(
+            self._handle[f"{group}/{Z_COORDINATES}"][()], dtype=np.float64
+        )
 
     def close(self) -> None:
         """Close the file."""

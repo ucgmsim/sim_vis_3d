@@ -628,3 +628,333 @@ def _volimage_patches(
     else:
         grids.append(Patch(h, 0.0, function(i * h, j * h, k * h)))
     return grids
+
+
+# ==========================================================================
+# All grids (ssioutput grids=all, ucgmsim/sw4 PR 49)
+# ==========================================================================
+
+MAG_DATASET = "mag ijk layout"
+"""SW4's ``mode=mag`` dataset name."""
+
+
+@dataclasses.dataclass(frozen=True)
+class GridSpec:
+    """One SW4 grid of a fake all-grid stack, listed from the top down."""
+
+    h_m: float
+    """Grid spacing (m)."""
+    z_bottom_m: float
+    """z of the grid's bottom interface (m, flat)."""
+    curvilinear: bool = False
+    """Whether the grid is curvilinear (it then follows the topography)."""
+
+
+DEFAULT_STACK = (
+    GridSpec(200.0, 1000.0, curvilinear=True),
+    GridSpec(400.0, 2600.0),
+    GridSpec(800.0, 5800.0),
+)
+"""A curvilinear 200 m top grid over a hill, then Cartesian 400 m and 800 m
+grids (2:1 refinement at both interfaces)."""
+
+ALLGRIDS_WINDOW = (6100.0, 13900.0, 6100.0, 13100.0)
+"""``xmin, xmax, ymin, ymax`` of the fake all-grid ``ssioutput`` (m): snapped per
+grid, it gives each grid a different lateral window (the 800 m grid starts at
+x = 5600 m, the others at 6000 m)."""
+
+ALLGRIDS_TIME_SHIFT_S = 2.0
+"""The fake all-grid field is `analytic.velocity` at t + this, so a few frames
+already hold the wave."""
+
+
+@dataclasses.dataclass(frozen=True)
+class WrittenGrid:
+    """What `write_fake_allgrids_case` wrote for one grid."""
+
+    sw4_index: int
+    h_m: float
+    curvilinear: bool
+    index_start: tuple[int, int, int]
+    origin_m: tuple[float, float, float]
+    shape: tuple[int, int, int]
+    z_m: npt.NDArray[np.float64]
+    """``(ni, nj, nk)`` true z of every written node (m)."""
+    x_m: npt.NDArray[np.float64]
+    """``(ni,)`` x of the written nodes (m)."""
+    y_m: npt.NDArray[np.float64]
+    """``(nj,)`` y of the written nodes (m)."""
+
+
+@dataclasses.dataclass(frozen=True)
+class FakeAllGridsCase:
+    """The files `write_fake_allgrids_case` wrote and how."""
+
+    input_path: Path
+    output_dir: Path
+    ssi_path: Path
+    volimages: Mapping[str, Path]
+    grids: Sequence[WrittenGrid]
+    """Top first, downwards."""
+    mode: str
+    nt: int
+    times_s: npt.NDArray[np.float64]
+    """``(nt,)`` frame times (s) the field was evaluated at, before the shift."""
+
+
+def _interfaces(
+    stack: Sequence[GridSpec], x: npt.ArrayLike, y: npt.ArrayLike, topography: bool
+) -> list[npt.NDArray[np.float64]]:
+    """z of the top surface of every grid and of the bottom of the last."""
+    x, y = np.broadcast_arrays(np.asarray(x, np.float64), np.asarray(y, np.float64))
+    hill = analytic.topography_z(x, y) if topography else np.zeros_like(x)
+    surfaces: list[npt.NDArray[np.float64]] = [np.asarray(hill, np.float64)]
+    for n, spec in enumerate(stack):
+        below_curvilinear = n + 1 < len(stack) and stack[n + 1].curvilinear
+        surfaces.append(
+            np.asarray(
+                spec.z_bottom_m + (0.5 * hill if below_curvilinear else 0.0 * hill),
+                np.float64,
+            )
+        )
+    return surfaces
+
+
+def _grid_z(
+    stack: Sequence[GridSpec],
+    n: int,
+    x: npt.NDArray,
+    y: npt.NDArray,
+    k: npt.NDArray,
+    nk: int,
+    topography: bool,
+) -> npt.NDArray[np.float64]:
+    """True z of nodes of grid `n` (k counted from the grid's top)."""
+    spec = stack[n]
+    top_nominal = 0.0 if n == 0 else stack[n - 1].z_bottom_m
+    if not spec.curvilinear:
+        return np.broadcast_to(
+            top_nominal + k * spec.h_m, np.broadcast_shapes(x.shape, k.shape)
+        ).astype(np.float64)
+    surfaces = _interfaces(stack, x, y, topography)
+    upper, lower = surfaces[n], surfaces[n + 1]
+    return upper + (k / (nk - 1)) * (lower - upper)
+
+
+def write_fake_allgrids_case(
+    directory: Path,
+    *,
+    stack: Sequence[GridSpec] = DEFAULT_STACK,
+    topography: bool = True,
+    mode: Literal["vel", "mag"] = "vel",
+    zfp: bool = False,
+    nt: int = 8,
+    depth_m: float | None = None,
+    buffer_interval: int = 4,
+    with_volimages: bool = True,
+) -> FakeAllGridsCase:
+    """Write a fake SW4 run with an ``ssioutput grids=all`` file.
+
+    The layout follows the SW4 user guide of ucgmsim/sw4 PR 49: the top grid at
+    the root (with the root's grid attributes), every other grid g in group
+    ``grid<g>`` (g = SW4 index, 0 the coarsest and deepest), each window
+    snapped to the grid's own nodes, interface layers written in both grids.
+
+    Parameters
+    ----------
+    directory : Path
+        Where to write (``case.in`` and ``output/``).
+    stack : Sequence[GridSpec], optional
+        The grids from the top down.
+    topography : bool, optional
+        A Gaussian hill (`analytic.topography_z`) on the free surface; needs
+        a curvilinear top grid.
+    mode : {"vel", "mag"}, optional
+        Three components or |u| only.
+    zfp : bool, optional
+        Compress with ZFP accuracy `ZFP_ACCURACY_M_S`, chunked as SW4 does.
+    nt : int, optional
+        Frames.
+    depth_m : float or None, optional
+        ``ssioutput depth``; the bottom of the stack by default.
+    buffer_interval : int, optional
+        SW4's ``bufferInterval`` (the time edge of compressed chunks).
+    with_volimages : bool, optional
+        Also write the s, p and rho volimages of every grid.
+
+    Returns
+    -------
+    FakeAllGridsCase
+        What was written.
+    """
+    output = directory / "output"
+    output.mkdir(parents=True, exist_ok=True)
+    depth = stack[-1].z_bottom_m if depth_m is None else depth_m
+    domain = (analytic.DOMAIN_M[0], analytic.DOMAIN_M[1], stack[-1].z_bottom_m)
+    xmin, xmax, ymin, ymax = ALLGRIDS_WINDOW
+    times = (np.arange(nt, dtype=np.float64) + 1) * analytic.FRAME_DT_S
+    n_grids = len(stack)
+    written: list[WrittenGrid] = []
+    data: list[npt.NDArray[np.float64]] = []
+    for n, spec in enumerate(stack):
+        h = spec.h_m
+        top_nominal = 0.0 if n == 0 else stack[n - 1].z_bottom_m
+        nk_grid = round((spec.z_bottom_m - top_nominal) / h) + 1
+        n_global = [round(extent / h) + 1 for extent in domain[:2]]
+        box = [
+            sw4_box_indices(xmin, xmax, h, n_global[0]),
+            sw4_box_indices(ymin, ymax, h, n_global[1]),
+        ]
+        k_count = nk_grid
+        for kk in range(nk_grid):
+            if top_nominal + kk * h >= depth:
+                k_count = kk + 1
+                break
+        if top_nominal >= depth:
+            break
+        ni, nj = (b - a + 1 for a, b in box)
+        x = (box[0][0] - 1 + np.arange(ni, dtype=np.float64)) * h
+        y = (box[1][0] - 1 + np.arange(nj, dtype=np.float64)) * h
+        gx, gy, gk = np.meshgrid(x, y, np.arange(k_count), indexing="ij")
+        z = _grid_z(stack, n, gx, gy, gk.astype(np.float64), nk_grid, topography)
+        values = analytic.velocity(
+            times[:, None, None, None] + ALLGRIDS_TIME_SHIFT_S, gx, gy, z
+        )
+        if mode == "mag":
+            values = np.sqrt(np.sum(values**2, axis=-1, keepdims=True))
+        data.append(values)
+        written.append(
+            WrittenGrid(
+                sw4_index=n_grids - 1 - n,
+                h_m=h,
+                curvilinear=spec.curvilinear,
+                index_start=(box[0][0], box[1][0], 1),
+                origin_m=(float(x[0]), float(y[0]), top_nominal),
+                shape=(ni, nj, k_count),
+                z_m=np.ascontiguousarray(z),
+                x_m=x,
+                y_m=y,
+            )
+        )
+
+    dtype = np.dtype("<f4")
+    compression = dict(hdf5plugin.Zfp(accuracy=ZFP_ACCURACY_M_S)) if zfp else None
+    names = (MAG_DATASET,) if mode == "mag" else VEL_DATASETS
+    ssi_path = output / "vol.ssi"
+    top = written[0]
+    with h5py.File(ssi_path, "w", libver="latest") as handle:
+        for name, values in (
+            ("Grid lon-lat origin", analytic.LON_LAT),
+            ("Grid azimuth", [analytic.AZIMUTH_DEG]),
+            ("ESSI xyz grid spacing", [top.h_m]),
+            ("ESSI xyz origin", top.origin_m),
+            ("time start", [analytic.SOLVER_DT_S]),
+            ("timestep", [analytic.SOLVER_DT_S]),
+        ):
+            handle.create_dataset(name, data=np.asarray(values, dtype="<f8"))
+        handle.attrs["number of grids"] = np.asarray([len(written)], np.int32)
+        handle.attrs["grids"] = np.asarray(
+            sorted(g.sw4_index for g in written), np.int32
+        )
+        handle.attrs["top grid"] = np.asarray([top.sw4_index], np.int32)
+        handle.attrs["grid layout"] = np.bytes_(
+            "SW4 grid g=0 is the coarsest/deepest (fake, sim_vis_3d tests)."
+        )
+        for grid, values in zip(written, data, strict=True):
+            group = (
+                handle if grid is top else handle.create_group(f"grid{grid.sw4_index}")
+            )
+            group.attrs["grid index"] = np.asarray([grid.sw4_index], np.int32)
+            group.attrs["grid spacing"] = np.asarray([grid.h_m], np.float64)
+            group.attrs["index start"] = np.asarray(grid.index_start, np.int32)
+            group.attrs["index count"] = np.asarray(grid.shape, np.int32)
+            group.attrs["origin"] = np.asarray(grid.origin_m, np.float64)
+            group.attrs["curvilinear"] = np.asarray([int(grid.curvilinear)], np.int32)
+            if not grid.curvilinear:
+                group.attrs["z first"] = np.asarray([grid.z_m[0, 0, 0]], np.float64)
+                group.attrs["z last"] = np.asarray([grid.z_m[0, 0, -1]], np.float64)
+            kwargs: dict[str, object] = {}
+            if compression is not None:
+                ni, nj, nk = grid.shape
+                kwargs = {
+                    "chunks": (min(buffer_interval, nt), min(ni, 16), min(nj, 12), nk),
+                    **compression,
+                }
+            for c, name in enumerate(names):
+                group.create_dataset(
+                    name, data=np.asarray(values[..., c], dtype=dtype), **kwargs
+                )
+            if grid.curvilinear:
+                group.create_dataset("z coordinates", data=grid.z_m.astype(dtype))
+
+    volimages: dict[str, Path] = {}
+    if with_volimages:
+        for mode_name, material in analytic_material().items():
+            patches = []
+            for n in reversed(range(n_grids)):
+                spec = stack[n]
+                h = spec.h_m
+                top_nominal = 0.0 if n == 0 else stack[n - 1].z_bottom_m
+                nk_grid = round((spec.z_bottom_m - top_nominal) / h) + 1
+                nx, ny = (round(extent / h) + 1 for extent in domain[:2])
+                gx, gy, gk = np.meshgrid(
+                    np.arange(nx) * h,
+                    np.arange(ny) * h,
+                    np.arange(nk_grid, dtype=np.float64),
+                    indexing="ij",
+                )
+                z = _grid_z(stack, n, gx, gy, gk, nk_grid, topography)
+                patches.append(
+                    Patch(
+                        h,
+                        float(z.min()) if spec.curvilinear else top_nominal,
+                        material(gx, gy, z),
+                        z_m=z if spec.curvilinear else None,
+                    )
+                )
+            path = output / f"material.cycle={_cycle_name(0)}.{mode_name}.3Dimg"
+            volimages[mode_name] = write_volimage(
+                path, VOLIMAGE_MODES[mode_name], patches
+            )
+
+    lon, lat = analytic.LON_LAT
+    commands = [
+        "fileio path=output verbose=2",
+        (
+            "grid proj=tmerc ellps=GRS80 lon_p=173.0 lat_p=0.0 scale=0.9996"
+            f" x={domain[0]:g} y={domain[1]:g} z={domain[2]:g}"
+            f" h={stack[-1].h_m:g} az={analytic.AZIMUTH_DEG:g} lon={lon:g} lat={lat:g}"
+        ),
+        f"time t={nt * analytic.FRAME_DT_S:g}",
+        *(f"refinement zmax={spec.z_bottom_m:g}" for spec in stack[:-1]),
+        "rupturehdf5 file=inputs/rupture_sw4.h5",
+        "prefilter order=4 passes=2 fc2=0.558235 type=lowpass",
+        (
+            f"ssioutput file=vol grids=all mode={mode} precision=4"
+            f" dumpInterval={analytic.DUMP_INTERVAL} bufferInterval={buffer_interval}"
+            f" xmin={xmin:g} xmax={xmax:g} ymin={ymin:g} ymax={ymax:g} depth={depth:g}"
+            + (f" zfp-accuracy={ZFP_ACCURACY_M_S:g}" if zfp else "")
+        ),
+    ]
+    if topography:
+        commands.insert(
+            3,
+            f"topography input=gaussian zmax={stack[0].z_bottom_m:g} order=3"
+            " gaussianAmp=300 gaussianXc=10000 gaussianYc=9000"
+            " gaussianLx=2121.3 gaussianLy=2121.3",
+        )
+    for mode_name in volimages:
+        commands.append(
+            f"volimage mode={mode_name} file=material cycle=0 precision=float"
+        )
+    input_path = write_sw4_input(directory / "case.in", commands)
+    return FakeAllGridsCase(
+        input_path=input_path,
+        output_dir=output,
+        ssi_path=ssi_path,
+        volimages=volimages,
+        grids=written,
+        mode=mode,
+        nt=nt,
+        times_s=times,
+    )

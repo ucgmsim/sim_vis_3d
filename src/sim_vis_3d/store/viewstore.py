@@ -1,4 +1,4 @@
-"""`ViewStore`: the Python reference reader of a format-2 scene store (DESIGN.md §4.6, §23).
+"""`ViewStore`: the Python reference reader of a scene store (DESIGN.md §4.6, §23, §32).
 
 `ViewStore` implements the `sim_vis_3d.store.api.VolumeStore` protocol over a
 ``*.svs.h5`` file written by ``prepare``. Coded datasets are read through
@@ -8,6 +8,12 @@ inverse companding (`sim_vis_3d.store.format.expand`). Callers that want what
 is on disk (the Rust reader uploads codes as R8 textures) use the raw-code
 accessors `ViewStore.codes`, `ViewStore.volume_codes` and
 `ViewStore.surface_codes`, and `ViewStore.chunk_table`.
+
+**Multi-grid stores** (format 3, DESIGN.md §32): `ViewStore.grids` describes
+every ``/grids/{n}`` group, the volume accessors take ``grid`` (grid 0 by
+default), and `ViewStore.locate_depth` maps a depth to the one (grid, k) that
+owns it. A single-grid store is the case ``grids == ()`` (``grid`` must be
+None or 0).
 
 Values are "what the display shows": the magnitude at code precision, at the
 levels and frame stride the store keeps.
@@ -24,7 +30,9 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import math
 import os
+import re
 from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
@@ -47,6 +55,40 @@ MAX_OPEN_DATASETS: Final = 8
 _SLAB_AXIS: Final = {Axis.X: 0, Axis.Y: 1, Axis.Z: 2}
 """Position of each plane normal among (i, j, k)."""
 
+_TIME_SERIES: Final = re.compile(r"(^|/)(vol|surface)\d+/")
+"""Coded datasets with a time axis (volume and surface pyramids, any grid)."""
+
+
+@dataclasses.dataclass(frozen=True)
+class GridMeta:
+    """One grid of a multi-grid store (the ``/grids/{n}`` attributes)."""
+
+    position: int
+    """Grid number, 0 for the top grid, increasing downwards."""
+    sw4_index: int
+    """SW4's grid index."""
+    h_m: float
+    """Stored level-0 spacing (m)."""
+    origin_m: tuple[float, float, float]
+    """SW4 (x, y, nominal z) of level-0 node [0, 0, 0] (m)."""
+    shape: tuple[int, int, int]
+    """Level-0 node counts."""
+    curvilinear: bool
+    """Whether the grid is curvilinear."""
+    layout: lay.Layout
+    """Its pyramid (with its volume_finest_level)."""
+    depth_top_m: float
+    """Upper bound of the depths it owns (exclusive, but grid 0 owns all above)."""
+    depth_bottom_m: float
+    """Lower bound of the depths it owns (inclusive)."""
+    level0_nk: int = 0
+    """Level-0 slab layers (`format.ATTR_LEVEL0_NK`), 0 without a slab."""
+
+    @property
+    def volume_finest_level(self) -> int:
+        """Finest stored volume level."""
+        return self.layout.volume_finest_level
+
 
 def _orient(block: NDArray, axis: Axis) -> NDArray:
     """A slab ``(..., ni', nj', nk')`` of thickness 1 as DESIGN.md §3 images."""
@@ -58,6 +100,11 @@ def _orient(block: NDArray, axis: Axis) -> NDArray:
         case Axis.Y:
             image = np.swapaxes(block[..., :, 0, :], -1, -2)[..., ::-1, :]
     return np.ascontiguousarray(image)
+
+
+def path_absent(coded: str, file: h5py.File, name: str) -> bool:
+    """Whether a multi-grid store lacks the material `name` at `coded` (codes only)."""
+    return name != "vs" or coded not in file
 
 
 class ViewStore:
@@ -198,7 +245,7 @@ class ViewStore:
             stats={k: float(v) for k, v in file[fmt.STATS].attrs.items()},
             display={k: float(v) for k, v in file[fmt.DISPLAY].attrs.items()},
         )
-        peak_attrs = file[fmt.PEAK.format(field="mag")].attrs
+        peak_attrs = file[fmt.SURFACE_PEAK.format(field="mag")].attrs
         self.vref = float(peak_attrs[fmt.ATTR_VREF])
         """Companding vref (m/s), the same on every coded dataset."""
         self.vclip = float(peak_attrs[fmt.ATTR_VCLIP])
@@ -215,21 +262,279 @@ class ViewStore:
         """Per-axis block-mean factors from the ``.ssi``'s nodes to level 0."""
         self.quantity_check = json.loads(str(attrs[fmt.ATTR_QUANTITY_CHECK]))
         """V1's record (the root ``quantity_check`` attribute)."""
+        self.grids = tuple(
+            self._grid_meta(file[fmt.GRIDS_GROUP.format(grid=n)], n)
+            for n in range(int(attrs.get(fmt.ATTR_GRID_COUNT, 0)))
+        )
+        """The grids of a multi-grid store, top first; empty for a single grid."""
+        self.slab_nk = int(attrs.get(fmt.ATTR_LEVEL0_NK, 0))
+        """Level-0 slab layers of a single-grid store (0: no slab)."""
 
-    def level_shape(self, level: int) -> tuple[int, int, int]:
+    @staticmethod
+    def _grid_meta(group: h5py.Group, position: int) -> GridMeta:
+        """A grid's description from its group attributes."""
+        attrs = group.attrs
+        finest = int(attrs[fmt.ATTR_VOLUME_FINEST_LEVEL])
+        layout = dataclasses.replace(
+            lay.Layout.from_json(str(attrs[fmt.ATTR_LAYOUT])),
+            volume_finest_level=finest,
+        )
+        ox, oy, oz = (float(v) for v in attrs[fmt.ATTR_ORIGIN_M])
+        ni, nj, nk = (int(n) for n in attrs[fmt.ATTR_SHAPE])
+        return GridMeta(
+            position=position,
+            sw4_index=int(attrs[fmt.ATTR_SW4_GRID_INDEX]),
+            h_m=float(attrs[fmt.ATTR_H_M]),
+            origin_m=(ox, oy, oz),
+            shape=(ni, nj, nk),
+            curvilinear=bool(attrs[fmt.ATTR_CURVILINEAR]),
+            layout=layout,
+            depth_top_m=float(attrs[fmt.ATTR_DEPTH_TOP_M]),
+            depth_bottom_m=float(attrs[fmt.ATTR_DEPTH_BOTTOM_M]),
+            level0_nk=int(attrs.get(fmt.ATTR_LEVEL0_NK, 0)),
+        )
+
+    def _grid_path(self, template: str, grid: int | None, **fields: object) -> str:
+        """A volume, peak or Vs-code path of grid `grid` (None: grid 0, or the root)."""
+        if not self.grids:
+            if grid not in (None, 0):
+                raise IndexError(f"{self.path} is single-grid; grid {grid} is absent.")
+            return template.format(**fields)
+        n = 0 if grid is None else int(grid)
+        if not 0 <= n < len(self.grids):
+            raise IndexError(f"Grid {n} is outside [0, {len(self.grids) - 1}].")
+        grid_template = {
+            fmt.VOLUME: fmt.GRIDS_VOLUME,
+            fmt.PEAK: fmt.GRIDS_PEAK,
+            fmt.PEAK_LEVEL0: fmt.GRIDS_PEAK_LEVEL0,
+            fmt.MATERIAL_VS_CODE: fmt.GRIDS_MATERIAL_VS_CODE,
+        }[template]
+        return grid_template.format(grid=n, **fields)
+
+    def level0_layers(self, grid: int | None = None) -> int:
+        """Level-0 volume layers stored (k = 0 .. this - 1) for a grid.
+
+        Parameters
+        ----------
+        grid : int or None, optional
+            Grid number; None is grid 0 (or the single grid).
+
+        Returns
+        -------
+        int
+            nk with volume_finest_level 0; the slab's `format.ATTR_LEVEL0_NK`
+            otherwise, 0 without a slab.
+        """
+        layout = self.grid_layout(grid)
+        if layout.volume_finest_level == 0:
+            return layout.shape[2]
+        if not self.grids:
+            return self.slab_nk
+        return self.grids[0 if grid is None else grid].level0_nk
+
+    def k_pieces(
+        self, k_start: int, k_stop: int, grid: int | None = None
+    ) -> list[tuple[int, int, int]]:
+        """The (level, k range) pieces that best cover level-0 layers [k_start, k_stop).
+
+        Level 0 where it is stored (`level0_layers`), the volume's finest
+        other level elsewhere (DESIGN.md §32.3).
+
+        Parameters
+        ----------
+        k_start, k_stop : int
+            Level-0 layer range of the grid.
+        grid : int or None, optional
+            Grid number; None is grid 0.
+
+        Returns
+        -------
+        list[tuple[int, int, int]]
+            ``(level, k0, k1)``: layers [k0, k1) of that level, top first.
+        """
+        layout = self.grid_layout(grid)
+        nk = layout.shape[2]
+        k_start, k_stop = max(0, k_start), min(nk, k_stop)
+        if k_start >= k_stop:
+            return []
+        slab = self.level0_layers(grid)
+        pieces = []
+        if k_start < slab:
+            pieces.append((0, k_start, min(k_stop, slab)))
+        rest = max(k_start, slab)
+        if rest < k_stop:
+            level = layout.volume_finest_level
+            fk = layout.factors[level][2]
+            pieces.append((level, rest // fk, -(-k_stop // fk)))
+        return pieces
+
+    def depth_pieces(
+        self, z_top_m: float, z_bottom_m: float
+    ) -> list[tuple[int, int, int, int]]:
+        """The (grid, level, k range) pieces covering SW4 depths [z_top_m, z_bottom_m].
+
+        Each depth goes to the grid that owns it (`locate_depth`), then to
+        level 0 where stored and the finest other level elsewhere (`k_pieces`).
+
+        Parameters
+        ----------
+        z_top_m, z_bottom_m : float
+            SW4 z range (m, down).
+
+        Returns
+        -------
+        list[tuple[int, int, int, int]]
+            ``(grid, level, k0, k1)``, top first.
+        """
+        g0, k0 = self.locate_depth(z_top_m)
+        g1, k1 = self.locate_depth(z_bottom_m)
+        out = []
+        for grid in range(g0, g1 + 1):
+            start = k0 if grid == g0 else 0
+            stop = k1 + 1 if grid == g1 else self.grid_layout(grid).shape[2]
+            out += [
+                (grid, level, a, b)
+                for level, a, b in self.k_pieces(
+                    start, stop, grid if self.grids else None
+                )
+            ]
+        return out
+
+    def plane_pieces(
+        self, axis: Axis, index: int, frames: slice, grid: int | None = None
+    ) -> list[tuple[int, tuple[int, int], NDArray[np.float32]]]:
+        """A plane at level-0 `index`, from level 0 where stored, else the finest level.
+
+        Parameters
+        ----------
+        axis : Axis
+            The plane's normal, in SW4 axes.
+        index : int
+            Level-0 node index along `axis`.
+        frames : slice
+            Stored frames.
+        grid : int or None, optional
+            Grid number; None is grid 0.
+
+        Returns
+        -------
+        list[tuple[int, tuple[int, int], NDArray[np.float32]]]
+            ``(level, (k0, k1), images)`` with (k0, k1) the level-0 layers the
+            piece covers and images ``(nf, rows, cols)`` as `plane` (a
+            horizontal plane is one piece).
+        """
+        layout = self.grid_layout(grid)
+        slab = self.level0_layers(grid)
+        finest = layout.volume_finest_level
+        position = _SLAB_AXIS[Axis(axis)]
+        nk = layout.shape[2]
+        if Axis(axis) is Axis.Z:
+            level = 0 if index < slab else finest
+            fk = layout.factors[level][2]
+            return [
+                (
+                    level,
+                    (index, index + 1),
+                    self.plane(axis, index // fk, frames, level, grid),
+                )
+            ]
+        pieces = []
+        for level, k0, k1 in self.k_pieces(0, nk, grid):
+            f = layout.factors[level]
+            image = self.plane(axis, index // f[position], frames, level, grid)
+            covered = (k0 * f[2], min(nk, k1 * f[2]))
+            pieces.append((level, covered, image))
+        return pieces
+
+    def grid_layout(self, grid: int | None = None) -> lay.Layout:
+        """The pyramid of a grid (the root layout for a single-grid store).
+
+        Parameters
+        ----------
+        grid : int or None, optional
+            Grid number; None is grid 0.
+
+        Returns
+        -------
+        lay.Layout
+            Its layout, with its volume_finest_level.
+        """
+        if not self.grids:
+            return self.layout
+        return self.grids[0 if grid is None else grid].layout
+
+    def layer_depths(self, grid: int | None = None) -> NDArray[np.float64]:
+        """SW4 z of every level-0 layer of a grid (m; mean depth if curvilinear).
+
+        Parameters
+        ----------
+        grid : int or None, optional
+            Grid number; None is grid 0 (or the single grid).
+
+        Returns
+        -------
+        NDArray[np.float64]
+            ``(nk,)`` z, increasing.
+        """
+        file = self._file()
+        if not self.grids:
+            if fmt.GRID_LAYER_DEPTH_M in file:
+                return file[fmt.GRID_LAYER_DEPTH_M][()].astype(np.float64)
+            g = self.meta.grid
+            return g.origin_m[2] + np.arange(g.shape[2], dtype=np.float64) * g.h_m
+        meta = self.grids[0 if grid is None else grid]
+        if meta.curvilinear:
+            path = fmt.GRIDS_LAYER_DEPTH_M.format(grid=meta.position)
+            return file[path][()].astype(np.float64)
+        return meta.origin_m[2] + np.arange(meta.shape[2], dtype=np.float64) * meta.h_m
+
+    def locate_depth(self, z_m: float) -> tuple[int, int]:
+        """The one grid and level-0 layer that own a depth (DESIGN.md §32.4).
+
+        Grid n owns ``depth_top_m < z <= depth_bottom_m`` (grid 0 also every z
+        above, the last grid every z below); inside it z maps to the nearest
+        layer (`layer_depths`), clamped to the grid.
+
+        Parameters
+        ----------
+        z_m : float
+            SW4 z (m, down).
+
+        Returns
+        -------
+        tuple[int, int]
+            ``(grid, k)``; grid is 0 for a single-grid store.
+        """
+        grid = 0
+        for meta in self.grids[1:]:
+            if z_m > meta.depth_top_m:
+                grid = meta.position
+        depths = self.layer_depths(grid)
+        k = int(np.argmin(np.abs(depths - z_m)))
+        if self.grids and not self.grids[grid].curvilinear:
+            meta = self.grids[grid]
+            k = min(
+                max(math.floor((z_m - meta.origin_m[2]) / meta.h_m + 0.5), 0),
+                meta.shape[2] - 1,
+            )
+        return grid, k
+
+    def level_shape(self, level: int, grid: int | None = None) -> tuple[int, int, int]:
         """Extents of ``/vol{level}/mag`` without the time axis.
 
         Parameters
         ----------
         level : int
             Pyramid level.
+        grid : int or None, optional
+            Grid number of a multi-grid store (None: grid 0).
 
         Returns
         -------
         tuple[int, int, int]
             (ni_L, nj_L, nkv_L).
         """
-        return self.layout.volume_shape(level)
+        return self.grid_layout(grid).volume_shape(level)
 
     def level_factors(self, level: int) -> tuple[int, int, int]:
         """Cumulative per-axis factors of a level.
@@ -254,16 +559,37 @@ class ViewStore:
         list[str]
             Their paths.
         """
-        paths = []
-        for level in range(self.layout.levels):
-            if level >= self.volume_finest_level:
-                paths.append(fmt.VOLUME.format(level=level, field="mag"))
-            paths.append(fmt.SURFACE.format(level=level, field="mag"))
-        return [
-            *paths,
-            fmt.PEAK.format(field="mag"),
-            fmt.SURFACE_PEAK.format(field="mag"),
+        if not self.grids:
+            paths = []
+            for level in range(self.layout.levels):
+                if level >= self.volume_finest_level or (level == 0 and self.slab_nk):
+                    paths.append(fmt.VOLUME.format(level=level, field="mag"))
+                paths.append(fmt.SURFACE.format(level=level, field="mag"))
+            slab = [fmt.PEAK_LEVEL0.format(field="mag")] if self.slab_nk else []
+            return [
+                *paths,
+                fmt.PEAK.format(field="mag"),
+                *slab,
+                fmt.SURFACE_PEAK.format(field="mag"),
+            ]
+        paths = [
+            fmt.SURFACE.format(level=level, field="mag")
+            for level in range(self.layout.levels)
         ]
+        for meta in self.grids:
+            levels = range(meta.volume_finest_level, meta.layout.levels)
+            if meta.level0_nk and meta.volume_finest_level:
+                levels = [0, *levels]
+            paths += [
+                fmt.GRIDS_VOLUME.format(grid=meta.position, level=level, field="mag")
+                for level in levels
+            ]
+            paths.append(fmt.GRIDS_PEAK.format(grid=meta.position, field="mag"))
+            if meta.level0_nk:
+                paths.append(
+                    fmt.GRIDS_PEAK_LEVEL0.format(grid=meta.position, field="mag")
+                )
+        return [*paths, fmt.SURFACE_PEAK.format(field="mag")]
 
     # --- codes -------------------------------------------------------------------
 
@@ -344,7 +670,9 @@ class ViewStore:
             self.codes(path, selection), self.vref, self.vclip, self.decades
         ).astype(np.float32)
 
-    def volume_codes(self, frame: int, level: int) -> NDArray[np.uint8]:
+    def volume_codes(
+        self, frame: int, level: int, grid: int | None = None
+    ) -> NDArray[np.uint8]:
         """Codes of one whole frame of a level.
 
         Parameters
@@ -353,6 +681,8 @@ class ViewStore:
             Stored frame.
         level : int
             Pyramid level.
+        grid : int or None, optional
+            Grid number of a multi-grid store (None: grid 0).
 
         Returns
         -------
@@ -360,7 +690,8 @@ class ViewStore:
             ``(ni_L, nj_L, nkv_L)``.
         """
         return self.codes(
-            fmt.VOLUME.format(level=level, field="mag"), (frame, *[slice(None)] * 3)
+            self._grid_path(fmt.VOLUME, grid, level=level, field="mag"),
+            (frame, *[slice(None)] * 3),
         )
 
     def surface_codes(self, frames: slice, level: int = 0) -> NDArray[np.uint8]:
@@ -399,7 +730,12 @@ class ViewStore:
         return _orient(self.read(path, [*leading, *box]), Axis(axis))
 
     def plane(
-        self, axis: Axis, index: int, frames: slice, level: int = 0
+        self,
+        axis: Axis,
+        index: int,
+        frames: slice,
+        level: int = 0,
+        grid: int | None = None,
     ) -> NDArray[np.float32]:
         """Read a plane of the magnitude over a range of frames.
 
@@ -413,6 +749,8 @@ class ViewStore:
             Stored frames.
         level : int, optional
             Pyramid level.
+        grid : int or None, optional
+            Grid number of a multi-grid store (None: grid 0).
 
         Returns
         -------
@@ -420,7 +758,10 @@ class ViewStore:
             ``(nf, rows, cols)`` (m/s), each image per DESIGN.md §3.
         """
         return self._plane(
-            fmt.VOLUME.format(level=level, field="mag"), axis, index, (frames,)
+            self._grid_path(fmt.VOLUME, grid, level=level, field="mag"),
+            axis,
+            index,
+            (frames,),
         )
 
     def surface(self, frames: slice, level: int = 0) -> NDArray[np.float32]:
@@ -443,7 +784,9 @@ class ViewStore:
             (frames, slice(None), slice(None)),
         )
 
-    def volume(self, frame: int, level: int) -> NDArray[np.float32]:
+    def volume(
+        self, frame: int, level: int, grid: int | None = None
+    ) -> NDArray[np.float32]:
         """Read one whole frame of a pyramid level.
 
         Parameters
@@ -456,13 +799,15 @@ class ViewStore:
         Returns
         -------
         NDArray[np.float32]
-            ``(ni_L, nj_L, nkv_L)`` (m/s).
+            ``(ni_L, nj_L, nkv_L)`` (m/s); `grid` as `volume_codes`.
         """
         return fmt.expand(
-            self.volume_codes(frame, level), self.vref, self.vclip, self.decades
+            self.volume_codes(frame, level, grid), self.vref, self.vclip, self.decades
         ).astype(np.float32)
 
-    def peak_plane(self, axis: Axis, index: int) -> NDArray[np.float32]:
+    def peak_plane(
+        self, axis: Axis, index: int, grid: int | None = None
+    ) -> NDArray[np.float32]:
         """Read a plane of per-node peaks over time, at `volume_finest_level`.
 
         Parameters
@@ -472,13 +817,17 @@ class ViewStore:
         index : int
             The plane's node index along `axis` at the volume's finest level
             (level 0 in stores without ``volume_finest_level``).
+        grid : int or None, optional
+            Grid number of a multi-grid store (None: grid 0).
 
         Returns
         -------
         NDArray[np.float32]
             ``(rows, cols)`` (m/s), per DESIGN.md §3.
         """
-        return self._plane(fmt.PEAK.format(field="mag"), axis, index, ())
+        return self._plane(
+            self._grid_path(fmt.PEAK, grid, field="mag"), axis, index, ()
+        )
 
     def surface_peak(self) -> NDArray[np.float32]:
         """Read the free surface's per-node peaks.
@@ -493,7 +842,12 @@ class ViewStore:
         )
 
     def material_plane(
-        self, name: Literal["vs", "vp", "rho"], axis: Axis, index: int, level: int = 0
+        self,
+        name: Literal["vs", "vp", "rho"],
+        axis: Axis,
+        index: int,
+        level: int = 0,
+        grid: int | None = None,
     ) -> NDArray[np.float32] | None:
         """Read a plane of a material property.
 
@@ -507,6 +861,8 @@ class ViewStore:
             The plane's node index along `axis`, at `level`.
         level : int, optional
             Pyramid level; levels above 0 exist for Vs only.
+        grid : int or None, optional
+            Grid number of a multi-grid store (None: grid 0).
 
         Returns
         -------
@@ -520,7 +876,9 @@ class ViewStore:
             If `index` is outside the grid.
         """
         file = self._file()
-        coded = fmt.MATERIAL_VS_CODE.format(level=level)
+        coded = self._grid_path(fmt.MATERIAL_VS_CODE, grid, level=level)
+        if self.grids and path_absent(coded, file, name):
+            return None
         if name == "vs" and coded in file:
             path = coded
         elif level == 0:
@@ -706,7 +1064,7 @@ class ViewStore:
         for path in self.coded_paths():
             dataset, _ = self._dataset(path)
             assert dataset.chunks is not None
-            time_axis = path.startswith(("/vol", "/surface"))
+            time_axis = _TIME_SERIES.search(path) is not None
             shape = dataset.shape[1:] if time_axis else dataset.shape
             chunks = dataset.chunks[1:] if time_axis else dataset.chunks
             frame = lay.chunk_offsets(shape, chunks)

@@ -79,6 +79,28 @@ def prepare(
             " float material (the format before DESIGN.md §31)."
         ),
     ] = 1,
+    slab_depth_m: Annotated[
+        float,
+        typer.Option(
+            help="Keep the volume, peak and Vs at level 0 (full stored resolution) down"
+            " to this depth (m below the free surface) when --volume-finest-level > 0;"
+            " 0: no slab (DESIGN.md §32.3)."
+        ),
+    ] = 3000.0,
+    grids: Annotated[
+        str,
+        typer.Option(
+            help="all: every grid of an all-grid .ssi (ssioutput grids=all), as a"
+            " multi-grid store (DESIGN.md §32); top: the top grid only (single-grid"
+            " layout)."
+        ),
+    ] = "all",
+    ssi_quantity: Annotated[
+        str | None,
+        typer.Option(
+            help="What the .ssi holds (velocity); by default inferred from the source."
+        ),
+    ] = None,
     workers: Annotated[
         int, typer.Option(help="Worker processes (default: SLURM_CPUS_PER_TASK or 8).")
     ] = int(os.environ.get("SLURM_CPUS_PER_TASK", "8")),
@@ -112,7 +134,15 @@ def prepare(
             f"error: --preset must be one of {[p.value for p in Preset]}.", err=True
         )
         raise typer.Exit(2)
+    if grids not in ("all", "top"):
+        typer.echo("error: --grids must be all or top.", err=True)
+        raise typer.Exit(2)
+    from sim_vis_3d.store.api import Quantity
+
     options = PrepareOptions(
+        grids=grids,
+        slab_depth_m=slab_depth_m,
+        ssi_quantity=None if ssi_quantity is None else Quantity(ssi_quantity),
         preset=preset,
         floor_decades=floor_decades,
         finest_spacing_m=finest_spacing_m,
@@ -227,7 +257,7 @@ def info(
     import h5py
 
     from sim_vis_3d.store import format as fmt
-    from sim_vis_3d.store.prepare import group_sizes
+    from sim_vis_3d.store.prepare import grid_sizes, group_sizes
     from sim_vis_3d.store.viewstore import ViewStore
 
     view = _open_store(store)
@@ -261,12 +291,14 @@ def info(
             "volume_spacing_m": meta.grid.h_m
             * layout.factors[view.volume_finest_level][0],
             "surface_spacing_m": meta.grid.h_m,
+            "level0_nk": view.slab_nk or None,
             "levels": [
                 {
                     "level": level,
                     "shape": list(layout.volume_shape(level)),
                     "factors": list(layout.factors[level]),
-                    "volume": level >= view.volume_finest_level,
+                    "volume": level >= view.volume_finest_level
+                    or (level == 0 and view.slab_nk > 0),
                 }
                 for level in range(layout.levels)
             ],
@@ -285,6 +317,24 @@ def info(
             "bytes": store.stat().st_size,
             "bytes_by_group": group_sizes(file),
         }
+        sizes = grid_sizes(file)
+        record["grids"] = [
+            {
+                "grid": g.position,
+                "sw4_grid_index": g.sw4_index,
+                "shape": list(g.shape),
+                "h_m": g.h_m,
+                "origin_m": list(g.origin_m),
+                "curvilinear": g.curvilinear,
+                "depth_m": [g.depth_top_m, g.depth_bottom_m],
+                "levels": g.layout.levels,
+                "volume_finest_level": g.volume_finest_level,
+                "level0_nk": g.level0_nk or None,
+                "volume_spacing_m": g.h_m * g.layout.factors[g.volume_finest_level][0],
+                "bytes": sizes.get(g.position, 0),
+            }
+            for g in view.grids
+        ]
     if as_json:
         typer.echo(json.dumps(record, indent=2))
         return
@@ -311,6 +361,11 @@ def info(
         typer.echo(
             f"level {level['level']}  {level['shape']}  factors {level['factors']}"
             + ("" if level["volume"] else "  (surface only)")
+            + (
+                f"  (volume k < {record['level0_nk']})"
+                if level["level"] == 0 and record["level0_nk"]
+                else ""
+            )
         )
     c = record["companding"]
     typer.echo(
@@ -326,6 +381,14 @@ def info(
             "context  "
             + ", ".join(f"{n} {k}" for k, n in context["counts"].items())
             + f"  ({context['attribution']})"
+        )
+    grids: list[dict[str, Any]] = record["grids"]
+    for g in grids:
+        typer.echo(
+            f"grid {g['grid']}   SW4 {g['sw4_grid_index']}, {g['shape']} nodes, h ="
+            f" {g['h_m']:g} m, z {g['depth_m'][0]:g} .. {g['depth_m'][1]:g} m, volume"
+            f" from level {g['volume_finest_level']} ({g['volume_spacing_m']:g} m),"
+            f" curvilinear {g['curvilinear']}, {g['bytes'] / 1e6:.3f} MB"
         )
     typer.echo(f"total    {record['bytes'] / 1e6:.2f} MB")
     for group, size in record["bytes_by_group"].items():

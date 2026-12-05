@@ -62,6 +62,18 @@ _LEVEL_FROM_N: Final = {
     "start": fmt.ATTR_VOLUME_FINEST_LEVEL,
     "stop": "levels",
 }
+_LEVEL_FROM_N_SLAB: Final = {**_LEVEL_FROM_N, "with_level0": fmt.ATTR_LEVEL0_NK}
+_GRID: Final = {"kind": "range", "start": 0, "stop": fmt.ATTR_GRID_COUNT}
+_CURVILINEAR_GRID: Final = {**_GRID, "where": fmt.ATTR_CURVILINEAR}
+_LOWER_CURVILINEAR_GRID: Final = {**_CURVILINEAR_GRID, "start": 1}
+_GRID_LEVEL_FROM_N: Final = {
+    "kind": "range",
+    "start": fmt.ATTR_VOLUME_FINEST_LEVEL,
+    "stop": "levels",
+    "attrs_of": fmt.GRIDS_GROUP,
+    "with_level0": fmt.ATTR_LEVEL0_NK,
+}
+_SLAB_GRID: Final = {**_GRID, "where": fmt.ATTR_LEVEL0_NK}
 _SEGMENT: Final = {"kind": "children", "of": fmt.RUPTURE_SEGMENTS}
 _LINE_KIND: Final = {"kind": "enum", "enum": "context_line_kinds", "required": []}
 _PLACES: Final = (
@@ -90,18 +102,26 @@ def _enum(name: str) -> dict[str, Any]:
 
 FIELD_DOMAINS: Final[Mapping[str, Mapping[str, Mapping[str, Any]]]] = {
     fmt.TIME_FRAME_S: {},
-    fmt.VOLUME: {"level": _LEVEL_FROM_N, "field": _FIELD},
+    fmt.VOLUME: {"level": _LEVEL_FROM_N_SLAB, "field": _FIELD},
     fmt.SURFACE: {"level": _LEVEL_FROM_0, "field": _FIELD},
     fmt.PEAK: {"field": _FIELD},
+    fmt.PEAK_LEVEL0: {"field": _FIELD},
     fmt.SURFACE_PEAK: {"field": _FIELD},
     fmt.FRAME_MAX: {},
     fmt.MATERIAL: {"name": _enum("material_names")},
     fmt.MATERIAL_VS_LEVEL: {"level": _LEVEL_FROM_1},
-    fmt.MATERIAL_VS_CODE: {"level": _LEVEL_FROM_N},
+    fmt.MATERIAL_VS_CODE: {"level": _LEVEL_FROM_N_SLAB},
     fmt.MATERIAL_VS_SURFACE_CODE: {},
     fmt.GRID_SURFACE_ELEVATION_M: {},
     fmt.GRID_LAYER_DEPTH_M: {},
     fmt.GRID_LAYER_WEIGHT: {},
+    fmt.GRIDS_VOLUME: {"grid": _GRID, "level": _GRID_LEVEL_FROM_N, "field": _FIELD},
+    fmt.GRIDS_PEAK: {"grid": _GRID, "field": _FIELD},
+    fmt.GRIDS_PEAK_LEVEL0: {"grid": _SLAB_GRID, "field": _FIELD},
+    fmt.GRIDS_MATERIAL_VS_CODE: {"grid": _GRID, "level": _GRID_LEVEL_FROM_N},
+    fmt.GRIDS_LAYER_DEPTH_M: {"grid": _CURVILINEAR_GRID},
+    fmt.GRIDS_LAYER_WEIGHT: {"grid": _CURVILINEAR_GRID},
+    fmt.GRIDS_SURFACE_ELEVATION_M: {"grid": _LOWER_CURVILINEAR_GRID},
     fmt.LUT: {"name": _enum("lut_names")},
     fmt.SEGMENT_QUAD_VERTICES_KM: {"segment": _SEGMENT},
     fmt.SEGMENT_TRIANGLES: {"segment": _SEGMENT},
@@ -128,13 +148,29 @@ FIELD_DOMAINS: Final[Mapping[str, Mapping[str, Mapping[str, Any]]]] = {
 range over a schema enum (``required`` is ``"all"`` or the values that must be
 present; datasets of the other values are optional). ``range`` fields are integers from ``start`` to ``stop``
 (exclusive), a string meaning that root attribute (``"levels"``; an absent
-``volume_finest_level`` is 0). ``children`` fields
+``volume_finest_level`` is 0), or with ``attrs_of`` that attribute of the
+group the template names, filled with the fields bound so far (so fields
+are bound in order: ``grid`` before ``level``); ``where`` keeps only the
+values whose group (``/grids/{grid}``) has that attribute true (non-zero);
+``with_level0`` adds level 0 before a start above 0 when that attribute
+(``level0_nk``, of the root or the ``attrs_of`` group) is present and positive.
+``children`` fields
 range over the names of the members of a group, in creation order."""
 
 WHEN: Final[Mapping[str, str]] = {
+    fmt.VOLUME: "single_grid",
+    fmt.PEAK: "single_grid",
+    fmt.PEAK_LEVEL0: "slab_single_grid",
     fmt.MATERIAL: "material_float",
     fmt.MATERIAL_VS_LEVEL: "material_vs",
-    fmt.MATERIAL_VS_CODE: "material_codes",
+    fmt.MATERIAL_VS_CODE: "material_codes_single_grid",
+    fmt.GRIDS_VOLUME: "multi_grid",
+    fmt.GRIDS_PEAK: "multi_grid",
+    fmt.GRIDS_PEAK_LEVEL0: "multi_grid",
+    fmt.GRIDS_MATERIAL_VS_CODE: "material_codes_multi_grid",
+    fmt.GRIDS_LAYER_DEPTH_M: "multi_grid",
+    fmt.GRIDS_LAYER_WEIGHT: "multi_grid",
+    fmt.GRIDS_SURFACE_ELEVATION_M: "multi_grid",
     fmt.MATERIAL_VS_SURFACE_CODE: "material_codes",
     fmt.GRID_SURFACE_ELEVATION_M: "curvilinear",
     fmt.GRID_LAYER_DEPTH_M: "curvilinear",
@@ -166,6 +202,15 @@ CONDITIONS: Final[Mapping[str, str]] = {
     "material_codes": "Present if and only if /material/surface_vs_code exists (a "
     "code-material store, DESIGN.md §31).",
     "material_vs": "Present if and only if /material/vs exists.",
+    "single_grid": "Present if and only if the root attribute grid_count is absent "
+    "(a single-grid store).",
+    "multi_grid": "Present if and only if the root attribute grid_count exists (a "
+    "multi-grid store, format 3, DESIGN.md §32); per grid as the grid field's "
+    "domain says.",
+    "material_codes_single_grid": "material_codes and single_grid.",
+    "slab_single_grid": "single_grid and the root attribute level0_nk exists (a "
+    "level-0 slab, DESIGN.md §32.3).",
+    "material_codes_multi_grid": "material_codes and multi_grid.",
     "context": "Present if and only if the /context group exists (geographic "
     "context was added). Line-kind datasets are optional per kind, but a kind "
     "present has all six.",
@@ -228,6 +273,60 @@ DIMENSIONS: Final[Mapping[str, Mapping[str, Any]]] = {
         "source": {"level_of": "nk", "axis": 2, "level_attr": "volume_finest_level"},
         "doc": "Nodes along SW4 z at the volume's finest level N (full depth).",
     },
+    **{
+        f"n{axis}_g": {
+            "scope": "grid",
+            "source": {"group_attr": fmt.ATTR_SHAPE, "of": fmt.GRIDS_GROUP, "index": n},
+            "doc": f"Level-0 nodes of a grid along SW4 {xyz} (its shape attribute).",
+        }
+        for n, (axis, xyz) in enumerate(zip("ijk", "xyz", strict=True))
+    },
+    **{
+        f"n{axis}_gL": {
+            "scope": "grid_level",
+            "source": {
+                "level_of": f"n{axis}_g",
+                "axis": n,
+                "factors_of": fmt.GRIDS_GROUP,
+            },
+            "doc": f"Level-L nodes of a grid along SW4 {xyz}, with the grid's factors.",
+        }
+        for n, (axis, xyz) in enumerate(zip("ij", "xy", strict=True))
+    },
+    **{
+        f"n{axis}_gN": {
+            "scope": "grid",
+            "source": {
+                "level_of": f"n{axis}_g",
+                "axis": n,
+                "factors_of": fmt.GRIDS_GROUP,
+                "level_attr": "volume_finest_level",
+            },
+            "doc": f"Nodes of a grid along SW4 {xyz} at its volume_finest_level.",
+        }
+        for n, (axis, xyz) in enumerate(zip("ijk", "xyz", strict=True))
+    },
+    "nkv_gL": {
+        "scope": "grid_level",
+        "source": {
+            "level_of": "nk_g",
+            "axis": 2,
+            "factors_of": fmt.GRIDS_GROUP,
+            "level0_layout_key": "level0_nk",
+        },
+        "doc": "k extent of a grid's vol{L} and Vs codes: nk_gL, except its layout's "
+        "level0_nk at level 0.",
+    },
+    "nk_slab": {
+        "scope": "file",
+        "source": {"root_attr": fmt.ATTR_LEVEL0_NK},
+        "doc": "Level-0 slab layers (root attribute level0_nk).",
+    },
+    "nk_slab_g": {
+        "scope": "grid",
+        "source": {"group_attr": fmt.ATTR_LEVEL0_NK, "of": fmt.GRIDS_GROUP},
+        "doc": "Level-0 slab layers of a grid (its level0_nk).",
+    },
     "nr": {
         "scope": "file",
         "source": {"dataset_length": fmt.RUPTURE_SLIP_TIME_S},
@@ -287,7 +386,10 @@ level-L extent ``ceil(n / f)`` of a level-0 symbol with the level's factor
 along ``axis`` (from the pyramid rule; the level is the ``level`` field, or
 the root attribute ``level_attr``, 0 when absent), optionally replaced at
 level 0 by a key of the layout attribute, or ``free`` (bound by the first dataset that
-uses it, then checked against the others)."""
+uses it, then checked against the others). Per-grid symbols (scope ``grid``,
+or ``grid_level`` for one grid and level) read ``group_attr`` of the group
+``of`` names, and ``factors_of`` takes the pyramid factors (and with
+``level_attr`` the level) of that group instead of the root."""
 
 ATTR_UNITS_OF: Final[Mapping[str, str | None]] = {
     fmt.ATTR_H_M: fmt.UNITS_METRES,
@@ -315,6 +417,13 @@ ATTR_UNITS_OF: Final[Mapping[str, str | None]] = {
     fmt.ATTR_DECADES: fmt.UNITS_DIMENSIONLESS,
     fmt.ATTR_INPUT_TOLERANCE: fmt.UNITS_VELOCITY,
     fmt.ATTR_VP_MAX: fmt.UNITS_VELOCITY,
+    fmt.ATTR_Z_FIRST_M: fmt.UNITS_METRES,
+    fmt.ATTR_SLAB_DEPTH_M: fmt.UNITS_METRES,
+    fmt.ATTR_Z_LAST_M: fmt.UNITS_METRES,
+    fmt.ATTR_DEPTH_TOP_M: fmt.UNITS_METRES,
+    fmt.ATTR_DEPTH_BOTTOM_M: fmt.UNITS_METRES,
+    fmt.ATTR_LAYER_FIT_ERROR_M: fmt.UNITS_METRES,
+    fmt.ATTR_TOP_SURFACE_FIT_ERROR_M: fmt.UNITS_METRES,
     "p1": "{dataset}",
     "p99": "{dataset}",
     "min": "{dataset}",
@@ -347,6 +456,11 @@ ATTR_CONSTRAINTS: Final[Mapping[str, Mapping[str, Any]]] = {
     fmt.ATTR_FACTORS: {"min": 1},
     fmt.ATTR_CONTEXT_PLACE_MARGIN_KM: {"min": 0},
     fmt.ATTR_CONTEXT_TOLERANCE_KM: {"min": 0},
+    fmt.ATTR_GRID_COUNT: {"min": 2},
+    fmt.ATTR_LEVEL0_NK: {"min": 1},
+    fmt.ATTR_INTERFACE_LAYER: {"equals": fmt.INTERFACE_LAYER_UPPER},
+    fmt.ATTR_SOURCE_K_DROPPED: {"min": 0},
+    fmt.ATTR_SOURCE_INDEX_START: {"min": 1},
 }
 """Value constraints on attributes, beyond their type: membership of a list
 or enum, equality, a lower bound (``min`` inclusive, ``exclusive_min``
@@ -379,6 +493,14 @@ DATASET_CLASSES: Final[Mapping[str, str]] = {
     fmt.GRID_SURFACE_ELEVATION_M: "grid",
     fmt.GRID_LAYER_DEPTH_M: "grid",
     fmt.GRID_LAYER_WEIGHT: "grid",
+    fmt.GRIDS_VOLUME: "volume",
+    fmt.GRIDS_PEAK: "peak",
+    fmt.PEAK_LEVEL0: "peak_level0",
+    fmt.GRIDS_PEAK_LEVEL0: "peak_level0",
+    fmt.GRIDS_MATERIAL_VS_CODE: "material_code",
+    fmt.GRIDS_LAYER_DEPTH_M: "grid",
+    fmt.GRIDS_LAYER_WEIGHT: "grid",
+    fmt.GRIDS_SURFACE_ELEVATION_M: "grid",
     fmt.LUT: "lut",
     fmt.SEGMENT_QUAD_VERTICES_KM: "rupture_segment",
     fmt.SEGMENT_TRIANGLES: "rupture_segment",
@@ -396,7 +518,8 @@ DATASET_CLASSES: Final[Mapping[str, str]] = {
     **{template: "context_lines" for template in _LINES},
 }
 """A coarse class of each dataset template, for grouping in readers. The
-classes ``volume``, ``surface``, ``peak`` and ``surface_peak`` are coded."""
+classes ``volume``, ``surface``, ``peak``, ``peak_level0`` and
+``surface_peak`` are coded."""
 
 CODED_CLASSES: Final = {
     "volume": {
@@ -414,6 +537,11 @@ CODED_CLASSES: Final = {
         "time_axis": False,
         "predictor": fmt.PREDICTOR_K_DIFFERENCE,
     },
+    "peak_level0": {
+        "chunk": fmt.PEAK_CHUNK,
+        "time_axis": False,
+        "predictor": fmt.PREDICTOR_K_DIFFERENCE,
+    },
     "surface_peak": {
         "chunk": fmt.SURFACE_PEAK_CHUNK,
         "time_axis": False,
@@ -426,6 +554,7 @@ ISOCHRONES: Final = fmt.RUPTURE_ISOCHRONES
 """The isochrone group, ``/rupture/isochrones``."""
 
 GROUP_CONSTANTS: Final = (
+    "GRIDS_GROUP",
     "STATS",
     "DISPLAY",
     "RUPTURE",
@@ -447,7 +576,8 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "the root shape with the layout's pyramid_max_values; level factors follow "
     "the same rule.",
     "layout": "The layout attribute's shape, factors, time_stride and "
-    "time_aggregate agree with the root attributes; level0_nk equals nk; "
+    "time_aggregate agree with the root attributes; level0_nk equals the root "
+    "attribute level0_nk when present (a slab), else nk; "
     "time_aggregate none has time_stride 1.",
     "source_spacing": "h_m equals source_h_m x source_factors[0] (relative "
     "tolerance 1e-9); every source factor is a power of two.",
@@ -488,6 +618,19 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "sources; closed flags are 0 or 1.",
     "no_unexpected_datasets": "Every dataset in the file is an instance of a "
     "template of datasets, or a chunk table.",
+    "grids": "Multi-grid stores (grid_count present, format_version 3): every "
+    "/grids/{grid} group's levels and layout follow the pyramid rule for its "
+    "shape, 0 <= volume_finest_level < levels, h_m = source_h_m x "
+    "source_factors[0]; grid 0's shape, h_m, levels, layout and "
+    "volume_finest_level equal the root's; depth_top_m < depth_bottom_m and "
+    "depth_top_m of grid n + 1 equals depth_bottom_m of grid n; source_k_dropped "
+    "is 0 for grid 0 and 1 below; a curvilinear grid's surface_elevation names "
+    "an existing (ni, nj) dataset of its shape; a grid's layout level0_nk equals "
+    "its level0_nk when present, else its nk. A single-grid store has "
+    "format_version 2.",
+    "slab": "level0_nk (root or grid) is at most nk and only present with "
+    "volume_finest_level > 0; vol0, the level-0 Vs codes and peak/{field}_level0 "
+    "then have level0_nk layers (checked through nkv_L, nkv_gL, nk_slab, nk_slab_g).",
 }
 """Rules a valid store satisfies beyond names, types and shapes, by id;
 `validate_store` checks every one."""
@@ -640,7 +783,12 @@ def _units(template: str) -> tuple[str, dict[str, str] | None]:
 
 def _codec(template: str) -> str:
     """The codec of a dataset template."""
-    zstd = (*fmt.CODED_DATASETS, fmt.MATERIAL_VS_CODE, fmt.MATERIAL_VS_SURFACE_CODE)
+    zstd = (
+        *fmt.CODED_DATASETS,
+        fmt.MATERIAL_VS_CODE,
+        fmt.MATERIAL_VS_SURFACE_CODE,
+        fmt.GRIDS_MATERIAL_VS_CODE,
+    )
     return "zstd" if template in zstd else "gzip"
 
 
@@ -653,7 +801,11 @@ def _dataset_attrs(
         attrs += [_attr_entry(a, True, docs, constants) for a in fmt.CODED_ATTRS]
     if template == fmt.MATERIAL:
         attrs += [_attr_entry(a, True, docs, constants) for a in fmt.MATERIAL_ATTRS]
-    if template in (fmt.MATERIAL_VS_CODE, fmt.MATERIAL_VS_SURFACE_CODE):
+    if template in (
+        fmt.MATERIAL_VS_CODE,
+        fmt.MATERIAL_VS_SURFACE_CODE,
+        fmt.GRIDS_MATERIAL_VS_CODE,
+    ):
         attrs += [
             _attr_entry(a, True, docs, constants)
             for a in (*fmt.MATERIAL_ATTRS, fmt.ATTR_VP_MAX)
@@ -700,6 +852,15 @@ def _group_attrs(
     }
     kind_fields = {"kind": _enum("display_kinds")}
     return {
+        fmt.GRIDS_GROUP: {
+            "constant": "GRIDS_GROUP",
+            "fields": {"grid": _jsonable(_GRID)},
+            "when": "multi_grid",
+            "attrs": [_attr_entry(a, True, docs, constants) for a in fmt.GRID_ATTRS]
+            + [_attr_entry(a, False, docs, constants) for a in fmt.GRID_ATTRS_OPTIONAL]
+            + [_attr_entry(fmt.STATS_KEY, True, docs, constants, stats_fields)],
+            "doc": docs["GRIDS_GROUP"],
+        },
         fmt.STATS: {
             "constant": "STATS",
             "fields": {},
@@ -747,6 +908,10 @@ def _root_attrs(
         fmt.ATTR_PREPARE_OPTIONS,
         fmt.ATTR_COMPRESSION_RATIO,
         fmt.ATTR_VOLUME_FINEST_LEVEL,
+        fmt.ATTR_GRID_COUNT,
+        fmt.ATTR_INTERFACE_LAYER,
+        fmt.ATTR_LEVEL0_NK,
+        fmt.ATTR_SLAB_DEPTH_M,
     )
     return [_attr_entry(a, True, docs, constants) for a in fmt.ROOT_ATTRS] + [
         _attr_entry(a, False, docs, constants) for a in optional
@@ -774,7 +939,7 @@ _DESCRIPTION: Final = {
     "keys": "Attribute-name templates of the statistics and display groups.",
     "conditions": "Presence conditions used by 'when'.",
     "dimensions": "Dimension symbols of dataset shapes: scope (file, level, "
-    "segment) and source (dataset_length of a template filled with the same "
+    "segment, line_kind, grid, grid_level) and source (dataset_length of a template filled with the same "
     "fields; root_attr element; level_of a level-0 symbol, ceil(n / f) with "
     "the level's factor along axis, optionally the layout key at level 0; "
     "free, bound by first use).",
@@ -1061,12 +1226,13 @@ class _Validator:
         self.expected: set[str] = set()
         self.dims: dict[tuple[object, ...], int] = {}
         self.root: dict[str, Any] = {}
-        self.domains: dict[tuple[str, str], list[object]] = {}
+        self.domains: dict[tuple[str, str, str], list[object]] = {}
         self.factors: list[tuple[int, ...]] = []
         self.finest_level = 0
         self.layout: dict[str, Any] = {}
         self.companding: tuple[float, float] | None = None
         self.decades: float | None = None
+        self.grid_pyramids: dict[int, tuple[list[tuple[int, ...]], int] | None] = {}
 
     def problem(self, message: str) -> None:
         """Record a problem."""
@@ -1143,6 +1309,7 @@ class _Validator:
             )
             return False
         level0_nk = self.layout.get("level0_nk")
+        slab = self.root.get(fmt.ATTR_LEVEL0_NK)
         expected = {
             "shape": shape,
             "factors": [list(f) for f in self.factors],
@@ -1161,20 +1328,38 @@ class _Validator:
             self.problem(
                 "/ attribute time_aggregate none needs time_stride 1 (invariant layout)."
             )
-        if level0_nk != shape[2]:
+        expected_nk = shape[2] if slab is None else int(slab)
+        if level0_nk != expected_nk:
             self.problem(
-                f"/ attribute layout level0_nk {level0_nk!r} is not nk = {shape[2]}."
+                f"/ attribute layout level0_nk {level0_nk!r} is not {expected_nk}"
+                " (nk, or level0_nk with a slab)."
             )
             return False
+        if slab is not None and not (int(slab) <= shape[2] and self.finest_level > 0):
+            self.problem(
+                f"/ attribute level0_nk {slab} needs volume_finest_level > 0 and at"
+                f" most nk = {shape[2]} (invariant slab)."
+            )
         return True
 
     # --- presence and field expansion ---------------------------------------
 
     def present(self, when: str) -> bool:
         """Whether a presence condition holds in this file."""
+        multi = fmt.ATTR_GRID_COUNT in self.root
         match when:
             case "always":
                 return True
+            case "single_grid":
+                return not multi
+            case "slab_single_grid":
+                return not multi and fmt.ATTR_LEVEL0_NK in self.root
+            case "multi_grid":
+                return multi
+            case "material_codes_single_grid":
+                return fmt.MATERIAL_VS_SURFACE_CODE in self.file and not multi
+            case "material_codes_multi_grid":
+                return fmt.MATERIAL_VS_SURFACE_CODE in self.file and multi
             case "curvilinear":
                 return bool(self.root.get("curvilinear", False))
             case "rupture":
@@ -1192,14 +1377,26 @@ class _Validator:
                 return fmt.CONTEXT in self.file
         raise ValueError(f"Unknown presence condition {when!r}.")
 
-    def domain(self, field: str, spec: Mapping[str, Any]) -> list[object]:
-        """The values a field takes in this file, computed once per field."""
-        key = (field, json.dumps(spec, sort_keys=True))
+    def domain(
+        self, field: str, spec: Mapping[str, Any], binding: Mapping[str, object]
+    ) -> list[object]:
+        """The values a field takes in this file, computed once per field (and group)."""
+        group = spec.get("attrs_of")
+        scope = group.format(**binding) if group else ""
+        key = (field, json.dumps(spec, sort_keys=True), scope)
         if key not in self.domains:
-            self.domains[key] = self.find_domain(field, spec)
+            self.domains[key] = self.find_domain(field, spec, scope)
         return self.domains[key]
 
-    def find_domain(self, field: str, spec: Mapping[str, Any]) -> list[object]:
+    def grid_group(self, grid: object) -> h5py.Group | None:
+        """The ``/grids/{grid}`` group, or None (a problem is recorded once)."""
+        path = fmt.GRIDS_GROUP.format(grid=grid)
+        group = self.file.get(path)
+        return group if isinstance(group, h5py.Group) else None
+
+    def find_domain(
+        self, field: str, spec: Mapping[str, Any], scope: str = ""
+    ) -> list[object]:
         """The values a field takes in this file."""
         match spec["kind"]:
             case "enum":
@@ -1209,11 +1406,35 @@ class _Validator:
                 return list(values)
             case "range":
                 start, stop = spec["start"], spec["stop"]
-                start = (
-                    int(self.root.get(start, 0)) if isinstance(start, str) else start
-                )
-                stop = int(self.root[stop]) if isinstance(stop, str) else int(stop)
-                return list(range(int(start), stop))
+                attrs: Mapping[str, Any] = self.root
+                if scope:
+                    group = self.file.get(scope)
+                    if not isinstance(group, h5py.Group):
+                        return []
+                    attrs = group.attrs
+                try:
+                    start = (
+                        int(attrs.get(start, 0)) if isinstance(start, str) else start
+                    )
+                    stop = int(attrs[stop]) if isinstance(stop, str) else int(stop)
+                except (KeyError, TypeError, ValueError):
+                    return []
+                values: list[object] = list(range(int(start), stop))
+                if (
+                    "with_level0" in spec
+                    and int(start) > 0
+                    and stop > int(start)
+                    and int(attrs.get(spec["with_level0"], 0)) > 0
+                ):
+                    values = [0, *values]
+                if "where" in spec:
+                    values = [
+                        v
+                        for v in values
+                        if (g := self.grid_group(v)) is not None
+                        and bool(g.attrs.get(spec["where"], False))
+                    ]
+                return values
             case "children":
                 group = self.file.get(spec["of"])
                 if group is None:
@@ -1225,9 +1446,16 @@ class _Validator:
     def bindings(self, fields: Mapping[str, Mapping[str, Any]]) -> Iterator[dict]:
         """Every combination of field values of a template."""
         names = list(fields)
-        domains = [self.domain(n, fields[n]) for n in names]
-        for values in itertools.product(*domains):
-            yield dict(zip(names, values, strict=True))
+
+        def extend(binding: dict, rest: list[str]) -> Iterator[dict]:
+            if not rest:
+                yield dict(binding)
+                return
+            name = rest[0]
+            for value in self.domain(name, fields[name], binding):
+                yield from extend({**binding, name: value}, rest[1:])
+
+        yield from extend({}, names)
 
     # --- shapes ------------------------------------------------------------
 
@@ -1242,7 +1470,34 @@ class _Validator:
                 return ("segment", binding.get("segment"))
             case "line_kind":
                 return ("line_kind", binding.get("line_kind"))
+            case "grid":
+                return ("grid", binding.get("grid"))
+            case "grid_level":
+                return ("grid_level", binding.get("grid"), binding.get("level"))
         raise ValueError(f"Unknown dimension scope {scope!r}.")
+
+    def grid_pyramid(self, grid: object) -> tuple[list[tuple[int, ...]], int] | None:
+        """A grid's pyramid factors (from its shape and layout) and volume_finest_level."""
+        n = int(grid)  # ty: ignore[invalid-argument-type]
+        if n not in self.grid_pyramids:
+            group = self.grid_group(n)
+            result = None
+            if group is not None:
+                try:
+                    shape = [int(v) for v in group.attrs[fmt.ATTR_SHAPE]]
+                    layout = json.loads(str(group.attrs[fmt.ATTR_LAYOUT]))
+                    pyramid = self.schema["pyramid"]
+                    factors = _pyramid_factors(
+                        shape,
+                        pyramid["min_extent"],
+                        int(layout[pyramid["max_values_layout_key"]]),
+                    )
+                    finest = int(group.attrs.get(fmt.ATTR_VOLUME_FINEST_LEVEL, 0))
+                    result = (factors, min(max(finest, 0), len(factors) - 1))
+                except (KeyError, TypeError, ValueError):
+                    result = None
+            self.grid_pyramids[n] = result
+        return self.grid_pyramids[n]
 
     def dimension(self, symbol: str, binding: Mapping[str, Any]) -> int | None:
         """The value of a dimension symbol, or None if it is not yet bound."""
@@ -1258,16 +1513,41 @@ class _Validator:
             if isinstance(dataset, h5py.Dataset) and dataset.ndim >= 1:
                 value = int(dataset.shape[0])
         elif "root_attr" in source:
-            value = int(self.root[source["root_attr"]][source["index"]])
+            raw = self.root.get(source["root_attr"])
+            if raw is not None:
+                value = int(raw[source["index"]] if "index" in source else raw)
+        elif "group_attr" in source:
+            group = self.file.get(source["of"].format(**binding))
+            try:
+                assert isinstance(group, h5py.Group)
+                raw = group.attrs[source["group_attr"]]
+                value = int(raw[source["index"]] if "index" in source else raw)
+            except (AssertionError, KeyError, IndexError, TypeError, ValueError):
+                value = None
         elif "level_of" in source:
-            level = (
-                self.finest_level if "level_attr" in source else int(binding["level"])
-            )
+            factors, finest = self.factors, self.finest_level
+            if "factors_of" in source:
+                pyramid = self.grid_pyramid(binding["grid"])
+                if pyramid is None:
+                    return None
+                factors, finest = pyramid
+            level = finest if "level_attr" in source else int(binding["level"])
+            if level >= len(factors):
+                return None
             base = self.dimension(source["level_of"], binding)
-            factor = self.factors[level][int(source["axis"])]
+            factor = factors[level][int(source["axis"])]
             value = None if base is None else -(-base // factor)
             if level == 0 and "level0_layout_key" in source:
-                value = int(self.layout[source["level0_layout_key"]])
+                layout = self.layout
+                if "factors_of" in source:
+                    group = self.grid_group(binding["grid"])
+                    if group is None:
+                        return None
+                    try:
+                        layout = json.loads(str(group.attrs[fmt.ATTR_LAYOUT]))
+                    except (KeyError, ValueError):
+                        return None
+                value = int(layout[source["level0_layout_key"]])
         if value is not None:
             self.dims[key] = value
         return value
@@ -1348,12 +1628,23 @@ class _Validator:
         if spec is None:
             return
         attrs = dataset.attrs
+        all_factors, finest = self.factors, self.finest_level
+        if "grid" in binding:
+            pyramid = self.grid_pyramid(binding["grid"])
+            if pyramid is None:
+                return
+            all_factors, finest = pyramid
         if "level" in binding:
-            factors = list(self.factors[int(binding["level"])])
+            level = int(binding["level"])
+            if level >= len(all_factors):
+                return
+            factors = list(all_factors[level])
             if entry["class"] == "surface":
                 factors[2] = 1
         elif entry["class"] == "peak":
-            factors = list(self.factors[self.finest_level])
+            factors = list(all_factors[finest])
+        elif entry["class"] == "peak_level0":
+            factors = list(all_factors[0])
         else:
             factors = [1, 1, 1]
         found = attrs.get("factors")
@@ -1530,10 +1821,135 @@ class _Validator:
                         "dump_interval x solver_dt_s, the last window possibly "
                         "partial (invariant frame_times)."
                     )
+        if self.present("multi_grid"):
+            self.check_grid_invariants()
+        elif root.get(fmt.ATTR_FORMAT_VERSION) not in (
+            None,
+            fmt.FORMAT_VERSION_SINGLE_GRID,
+        ):
+            self.problem(
+                f"A single-grid store has format_version {root.get('format_version')},"
+                f" not {fmt.FORMAT_VERSION_SINGLE_GRID} (invariant grids)."
+            )
         if self.present("rupture"):
             self.check_rupture_invariants()
         if self.present("context"):
             self.check_context_invariants()
+
+    def check_grid_invariants(self) -> None:
+        """Check the multi-grid invariants (DESIGN.md §32)."""
+        count = int(self.root[fmt.ATTR_GRID_COUNT])
+        if self.root.get(fmt.ATTR_FORMAT_VERSION) != fmt.FORMAT_VERSION:
+            self.problem(
+                f"A multi-grid store has format_version {self.root.get('format_version')},"
+                f" not {fmt.FORMAT_VERSION} (invariant grids)."
+            )
+        if fmt.ATTR_INTERFACE_LAYER not in self.root:
+            self.problem("/ attribute interface_layer is missing (invariant grids).")
+        previous_bottom = None
+        for n in range(count):
+            group = self.grid_group(n)
+            if group is None:
+                continue
+            where = group.name
+            attrs = group.attrs
+            pyramid = self.grid_pyramid(n)
+            try:
+                layout = json.loads(str(attrs[fmt.ATTR_LAYOUT]))
+                levels = int(attrs[fmt.ATTR_LEVELS])
+                finest = int(attrs[fmt.ATTR_VOLUME_FINEST_LEVEL])
+                shape = [int(v) for v in attrs[fmt.ATTR_SHAPE]]
+                h, source_h = (
+                    float(attrs[fmt.ATTR_H_M]),
+                    float(attrs[fmt.ATTR_SOURCE_H_M]),
+                )
+                source_factors = [int(f) for f in attrs[fmt.ATTR_SOURCE_FACTORS]]
+                top, bottom = (
+                    float(attrs[fmt.ATTR_DEPTH_TOP_M]),
+                    float(attrs[fmt.ATTR_DEPTH_BOTTOM_M]),
+                )
+                dropped = int(attrs[fmt.ATTR_SOURCE_K_DROPPED])
+            except (KeyError, TypeError, ValueError):
+                continue  # reported by the attribute checks
+            if pyramid is None or levels != len(pyramid[0]):
+                self.problem(
+                    f"{where} levels {levels} breaks the pyramid rule (invariant grids)."
+                )
+            elif (
+                layout.get("factors") != [list(f) for f in pyramid[0]]
+                or layout.get("shape") != shape
+            ):
+                self.problem(
+                    f"{where} layout disagrees with its shape (invariant grids)."
+                )
+            if not 0 <= finest < levels:
+                self.problem(
+                    f"{where} volume_finest_level {finest} is not in [0, {levels}) "
+                    "(invariant grids)."
+                )
+            if any(f < 1 or f & (f - 1) for f in source_factors) or not math.isclose(
+                h, source_h * source_factors[0], rel_tol=1e-9
+            ):
+                self.problem(
+                    f"{where} h_m is not source_h_m x source_factors (invariant grids)."
+                )
+            if not top < bottom:
+                self.problem(
+                    f"{where} depth_top_m {top} is not above depth_bottom_m {bottom} (invariant grids)."
+                )
+            if previous_bottom is not None and not math.isclose(
+                top, previous_bottom, abs_tol=1e-6
+            ):
+                self.problem(
+                    f"{where} depth_top_m {top} is not grid {n - 1}'s depth_bottom_m "
+                    f"{previous_bottom} (invariant grids)."
+                )
+            previous_bottom = bottom
+            slab = attrs.get(fmt.ATTR_LEVEL0_NK)
+            expected_nk = shape[2] if slab is None else int(slab)
+            if layout.get("level0_nk") != expected_nk:
+                self.problem(
+                    f"{where} layout level0_nk {layout.get('level0_nk')} is not"
+                    f" {expected_nk} (invariant grids)."
+                )
+            if slab is not None and not (int(slab) <= shape[2] and finest > 0):
+                self.problem(
+                    f"{where} level0_nk {slab} needs volume_finest_level > 0 and at"
+                    f" most nk (invariant slab)."
+                )
+            if dropped != (0 if n == 0 else 1):
+                self.problem(
+                    f"{where} source_k_dropped is {dropped} (invariant grids)."
+                )
+            if n == 0:
+                for key in (
+                    fmt.ATTR_SHAPE,
+                    fmt.ATTR_H_M,
+                    fmt.ATTR_LEVELS,
+                    fmt.ATTR_LAYOUT,
+                    fmt.ATTR_CURVILINEAR,
+                ):
+                    if key in self.root and not np.array_equal(
+                        np.asarray(attrs.get(key)), np.asarray(self.root[key])
+                    ):
+                        self.problem(
+                            f"{where} {key} differs from the root's (invariant grids)."
+                        )
+                if finest != self.finest_level:
+                    self.problem(
+                        f"{where} volume_finest_level differs from the root's (invariant grids)."
+                    )
+            if bool(attrs.get(fmt.ATTR_CURVILINEAR, False)):
+                path = attrs.get(fmt.ATTR_SURFACE_ELEVATION)
+                elevation = self.file.get(str(path)) if path is not None else None
+                if (
+                    not isinstance(elevation, h5py.Dataset)
+                    or list(elevation.shape) != shape[:2]
+                ):
+                    self.problem(
+                        f"{where} surface_elevation {path!r} is not a dataset of shape "
+                        f"{shape[:2]} (invariant grids)."
+                    )
 
     def _offsets_ok(self, offsets_path: str, data_path: str, utf8: bool) -> None:
         """Check one offsets array against the array it indexes."""

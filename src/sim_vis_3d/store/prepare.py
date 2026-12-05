@@ -1,4 +1,4 @@
-"""``prepare``: convert SW4 output into one format-2 scene store (DESIGN.md §8, §23, §26, §27).
+"""``prepare``: convert SW4 output into one scene store (DESIGN.md §8, §23, §26, §27, §32).
 
 `prepare` reads an SW4 input file, its ``.ssi`` velocity wavefield, the
 material volimages and optionally a rupture_generator fields file, and writes
@@ -23,6 +23,17 @@ cross-section, never on the number of frames.
    (`format.compand`) and k-differenced (`layout.k_difference`) in the worker;
    the main process writes level 0 slab by slab and assembles the coarser
    levels and the surfaces of each time block before writing them.
+
+**All grids (DESIGN.md §32).** An ``.ssi`` written with ``grids=all`` (and
+more than one grid) becomes a format-3 multi-grid store: every grid is
+planned, read and coded as above with its own decimation, pyramid, slabs and
+``volume_finest_level`` (`grid_volume_finest_level`), blocks of every grid
+interleaved per time block, so no grid's record is ever whole in memory. The
+lower grid's copy of each interface layer is dropped (`format.INTERFACE_LAYER_UPPER`).
+One companding (vref, vclip, floor) is shared by every grid, from the peaks
+of all grids and the largest ZFP tolerance among them. ``mode=mag`` files
+(|u| only) skip V1. `PrepareOptions.grids` ``top`` converts only the top
+grid, in the single-grid (format 2) layout.
 
 **Failure.** The store is written to a temporary file beside the output,
 verified (codes of the strongest stored frame recomputed from the ``.ssi``
@@ -63,7 +74,7 @@ from sim_vis_3d.store import layout as lay
 from sim_vis_3d.store.api import Quantity
 from sim_vis_3d.store.schema import validate_store
 from sim_vis_3d.sw4.case import Sw4Case, read_case
-from sim_vis_3d.sw4.ssi import COMPONENT_DATASETS, HEADER_DATASETS, SsiFile
+from sim_vis_3d.sw4.ssi import HEADER_DATASETS, SsiFile, SsiGrid
 from sim_vis_3d.sw4.volimage import read_volimage
 
 V1_PEAK_FRACTION: Final = 0.3
@@ -149,6 +160,14 @@ class PrepareOptions:
     """V1 needs this much record after the source ends (s), else it is skipped."""
     frames_per_block: int | None = None
     """Frames per block; by default the ``.ssi``'s time chunk (10 if contiguous)."""
+    slab_depth_m: float = 3000.0
+    """Shallow slab kept at level 0 (DESIGN.md §32.3): when volume_finest_level
+    N > 0, the volume, peak and Vs codes are also stored at level 0 for each
+    grid's layers no deeper than this (m below the free surface: SW4 z, mean z
+    for curvilinear grids); 0 turns the slab off (the §31 layout)."""
+    grids: str = "all"
+    """``all``: every grid of an all-grid ``.ssi`` (a multi-grid store when it has
+    more than one); ``top``: the top grid only (the single-grid layout)."""
 
 
 @dataclass(frozen=True)
@@ -236,6 +255,15 @@ class _Task:
     """Flat node indices inside the slab of the f_max samples (pre-pass)."""
     factor: int = 1
     """Decimation factor from the ``.ssi``'s nodes to level 0."""
+    grid: int = 0
+    """Position of the grid in `SsiFile.grids`."""
+    k_start: int = 0
+    """First source layer read (1 drops the interface layer of a lower grid)."""
+    surface: bool = True
+    """Whether the block carries the free surface (the top grid)."""
+    level0_nk: int = 0
+    """Level-0 slab layers to store when level 0 is below volume_finest_level
+    (`format.ATTR_LEVEL0_NK`; 0 for none)."""
 
 
 @dataclass
@@ -246,7 +274,7 @@ class _PeakResult:
     peak: NDArray[np.float32]
     surface_peak: NDArray[np.float32]
     frame_max: NDArray[np.float32]
-    surface: NDArray[np.float32]
+    surface: NDArray[np.float32] | None
     samples: NDArray[np.float32] | None
     cpu: float
 
@@ -263,14 +291,18 @@ class _CodeResult:
 
 
 def _read_block(task: _Task) -> list[NDArray[np.float32]]:
-    """The three components of a block, ``(nf, rows, nj, nk)`` each."""
+    """The three components (or the one magnitude) of a block, ``(nf, rows, nj, nk)``."""
     (t0, t1), (i0, i1) = task.frames, task.rows
     with SsiFile(task.ssi, chunk_cache_mb=0) as ssi:
-        return [ssi.read(c, slice(t0, t1), slice(i0, i1)) for c in range(3)]
+        return ssi.read_data(
+            slice(t0, t1), slice(i0, i1), k=slice(task.k_start, None), grid=task.grid
+        )
 
 
 def _magnitude(comps: list[NDArray[np.float32]]) -> NDArray[np.float32]:
-    """``sqrt(x² + y² + z²)`` in float32, consuming the components."""
+    """``sqrt(x² + y² + z²)`` in float32, consuming the components (or |u| itself)."""
+    if len(comps) == 1:
+        return comps[0]
     x, y, z = comps
     out = np.square(x, out=x)
     out += np.square(y, out=y)
@@ -305,7 +337,11 @@ def _measure_block(task: _Task) -> _PeakResult:
     cpu = time.process_time()
     comps = _read_block(task)
     nf = comps[0].shape[0]
-    surface = np.stack([c[..., 0] for c in comps], axis=1)
+    surface = (
+        np.stack([c[..., 0] for c in comps], axis=1)
+        if task.surface and len(comps) == 3
+        else None
+    )
     samples = None
     if task.sample_local is not None:
         samples = np.stack(
@@ -342,6 +378,8 @@ def encode_levels(
     vclip: float,
     surface: NDArray[np.float32] | None = None,
     decades: float = fmt.DECADES,
+    with_surface: bool = True,
+    level0_nk: int = 0,
 ) -> tuple[list[NDArray[np.uint8] | None], list[NDArray[np.uint8]]]:
     """Stored bytes of every volume and surface level of whole frames.
 
@@ -358,6 +396,11 @@ def encode_levels(
         ``(nf, rows, nj, 1)`` level-0 free surface; by default ``mag[..., 0:1]``.
     decades : float, optional
         Companding decades below vref.
+    with_surface : bool, optional
+        False skips the surface (a grid below the top one): its list is empty.
+    level0_nk : int, optional
+        With volume_finest_level > 0, the slab layers of level 0 to store
+        anyway (``[..., :level0_nk]``); 0 stores no level 0.
 
     Returns
     -------
@@ -376,17 +419,23 @@ def encode_levels(
         step = tuple(f // p for f, p in zip(factors, previous, strict=True))
         if level:
             level_values = lay.halve(level_values, step)
-            surface_values = lay.halve(surface_values, (step[0], step[1], 1))
+            if with_surface:
+                surface_values = lay.halve(surface_values, (step[0], step[1], 1))
         previous = factors
-        k_edge = lay.clipped(fmt.VOLUME_CHUNK, (1, 1, 1, level_values.shape[-1]))[-1]
+        values = level_values
+        stored = level >= layout.volume_finest_level
+        if not stored and level == 0 and level0_nk > 0:
+            values, stored = level_values[..., :level0_nk], True
+        k_edge = lay.clipped(fmt.VOLUME_CHUNK, (1, 1, 1, values.shape[-1]))[-1]
         volumes.append(
-            None
-            if level < layout.volume_finest_level
-            else lay.k_difference(
-                _compand_frames(level_values, vref, vclip, decades), k_edge
-            )
+            lay.k_difference(_compand_frames(values, vref, vclip, decades), k_edge)
+            if stored
+            else None
         )
-        surfaces.append(_compand_frames(surface_values[..., 0], vref, vclip, decades))
+        if with_surface:
+            surfaces.append(
+                _compand_frames(surface_values[..., 0], vref, vclip, decades)
+            )
     return volumes, surfaces
 
 
@@ -398,8 +447,9 @@ def stored_magnitude(
     Parameters
     ----------
     comps : list[NDArray[np.float32]]
-        The three components ``(nf, rows, nj, nk)`` of SW4 frames starting at
-        a window start (consumed); the last window may be partial.
+        The three components (or the one magnitude) ``(nf, rows, nj, nk)`` of
+        SW4 frames starting at a window start (consumed); the last window may
+        be partial.
     layout : lay.Layout
         The layout (its ``time_stride`` is the window length).
     factor : int
@@ -423,7 +473,14 @@ def _encode_block(task: _Task) -> _CodeResult:
     t0 = task.frames[0]
     mag, top = stored_magnitude(_read_block(task), task.layout, task.factor)
     volume, surface = encode_levels(
-        mag, task.layout, task.vref, task.vclip, top, task.decades
+        mag,
+        task.layout,
+        task.vref,
+        task.vclip,
+        top,
+        task.decades,
+        task.surface,
+        task.level0_nk,
     )
     first = t0 // task.layout.time_stride
     return _CodeResult(task, first, volume, surface, time.process_time() - cpu)
@@ -516,11 +573,11 @@ def _terminate_cleanly() -> Generator[None]:
 # ==========================================================================
 
 
-def _incomplete_components(ssi: Path) -> list[str]:
-    """The ``.ssi`` components with missing data."""
+def _incomplete_components(ssi: Path, paths: Sequence[str]) -> list[str]:
+    """The ``.ssi`` wavefield datasets (absolute `paths`) with missing data."""
     incomplete = []
     with h5py.File(ssi, "r") as handle:
-        for name in COMPONENT_DATASETS:
+        for name in paths:
             dataset = handle[name]
             if dataset.chunks is not None:
                 expected = math.prod(
@@ -534,13 +591,18 @@ def _incomplete_components(ssi: Path) -> list[str]:
     return incomplete
 
 
-def _header_digest(ssi: Path) -> str:
-    """SHA-256 of the ``.ssi`` header datasets' bytes and the component shape."""
+def _header_digest(ssi: Path, paths: Sequence[str]) -> str:
+    """SHA-256 of the ``.ssi`` header datasets' bytes and the data shapes.
+
+    `paths` are the first wavefield dataset of each grid used, top first (one
+    path for a single-grid store, which then digests exactly as before §32).
+    """
     digest = hashlib.sha256()
     with h5py.File(ssi, "r") as handle:
         for name in HEADER_DATASETS:
             digest.update(np.asarray(handle[name][()], dtype="<f8").tobytes())
-        digest.update(repr(handle[COMPONENT_DATASETS[0]].shape).encode())
+        for path in paths:
+            digest.update(repr(handle[path].shape).encode())
     return digest.hexdigest()
 
 
@@ -605,6 +667,274 @@ def _layer_weight(z: np.ndarray) -> np.ndarray:
     if den == 0.0:
         return np.where(np.arange(zz.shape[1]) == 0, 1.0, 0.0)
     return -(ec[:, None] * (zz - zz.mean(axis=0))).sum(axis=0) / den
+
+
+# ==========================================================================
+# Multi-grid planning and per-grid static products (DESIGN.md §32)
+# ==========================================================================
+
+
+def grid_volume_finest_level(requested: int, h_m: float, top_h_m: float) -> int:
+    """The finest volume level of a grid of a multi-grid store (DESIGN.md §32.3).
+
+    The requested level N applies to the top grid; a grid whose stored spacing
+    is 2^m times the top grid's starts m levels finer, never below level 0, so
+    every grid's volume is stored at about the top grid's ``h 2^N`` (400 m for
+    a 200 m top grid and N = 1) and a coarse grid keeps its own level 0.
+    `layout.Layout.create` then clamps it to the grid's coarsest level.
+
+    Parameters
+    ----------
+    requested : int
+        ``PrepareOptions.volume_finest_level``.
+    h_m : float
+        The grid's stored level-0 spacing (m).
+    top_h_m : float
+        The top grid's stored level-0 spacing (m).
+
+    Returns
+    -------
+    int
+        ``max(0, requested - round(log2(h_m / top_h_m)))``.
+    """
+    return max(0, int(requested) - round(math.log2(h_m / top_h_m)))
+
+
+@dataclass
+class _GridPlan:
+    """How one grid of the ``.ssi`` becomes stored datasets."""
+
+    source: SsiGrid
+    """The ``.ssi`` grid."""
+    k_drop: int
+    """Source layers dropped at the top (1 below the top grid, else 0)."""
+    factor: int
+    """Decimation factor to level 0."""
+    layout: lay.Layout
+    """The grid's pyramid."""
+    prefix: str
+    """Path prefix of its volume datasets: ``""`` single-grid, ``/grids/{n}``."""
+    tolerance: float
+    """Its ZFP fixed-accuracy tolerance (m/s; 0 if none)."""
+    rows: int = 0
+    """i rows of a block."""
+    slabs: list[tuple[int, int]] = field(default_factory=list)
+    """Blocks' i rows [start, stop)."""
+    peak: NDArray[np.float32] = field(
+        default_factory=lambda: np.zeros((0, 0, 0), np.float32)
+    )
+    """Level-0 per-node peak over time."""
+    depth_top_m: float = 0.0
+    """`format.ATTR_DEPTH_TOP_M`."""
+    depth_bottom_m: float = 0.0
+    """`format.ATTR_DEPTH_BOTTOM_M`."""
+    slab_nk: int = 0
+    """Level-0 slab layers (`format.ATTR_LEVEL0_NK`; 0 for no slab)."""
+    slab_depth_m: float = math.nan
+    """Depth of the deepest slab layer (`format.ATTR_SLAB_DEPTH_M`)."""
+
+    @property
+    def position(self) -> int:
+        """Grid number (0 = top)."""
+        return self.source.position
+
+    @property
+    def source_shape(self) -> tuple[int, int, int]:
+        """Source nodes used, after the dropped layers."""
+        ni, nj, nk = self.source.nodes
+        return ni, nj, nk - self.k_drop
+
+    @property
+    def stored_shape(self) -> tuple[int, int, int]:
+        """Level-0 nodes."""
+        f = self.factor
+        ni, nj, nk = (-(-n // f) for n in self.source_shape)
+        return ni, nj, nk
+
+    @property
+    def h_m(self) -> float:
+        """Stored level-0 spacing (m)."""
+        return self.source.h_m * self.factor
+
+    @property
+    def origin_m(self) -> tuple[float, float, float]:
+        """SW4 (x, y, nominal z) of stored node [0, 0, 0] (m)."""
+        x, y, z = self.source.origin_m
+        return x, y, z + self.k_drop * self.source.h_m
+
+    def path(self, template: str, **fields: object) -> str:
+        """A per-grid dataset path: the root template, or its ``/grids/{n}`` form."""
+        if not self.prefix:
+            return template.format(**fields)
+        grid_template = {
+            fmt.VOLUME: fmt.GRIDS_VOLUME,
+            fmt.PEAK: fmt.GRIDS_PEAK,
+            fmt.PEAK_LEVEL0: fmt.GRIDS_PEAK_LEVEL0,
+            fmt.MATERIAL_VS_CODE: fmt.GRIDS_MATERIAL_VS_CODE,
+        }[template]
+        return grid_template.format(grid=self.position, **fields)
+
+
+def _grid_materials(
+    directory: Path, plans: Sequence[_GridPlan], warnings: list[str]
+) -> dict[int, dict[str, NDArray[np.float32]]]:
+    """Material on every grid's source nodes (after dropped layers), by grid.
+
+    The volimage patch of SW4 grid g is ``patches[g]`` (coarsest first); the
+    window is the grid's global index start. A curvilinear patch is taken in
+    index space, a Cartesian one by depth.
+    """
+    out: dict[int, dict[str, NDArray[np.float32]]] = {p.position: {} for p in plans}
+    for name, mode in MATERIAL_MODES.items():
+        found = sorted(directory.glob(f"*.{mode}.3Dimg"))
+        if not found:
+            warnings.append(
+                f"No {mode} volimage in {directory}; the store has no {name}."
+            )
+            continue
+        _, patches, _ = read_volimage(found[0])
+        for plan in plans:
+            grid = plan.source
+            index = len(patches) - 1 if grid.sw4_index is None else grid.sw4_index
+            if not 0 <= index < len(patches):
+                warnings.append(f"{found[0]} has no patch for SW4 grid {index}.")
+                continue
+            patch = patches[index]
+            if not math.isclose(patch.h_m, grid.h_m):
+                warnings.append(
+                    f"{found[0]}'s grid {index} spacing {patch.h_m} is not {grid.h_m}."
+                )
+                continue
+            ni, nj, nk = plan.source_shape
+            i0, j0 = grid.index_start[0] - 1, grid.index_start[1] - 1
+            if patch.z_m is not None:
+                k0 = grid.index_start[2] - 1 + plan.k_drop
+            else:
+                k0 = round((plan.origin_m[2] - patch.zmin_m) / grid.h_m)
+            values = patch.data[i0 : i0 + ni, j0 : j0 + nj, max(k0, 0) : k0 + nk]
+            if k0 < 0 or values.shape != (ni, nj, nk):
+                warnings.append(f"{found[0]} does not cover grid {plan.position}.")
+                continue
+            out[plan.position][name] = np.ascontiguousarray(values, dtype=np.float32)
+        del patches
+    return out
+
+
+def _write_grid_vs_codes(
+    file: h5py.File,
+    materials: Mapping[int, Mapping[str, NDArray[np.float32]]],
+    plans: Sequence[_GridPlan],
+    warnings: list[str],
+) -> None:
+    """Write every grid's Vs code pyramid and the surface Vs, on one code range."""
+    if not all("vs" in materials[p.position] for p in plans):
+        if any("vs" in materials[p.position] for p in plans):
+            warnings.append("Vs is missing for some grids; the store has no Vs.")
+        return
+    log_vs = {
+        p.position: lay.decimate(
+            np.log10(np.maximum(materials[p.position]["vs"], MIN_VALUE)), p.factor
+        )
+        for p in plans
+    }
+    every = np.concatenate([v.reshape(-1) for v in log_vs.values()])
+    vs_min, vs_max = 10.0 ** float(every.min()), 10.0 ** float(every.max())
+    p1, p99 = 10.0 ** np.percentile(every, [1, 99])
+    del every
+    vp = [
+        float(lay.decimate(materials[p.position]["vp"], p.factor).max())
+        for p in plans
+        if "vp" in materials[p.position]
+    ]
+    attrs = {
+        fmt.ATTR_UNITS: fmt.UNITS_VELOCITY,
+        "p1": float(p1),
+        "p99": float(p99),
+        "min": vs_min,
+        "max": vs_max,
+        fmt.ATTR_VP_MAX: max(vp) if len(vp) == len(plans) else math.nan,
+        fmt.ATTR_FORMULA: fmt.VS_CODE_FORMULA,
+    }
+
+    def write(path: str, codes: NDArray[np.uint8], chunk_rule: Sequence[int]) -> None:
+        dataset = file.create_dataset(path, **lay.coded_kwargs(codes.shape, chunk_rule))
+        dataset[...] = codes
+        for key, value in attrs.items():
+            dataset.attrs[key] = value
+
+    write(
+        fmt.MATERIAL_VS_SURFACE_CODE,
+        fmt.vs_encode(10.0 ** log_vs[plans[0].position][..., 0], vs_min, vs_max),
+        fmt.SURFACE_PEAK_CHUNK,
+    )
+    for plan in plans:
+        values = log_vs.pop(plan.position)
+        layout = plan.layout
+        for level in range(layout.levels):
+            if level:
+                step = [
+                    f // q
+                    for f, q in zip(
+                        layout.factors[level], layout.factors[level - 1], strict=True
+                    )
+                ]
+                values = lay.halve(values, step)
+            if level >= layout.volume_finest_level or (level == 0 and plan.slab_nk):
+                part = values if level else values[..., : plan.slab_nk or None]
+                write(
+                    plan.path(fmt.MATERIAL_VS_CODE, level=level),
+                    fmt.vs_encode(10.0**part, vs_min, vs_max),
+                    fmt.PEAK_CHUNK,
+                )
+
+
+def _layer_fit(
+    z: NDArray, elevation: NDArray, weight: NDArray | None = None
+) -> tuple[NDArray, NDArray, float]:
+    """d(k), w(k) and the largest error of z = d(k) - (e - mean e) w(k).
+
+    `z` is ``(ni, nj, nk)``; `elevation` ``(ni, nj)`` (NaN where unknown,
+    those columns are left out). `weight` fixes w (the error of a given fit).
+    """
+    known = np.isfinite(elevation)
+    if not known.any():
+        return np.zeros(z.shape[-1]), np.zeros(z.shape[-1]), math.nan
+    zz = z[known].astype(np.float64)
+    e = elevation[known].astype(np.float64)
+    ec = e - e.mean()
+    d = zz.mean(axis=0)
+    if weight is None:
+        den = float((ec * ec).sum())
+        weight = (
+            np.where(np.arange(zz.shape[1]) == 0, 1.0, 0.0)
+            if den == 0.0
+            else -(ec[:, None] * (zz - d)).sum(axis=0) / den
+        )
+    error = float(np.abs(zz - (d - ec[:, None] * weight)).max())
+    return d, np.asarray(weight, np.float64), error
+
+
+def _top_surface_error(
+    z_lower: NDArray, lower: SsiGrid, top_z: NDArray, top: SsiGrid
+) -> float:
+    """Error of the layer fit of a lower curvilinear grid on the top grid's surface.
+
+    The top grid's free-surface elevation is sampled at the lower grid's
+    source nodes (which coincide with top-grid nodes for a power-of-two
+    ratio); NaN where they do not.
+    """
+    ratio = lower.h_m / top.h_m
+    r = round(ratio)
+    if r < 1 or not math.isclose(ratio, r):
+        return math.nan
+    ni, nj, _ = z_lower.shape
+    ti = (lower.index_start[0] - 1 + np.arange(ni)) * r + 1 - top.index_start[0]
+    tj = (lower.index_start[1] - 1 + np.arange(nj)) * r + 1 - top.index_start[1]
+    ok_i = (ti >= 0) & (ti < top_z.shape[0])
+    ok_j = (tj >= 0) & (tj < top_z.shape[1])
+    surface = np.full((ni, nj), np.nan)
+    surface[np.ix_(ok_i, ok_j)] = -top_z[np.ix_(ti[ok_i], tj[ok_j])][..., 0]
+    return _layer_fit(z_lower, surface)[2]
 
 
 def _static(
@@ -839,6 +1169,7 @@ def _write_vs_codes(
     material: Mapping[str, NDArray[np.float32]],
     layout: lay.Layout,
     factor: int = 1,
+    level0_nk: int = 0,
 ) -> None:
     """Write the Vs code pyramid from the volume's finest level and the surface Vs.
 
@@ -888,10 +1219,11 @@ def _write_vs_codes(
                 )
             ]
             log_vs = lay.halve(log_vs, step)
-        if level >= layout.volume_finest_level:
+        if level >= layout.volume_finest_level or (level == 0 and level0_nk):
+            values = log_vs if level else log_vs[..., : level0_nk or None]
             write(
                 fmt.MATERIAL_VS_CODE.format(level=level),
-                fmt.vs_encode(10.0**log_vs, vs_min, vs_max),
+                fmt.vs_encode(10.0**values, vs_min, vs_max),
                 fmt.PEAK_CHUNK,
             )
 
@@ -982,6 +1314,34 @@ def group_sizes(file: h5py.File) -> dict[str, int]:
             sizes["/" + name.split("/", 1)[0]] += obj.id.get_storage_size()
 
     file.visititems(visit)
+    return dict(sorted(sizes.items()))
+
+
+def grid_sizes(file: h5py.File) -> dict[int, int]:
+    """Stored bytes of each grid of a multi-grid store, chunk tables included.
+
+    Parameters
+    ----------
+    file : h5py.File
+        An open store.
+
+    Returns
+    -------
+    dict[int, int]
+        Grid number to the bytes of the datasets under ``/grids/{n}`` and
+        ``/index/grids/{n}``; empty for a single-grid store.
+    """
+    sizes: dict[int, int] = defaultdict(int)
+    for root in ("grids", "index/grids"):
+        if root not in file:
+            continue
+        for name, group in file[root].items():
+
+            def visit(_: str, obj: object, n: int = int(name)) -> None:
+                if isinstance(obj, h5py.Dataset):
+                    sizes[n] += obj.id.get_storage_size()
+
+            group.visititems(visit)
     return dict(sorted(sizes.items()))
 
 
@@ -1090,14 +1450,30 @@ class _Prepare:
     def _inputs(self) -> None:
         """Read and check the ``.ssi`` header against the input file; plan the blocks."""
         case, ssi, options = self.case, self.ssi, self.options
+        if options.grids not in ("all", "top"):
+            raise PrepareError(f"grids must be 'all' or 'top', not {options.grids!r}.")
         try:
             self.spec = case.ssi_spec_for(ssi)
             with SsiFile(ssi, chunk_cache_mb=0) as handle:
                 header = handle.header
+                sources = handle.grids if options.grids == "all" else handle.grids[:1]
                 self.z_coordinates = handle.z_coordinates()
+                self.data_paths = [
+                    path for g in sources for path in handle.data_paths(g.position)
+                ]
+                self.digest_paths = [handle.data_paths(g.position)[0] for g in sources]
+                tolerances = [handle.input_tolerance(g.position) for g in sources]
+                lower_z = {
+                    g.position: z
+                    for g in sources[1:]
+                    if (z := handle.z_coordinates(g.position)) is not None
+                }
         except (OSError, ValueError) as error:
             raise PrepareError(f"Cannot read {ssi}: {error}") from error
         self.header = header
+        self.mode = header.mode
+        self.multi = len(sources) > 1
+        self.lower_z = lower_z
         nt, ni, nj, nk = header.shape
         if abs(header.azimuth_deg - case.georef.azimuth_deg) > AZIMUTH_TOLERANCE_DEG:
             raise PrepareError(
@@ -1115,7 +1491,7 @@ class _Prepare:
             truncated.append(
                 f"it has {nt} frames, the input implies {steps // self.spec.dump_interval}"
             )
-        incomplete = _incomplete_components(ssi)
+        incomplete = _incomplete_components(ssi, self.data_paths)
         if incomplete:
             truncated.append(f"{', '.join(incomplete)} lack written data")
         if truncated:
@@ -1133,64 +1509,114 @@ class _Prepare:
             raise PrepareError(
                 "The .ssi holds displacement; only velocity .ssi are supported."
             )
-        self.factor = lay.source_factor(header.h_m, options.finest_spacing_m)
-        f = self.factor
-        stored_shape = (-(-ni // f), -(-nj // f), -(-nk // f))
         self.source_dt = self.spec.dump_interval * header.solver_dt_s
-        try:
-            self.layout = lay.Layout.create(
-                options.preset,
-                stored_shape,
-                self.source_dt,
-                pyramid_max_values=options.pyramid_max_values,
-                volume_finest_level=options.volume_finest_level,
-            )
-        except ValueError as error:
-            raise PrepareError(str(error)) from error
-        if self.layout.volume_finest_level < options.volume_finest_level:
-            self.warnings.append(
-                f"The grid has {self.layout.levels} pyramid level(s): the volume starts"
-                f" at level {self.layout.volume_finest_level}, not"
-                f" {options.volume_finest_level}."
-            )
         if options.floor_decades is not None and not (
             math.isfinite(options.floor_decades) and options.floor_decades > 0
         ):
             raise PrepareError(
                 f"floor_decades must be positive, not {options.floor_decades}."
             )
-        with SsiFile(ssi, chunk_cache_mb=0) as handle:
-            self.input_tolerance = handle.input_tolerance()
+        self.plans: list[_GridPlan] = []
+        top_h = sources[0].h_m * lay.source_factor(
+            sources[0].h_m, options.finest_spacing_m
+        )
+        for source, tolerance in zip(sources, tolerances, strict=True):
+            k_drop = 1 if source.position > 0 else 0
+            if source.shape[3] - k_drop < 1:
+                raise PrepareError(
+                    f"Grid {source.position} of {ssi} has no layer below its interface."
+                )
+            factor = lay.source_factor(source.h_m, options.finest_spacing_m)
+            requested = options.volume_finest_level
+            if source.position > 0:
+                requested = grid_volume_finest_level(
+                    requested, source.h_m * factor, top_h
+                )
+            _, ni, nj, nk = source.shape
+            stored_shape = tuple(-(-n // factor) for n in (ni, nj, nk - k_drop))
+            try:
+                layout = lay.Layout.create(
+                    options.preset,
+                    stored_shape,
+                    self.source_dt,
+                    pyramid_max_values=options.pyramid_max_values,
+                    volume_finest_level=requested,
+                )
+            except ValueError as error:
+                raise PrepareError(str(error)) from error
+            if source.position == 0 and layout.volume_finest_level < requested:
+                self.warnings.append(
+                    f"The grid has {layout.levels} pyramid level(s): the volume starts"
+                    f" at level {layout.volume_finest_level}, not"
+                    f" {options.volume_finest_level}."
+                )
+            if factor > 1:
+                which = f"Grid {source.position} spacing" if self.multi else "Spacing"
+                self.warnings.append(
+                    f"{which} {source.h_m} m is finer than {options.finest_spacing_m} m:"
+                    f" level 0 is the block mean by {factor} ({source.h_m * factor} m)."
+                )
+            self.plans.append(
+                _GridPlan(
+                    source=source,
+                    k_drop=k_drop,
+                    factor=factor,
+                    layout=layout,
+                    prefix=fmt.GRIDS_GROUP.format(grid=source.position)
+                    if self.multi
+                    else "",
+                    tolerance=tolerance,
+                )
+            )
+        self._depth_bounds()
+        for plan in self.plans:
+            self._plan_slab(plan)
+        top = self.plans[0]
+        self.factor = top.factor
+        self.layout = top.layout
+        self.input_tolerance = max(p.tolerance for p in self.plans)
         self.source_grid = NodeGrid(
-            h_m=header.h_m, origin_m=header.origin_m, shape=(ni, nj, nk)
+            h_m=header.h_m, origin_m=header.origin_m, shape=top.source.nodes
         )
         self.grid = NodeGrid(
-            h_m=header.h_m * f, origin_m=header.origin_m, shape=stored_shape
+            h_m=header.h_m * top.factor,
+            origin_m=header.origin_m,
+            shape=top.stored_shape,
         )
-        if f > 1:
-            self.warnings.append(
-                f"Spacing {header.h_m} m is finer than {options.finest_spacing_m} m:"
-                f" level 0 is the block mean by {f} ({header.h_m * f} m)."
-            )
+        nt, ni, nj, nk = header.shape
         if self.z_coordinates is not None:
             self.warnings.append(
                 "Curvilinear top grid: stored in index space with the nominal spacing."
+            )
+        if self.mode == "mag":
+            self.warnings.append(
+                "The .ssi holds |u| only (mode=mag): V1 is skipped and the spectral"
+                " f_max, if used, is that of |u|."
             )
 
         # Blocks: SW4's time chunk (rounded up to whole windows) x a slab of i rows.
         frames = options.frames_per_block or (header.chunks[0] if header.chunks else 10)
         stride = self.layout.time_stride
         frames = stride * -(-frames // stride)
-        base = max(fmt.VOLUME_CHUNK[1], self.layout.factors[-1][0]) * f
-        width = header.chunks[1] if header.chunks else base
-        rows = min(ni, base * max(1, -(-width // base)))
+        per_worker = 0
+        main = WORKER_OVERHEAD_BYTES
+        for plan in self.plans:
+            _, gi, gj, gk = plan.source.shape
+            base = max(fmt.VOLUME_CHUNK[1], plan.layout.factors[-1][0]) * plan.factor
+            chunks = plan.source.chunks
+            width = chunks[1] if chunks else base
+            plan.rows = min(gi, base * max(1, -(-width // base)))
+            plan.slabs = [(i, min(i + plan.rows, gi)) for i in range(0, gi, plan.rows)]
+            per_worker = max(
+                per_worker,
+                BLOCK_MEMORY_FACTOR * frames * plan.rows * gj * gk * 4
+                + WORKER_OVERHEAD_BYTES,
+            )
+            main += 6 * gi * gj * gk + 2 * frames * gi * gj * gk // 4
+        rows = top.rows
         self.rows = rows
         self.time_blocks = [(t, min(t + frames, nt)) for t in range(0, nt, frames)]
-        self.slabs = [(i, min(i + rows, ni)) for i in range(0, ni, rows)]
-        per_worker = (
-            BLOCK_MEMORY_FACTOR * frames * rows * nj * nk * 4 + WORKER_OVERHEAD_BYTES
-        )
-        main = 6 * ni * nj * nk + 2 * frames * ni * nj * nk // 4 + WORKER_OVERHEAD_BYTES
+        self.slabs = top.slabs
         budget = options.memory_gb * 1e9 - main
         if budget < per_worker:
             raise PrepareError(
@@ -1198,7 +1624,7 @@ class _Prepare:
                 f" {(per_worker + main) / 1e9:.1f} GB; memory_gb {options.memory_gb} is too"
                 " small (try frames_per_block)."
             )
-        blocks = len(self.time_blocks) * len(self.slabs)
+        blocks = len(self.time_blocks) * sum(len(p.slabs) for p in self.plans)
         self.workers = max(1, min(options.workers, blocks, int(budget // per_worker)))
         self.sample_nodes = None
         if case.prefilter is None:
@@ -1206,6 +1632,54 @@ class _Prepare:
             count = min(F_MAX_SAMPLE_NODES, ni * nj * nk)
             self.sample_nodes = np.sort(rng.choice(ni * nj * nk, count, replace=False))
         self.stage("inputs")
+
+    def _plan_slab(self, plan: _GridPlan) -> None:
+        """Choose a grid's level-0 slab (DESIGN.md §32.3) and set its layout's level0_nk."""
+        depth = self.options.slab_depth_m
+        if not depth > 0 or plan.layout.volume_finest_level == 0:
+            return
+        nk = plan.stored_shape[2]
+        z_source = (
+            self.z_coordinates
+            if plan.position == 0
+            else self.lower_z.get(plan.position)
+        )
+        if plan.source.curvilinear and z_source is not None:
+            z = lay.decimate(z_source[..., plan.k_drop :], plan.factor)
+            layers = z.reshape(-1, z.shape[-1]).mean(axis=0).astype(np.float64)
+        else:
+            layers = plan.origin_m[2] + np.arange(nk) * plan.h_m
+        deeper = np.flatnonzero(layers > depth)
+        k0 = int(deeper[0]) if deeper.size else nk
+        if k0 == 0:
+            return
+        plan.slab_nk = k0
+        plan.slab_depth_m = float(layers[k0 - 1])
+        plan.layout = dataclasses.replace(plan.layout, level0_nk=k0)
+
+    def _depth_bounds(self) -> None:
+        """Each grid's depth interval (DESIGN.md §32.4); warn on mismatched interfaces."""
+        plans = self.plans
+        for n, plan in enumerate(plans):
+            source = plan.source
+            if n + 1 < len(plans):
+                below = plans[n + 1].source
+                plan.depth_bottom_m = below.origin_m[2]
+                last = source.z_last_m
+                if last is not None and not math.isclose(
+                    last, below.origin_m[2], abs_tol=1e-3 * source.h_m
+                ):
+                    self.warnings.append(
+                        f"Grid {n} ends at z = {last} m but grid {n + 1} starts at"
+                        f" {below.origin_m[2]} m."
+                    )
+            elif source.z_last_m is not None:
+                plan.depth_bottom_m = source.z_last_m
+            else:
+                z = self.z_coordinates if n == 0 else self.lower_z[n]
+                assert z is not None
+                plan.depth_bottom_m = float(z[..., -1].mean())
+            plan.depth_top_m = plans[n - 1].depth_bottom_m if n else source.origin_m[2]
 
     def run(
         self, material_dir: Path | None, rupture_fields: Path | None
@@ -1251,56 +1725,83 @@ class _Prepare:
         where = np.flatnonzero(inside)
         return where, self.sample_nodes[where] - rows[0] * plane
 
+    def _tasks(self, encode: bool) -> Iterator[_Task]:
+        """Every block, time block by time block, then grid by grid and slab by slab."""
+        splits = {rows: self._sample_split(rows) for rows in self.slabs}
+        for frames in self.time_blocks:
+            for plan in self.plans:
+                top = plan.position == 0
+                for rows in plan.slabs:
+                    split = splits[rows] if top and not encode else None
+                    yield _Task(
+                        self.ssi,
+                        frames,
+                        rows,
+                        plan.layout,
+                        encode,
+                        *(
+                            (self.vref, self.vclip, self.decades)
+                            if encode
+                            else (1.0, 1.0, fmt.DECADES)
+                        ),
+                        sample_local=None if split is None else split[1],
+                        factor=plan.factor,
+                        grid=plan.position,
+                        k_start=plan.k_drop,
+                        surface=top,
+                        level0_nk=plan.slab_nk,
+                    )
+
     def _prepass(self, executor: cf.Executor | None) -> None:
         """Peaks, frame maxima, V1 and f_max samples; then vref and vclip."""
         ni, nj, _ = self.source_grid.shape
         nt = self.header.shape[0]
-        self.peak = np.zeros(self.grid.shape, dtype=np.float32)
+        for plan in self.plans:
+            plan.peak = np.zeros(plan.stored_shape, dtype=np.float32)
+        self.peak = self.plans[0].peak
         self.surface_peak = np.zeros(self.grid.shape[:2], dtype=np.float32)
         self.frame_max = np.zeros(nt, dtype=np.float32)
         self.check = _QuantityCheck((ni, nj), self.source_dt)
+        ncomp = 1 if self.mode == "mag" else 3
         self.samples = (
             None
             if self.sample_nodes is None
-            else np.zeros((nt, len(self.sample_nodes), 3), dtype=np.float32)
+            else np.zeros((nt, len(self.sample_nodes), ncomp), dtype=np.float32)
         )
         splits = {rows: self._sample_split(rows) for rows in self.slabs}
-        tasks = (
-            _Task(
-                self.ssi,
-                frames,
-                rows,
-                self.layout,
-                encode=False,
-                sample_local=None if splits[rows] is None else splits[rows][1],  # ty: ignore[not-subscriptable]
-                factor=self.factor,
-            )
-            for frames in self.time_blocks
-            for rows in self.slabs
-        )
-        for result in _map_blocks(tasks, executor, self.workers + 1):
+        for result in _map_blocks(self._tasks(False), executor, self.workers + 1):
             assert isinstance(result, _PeakResult)
-            (t0, t1), (i0, i1) = result.task.frames, result.task.rows
-            s0, s1 = i0 // self.factor, i0 // self.factor + result.peak.shape[0]
-            np.maximum(self.peak[s0:s1], result.peak, out=self.peak[s0:s1])
-            np.maximum(
-                self.surface_peak[s0:s1],
-                result.surface_peak,
-                out=self.surface_peak[s0:s1],
-            )
+            task = result.task
+            plan = self.plans[task.grid]
+            (t0, t1), (i0, i1) = task.frames, task.rows
+            s0, s1 = i0 // plan.factor, i0 // plan.factor + result.peak.shape[0]
+            np.maximum(plan.peak[s0:s1], result.peak, out=plan.peak[s0:s1])
             np.maximum(
                 self.frame_max[t0:t1], result.frame_max, out=self.frame_max[t0:t1]
             )
-            self.check.add((i0, i1), t0, result.surface)
-            split = splits[(i0, i1)]
-            if (
-                self.samples is not None
-                and split is not None
-                and result.samples is not None
-            ):
-                self.samples[t0:t1, split[0]] = result.samples
+            if task.surface:
+                np.maximum(
+                    self.surface_peak[s0:s1],
+                    result.surface_peak,
+                    out=self.surface_peak[s0:s1],
+                )
+                if result.surface is not None:
+                    self.check.add((i0, i1), t0, result.surface)
+                split = splits[(i0, i1)]
+                if (
+                    self.samples is not None
+                    and split is not None
+                    and result.samples is not None
+                ):
+                    self.samples[t0:t1, split[0]] = result.samples
             self.cpu["prepass_workers"] += result.cpu
-        self.stats = _statistics(self.peak)
+        if self.multi:
+            self.grid_stats = [_statistics(plan.peak) for plan in self.plans]
+            self.stats = _statistics(
+                np.concatenate([plan.peak.reshape(-1) for plan in self.plans])
+            )
+        else:
+            self.stats = _statistics(self.peak)
         self.surface_stats = _statistics(self.surface_peak)
         self.vref = max(self.stats["p99.9"], MIN_VALUE)
         self.vclip = max(fmt.VCLIP_FACTOR * self.stats["max"], self.vref)
@@ -1326,84 +1827,83 @@ class _Prepare:
 
     def _main_pass(self, file: h5py.File, executor: cf.Executor | None) -> None:
         """Create the coded time series and fill them block by block."""
-        layout = self.layout
         nt = self.header.shape[0]
-        self.n_stored = len(layout.stored_frames(nt))
+        self.n_stored = len(self.layout.stored_frames(nt))
         self.coded: dict[str, tuple[h5py.Dataset, bool]] = {}
-        first_volume = layout.volume_finest_level
-        volumes: list[h5py.Dataset | None] = []
+        volumes: dict[int, list[h5py.Dataset | None]] = {}
         surfaces: list[h5py.Dataset] = []
-        for level, factors in enumerate(layout.factors):
-            ni_l, nj_l, nkv = layout.volume_shape(level)
-            if level < first_volume:
-                volumes.append(None)
-            else:
-                path = fmt.VOLUME.format(level=level, field="mag")
+        for plan in self.plans:
+            layout = plan.layout
+            volumes[plan.position] = []
+            for level, factors in enumerate(layout.factors):
+                ni_l, nj_l, nkv = layout.volume_shape(level)
+                if level < layout.volume_finest_level and not (
+                    level == 0 and plan.slab_nk
+                ):
+                    volumes[plan.position].append(None)
+                else:
+                    path = plan.path(fmt.VOLUME, level=level, field="mag")
+                    attrs = lay.coded_attrs(
+                        self.vref,
+                        self.vclip,
+                        fmt.PREDICTOR_K_DIFFERENCE,
+                        factors,
+                        self.decades,
+                    )
+                    volume = _write_coded(
+                        file,
+                        path,
+                        (self.n_stored, ni_l, nj_l, nkv),
+                        fmt.VOLUME_CHUNK,
+                        attrs,
+                    )
+                    volumes[plan.position].append(volume)
+                    self.coded[path] = (volume, True)
+                if plan.position:
+                    continue
+                path = fmt.SURFACE.format(level=level, field="mag")
                 attrs = lay.coded_attrs(
                     self.vref,
                     self.vclip,
-                    fmt.PREDICTOR_K_DIFFERENCE,
-                    factors,
+                    fmt.PREDICTOR_NONE,
+                    (factors[0], factors[1], 1),
                     self.decades,
                 )
-                volume = _write_coded(
-                    file,
-                    path,
-                    (self.n_stored, ni_l, nj_l, nkv),
-                    fmt.VOLUME_CHUNK,
-                    attrs,
+                surfaces.append(
+                    _write_coded(
+                        file,
+                        path,
+                        (self.n_stored, ni_l, nj_l),
+                        fmt.SURFACE_CHUNK,
+                        attrs,
+                    )
                 )
-                volumes.append(volume)
-                self.coded[path] = (volume, True)
-            path = fmt.SURFACE.format(level=level, field="mag")
-            attrs = lay.coded_attrs(
-                self.vref,
-                self.vclip,
-                fmt.PREDICTOR_NONE,
-                (factors[0], factors[1], 1),
-                self.decades,
-            )
-            surfaces.append(
-                _write_coded(
-                    file, path, (self.n_stored, ni_l, nj_l), fmt.SURFACE_CHUNK, attrs
-                )
-            )
-            self.coded[path] = (surfaces[-1], True)
+                self.coded[path] = (surfaces[-1], True)
 
-        buffers: dict[tuple[int, int], tuple[list[NDArray[np.uint8]], set[int]]] = {}
-        tasks = (
-            _Task(
-                self.ssi,
-                frames,
-                rows,
-                layout,
-                True,
-                self.vref,
-                self.vclip,
-                self.decades,
-                factor=self.factor,
-            )
-            for frames in self.time_blocks
-            for rows in self.slabs
-        )
-        for result in _map_blocks(tasks, executor, self.workers + 1):
+        buffers: dict[
+            tuple[int, int, int], tuple[list[NDArray[np.uint8]], set[int]]
+        ] = {}
+        for result in _map_blocks(self._tasks(True), executor, self.workers + 1):
             assert isinstance(result, _CodeResult)
-            i0 = result.task.rows[0] // self.factor
+            plan = self.plans[result.task.grid]
+            layout = plan.layout
+            grid_volumes = volumes[plan.position]
+            i0 = result.task.rows[0] // plan.factor
             first = result.first
-            count = result.surface[0].shape[0]
-            level0, block0 = volumes[0], result.volume[0]
+            count = next(v for v in result.volume if v is not None).shape[0]
+            level0, block0 = grid_volumes[0], result.volume[0]
             if level0 is not None and block0 is not None:
                 level0[first : first + count, i0 : i0 + block0.shape[1]] = block0
             # Coarser volume levels and every surface level, buffered per time block.
             parts = [
                 (volume, layout.factors[level], result.volume[level])
                 for level in range(1, layout.levels)
-                if (volume := volumes[level]) is not None
+                if (volume := grid_volumes[level]) is not None
             ] + [
                 (surfaces[level], layout.factors[level], result.surface[level])
-                for level in range(layout.levels)
+                for level in range(len(result.surface))
             ]
-            key = (first, count)
+            key = (plan.position, first, count)
             if key not in buffers:
                 held = [
                     np.zeros((count, *ds.shape[1:]), dtype=np.uint8)
@@ -1416,7 +1916,7 @@ class _Prepare:
                 r0 = i0 // factors[0]
                 held[n][:, r0 : r0 + values.shape[1]] = values
             seen.add(i0)
-            if len(seen) == len(self.slabs):
+            if len(seen) == len(plan.slabs):
                 for (dataset, _, _), values in zip(parts, held, strict=True):
                     dataset[first : first + count] = values
                 del buffers[key]
@@ -1437,23 +1937,40 @@ class _Prepare:
         decades = self.decades
 
         # Peaks: the volume peak at the volume's finest level (§31), the surface's at 0.
-        first_volume = layout.volume_finest_level
-        peak = _to_level(self.peak, layout, first_volume)
-        k_edge = lay.clipped(fmt.PEAK_CHUNK, peak.shape)[-1]
-        attrs = lay.coded_attrs(
-            self.vref,
-            self.vclip,
-            fmt.PREDICTOR_K_DIFFERENCE,
-            layout.factors[first_volume],
-            decades,
-        )
-        path = fmt.PEAK.format(field="mag")
-        dataset = _write_coded(file, path, peak.shape, fmt.PEAK_CHUNK, attrs)
-        dataset[...] = lay.k_difference(
-            _compand_frames(peak, self.vref, self.vclip, decades), k_edge
-        )
-        del peak
-        self.coded[path] = (dataset, False)
+        for plan in self.plans:
+            first_volume = plan.layout.volume_finest_level
+            peak = _to_level(plan.peak, plan.layout, first_volume)
+            k_edge = lay.clipped(fmt.PEAK_CHUNK, peak.shape)[-1]
+            attrs = lay.coded_attrs(
+                self.vref,
+                self.vclip,
+                fmt.PREDICTOR_K_DIFFERENCE,
+                plan.layout.factors[first_volume],
+                decades,
+            )
+            path = plan.path(fmt.PEAK, field="mag")
+            dataset = _write_coded(file, path, peak.shape, fmt.PEAK_CHUNK, attrs)
+            dataset[...] = lay.k_difference(
+                _compand_frames(peak, self.vref, self.vclip, decades), k_edge
+            )
+            del peak
+            self.coded[path] = (dataset, False)
+            if plan.slab_nk:
+                peak = plan.peak[..., : plan.slab_nk]
+                k_edge = lay.clipped(fmt.PEAK_CHUNK, peak.shape)[-1]
+                attrs = lay.coded_attrs(
+                    self.vref,
+                    self.vclip,
+                    fmt.PREDICTOR_K_DIFFERENCE,
+                    plan.layout.factors[0],
+                    decades,
+                )
+                path = plan.path(fmt.PEAK_LEVEL0, field="mag")
+                dataset = _write_coded(file, path, peak.shape, fmt.PEAK_CHUNK, attrs)
+                dataset[...] = lay.k_difference(
+                    _compand_frames(peak, self.vref, self.vclip, decades), k_edge
+                )
+                self.coded[path] = (dataset, False)
         attrs = lay.coded_attrs(
             self.vref, self.vclip, fmt.PREDICTOR_NONE, (1, 1, 1), decades
         )
@@ -1495,16 +2012,26 @@ class _Prepare:
 
         # Material, rupture, V1 and f_max.
         directory = material_dir or case.output_dir
-        material, rigidity = (
-            _material(directory, self.source_grid, self.warnings)
-            if directory.is_dir()
-            else ({}, None)
-        )
-        if self.options.volume_finest_level > 0:
-            _write_vs_codes(file, material, layout, self.factor)
+        if self.multi:
+            rigidity = None
+            if directory.is_dir():
+                materials = _grid_materials(directory, self.plans, self.warnings)
+                _write_grid_vs_codes(file, materials, self.plans, self.warnings)
+                del materials
+                _, rigidity = _material(directory, self.source_grid, [])
         else:
-            _write_material(file, material, layout, self.factor)
-        del material
+            material, rigidity = (
+                _material(directory, self.source_grid, self.warnings)
+                if directory.is_dir()
+                else ({}, None)
+            )
+            if self.options.volume_finest_level > 0:
+                _write_vs_codes(
+                    file, material, layout, self.factor, self.plans[0].slab_nk
+                )
+            else:
+                _write_material(file, material, layout, self.factor)
+            del material
         self.rupture_info = None
         source_end = 0.0
         if rupture_fields is not None:
@@ -1559,6 +2086,9 @@ class _Prepare:
                 fmt.UNITS_DIMENSIONLESS,
             )
 
+        if self.multi:
+            self._grid_groups(file)
+
         # Chunk tables and root attributes.
         coded_bytes = 0
         for path, (dataset, time_axis) in self.coded.items():
@@ -1566,11 +2096,87 @@ class _Prepare:
             out = file.create_dataset(lay.chunk_table_path(path), data=table)
             out.attrs[fmt.ATTR_UNITS] = fmt.UNITS_BYTES
             coded_bytes += dataset.id.get_storage_size()
-        self.raw_input = nt * 3 * math.prod(self.source_grid.shape) * 4
+        ncomp = 1 if self.mode == "mag" else 3
+        self.raw_input = sum(
+            nt * ncomp * math.prod(plan.source.nodes) * 4 for plan in self.plans
+        )
         self.ratio = self.raw_input / max(coded_bytes, 1)
         self._root_attrs(file, quantity_check, f_source, rupture_fields)
         self.by_group = group_sizes(file)
         self.stage("static_products")
+
+    def _grid_groups(self, file: h5py.File) -> None:
+        """The ``/grids/{n}`` attributes, statistics and curvilinear fits (§32)."""
+        for plan, stats in zip(self.plans, self.grid_stats, strict=True):
+            group = file.require_group(fmt.GRIDS_GROUP.format(grid=plan.position))
+            source = plan.source
+            attrs = group.attrs
+            attrs[fmt.ATTR_SW4_GRID_INDEX] = int(
+                -1 if source.sw4_index is None else source.sw4_index
+            )
+            attrs[fmt.ATTR_H_M] = float(plan.h_m)
+            attrs[fmt.ATTR_SOURCE_H_M] = float(source.h_m)
+            attrs[fmt.ATTR_SOURCE_FACTORS] = np.full(3, plan.factor, np.int64)
+            attrs[fmt.ATTR_SHAPE] = np.asarray(plan.stored_shape, np.int64)
+            attrs[fmt.ATTR_ORIGIN_M] = np.asarray(plan.origin_m, float)
+            attrs[fmt.ATTR_CURVILINEAR] = np.bool_(source.curvilinear)
+            attrs[fmt.ATTR_LEVELS] = plan.layout.levels
+            attrs[fmt.ATTR_VOLUME_FINEST_LEVEL] = int(plan.layout.volume_finest_level)
+            attrs[fmt.ATTR_LAYOUT] = plan.layout.to_json()
+            i0, j0, k0 = source.index_start
+            attrs[fmt.ATTR_SOURCE_INDEX_START] = np.asarray(
+                [i0, j0, k0 + plan.k_drop], np.int64
+            )
+            attrs[fmt.ATTR_SOURCE_K_DROPPED] = int(plan.k_drop)
+            attrs[fmt.ATTR_DEPTH_TOP_M] = float(plan.depth_top_m)
+            attrs[fmt.ATTR_DEPTH_BOTTOM_M] = float(plan.depth_bottom_m)
+            attrs[fmt.ATTR_INPUT_TOLERANCE] = float(plan.tolerance)
+            if plan.slab_nk:
+                attrs[fmt.ATTR_LEVEL0_NK] = int(plan.slab_nk)
+                attrs[fmt.ATTR_SLAB_DEPTH_M] = float(plan.slab_depth_m)
+            for statistic, value in stats.items():
+                attrs[fmt.STATS_KEY.format(measure="mag", statistic=statistic)] = value
+            if not source.curvilinear:
+                z_first = plan.origin_m[2]
+                attrs[fmt.ATTR_Z_FIRST_M] = float(z_first)
+                attrs[fmt.ATTR_Z_LAST_M] = float(
+                    z_first + (plan.stored_shape[2] - 1) * plan.h_m
+                )
+                continue
+            z_source = (
+                self.z_coordinates
+                if plan.position == 0
+                else self.lower_z[plan.position]
+            )
+            assert z_source is not None
+            z_source = z_source[..., plan.k_drop :]
+            surface = -lay.decimate(z_source[..., 0:1], plan.factor, k=False)[..., 0]
+            z = lay.decimate(z_source, plan.factor)
+            weight = _layer_weight(z)
+            _, _, error = _layer_fit(z, surface, weight)
+            if plan.position == 0:
+                attrs[fmt.ATTR_SURFACE_ELEVATION] = fmt.GRID_SURFACE_ELEVATION_M
+            else:
+                path = fmt.GRIDS_SURFACE_ELEVATION_M.format(grid=plan.position)
+                _static(file, path, surface.astype("<f4"), fmt.UNITS_METRES)
+                attrs[fmt.ATTR_SURFACE_ELEVATION] = path
+                assert self.z_coordinates is not None
+                attrs[fmt.ATTR_TOP_SURFACE_FIT_ERROR_M] = _top_surface_error(
+                    z_source, source, self.z_coordinates, self.plans[0].source
+                )
+            attrs[fmt.ATTR_LAYER_FIT_ERROR_M] = float(error)
+            _static(
+                file,
+                fmt.GRIDS_LAYER_DEPTH_M.format(grid=plan.position),
+                z.reshape(-1, z.shape[-1]).mean(axis=0).astype("<f4"),
+                fmt.UNITS_METRES,
+            )
+            _static(
+                file,
+                fmt.GRIDS_LAYER_WEIGHT.format(grid=plan.position),
+                weight.astype("<f4"),
+                fmt.UNITS_DIMENSIONLESS,
+            )
 
     def _quantity_check(self, source_end: float, t_last: float) -> dict[str, Any]:
         """Run V1 and return the root attribute's object."""
@@ -1579,6 +2185,8 @@ class _Prepare:
             "source_end_s": source_end,
         }
         self.numbers: dict[str, float] = {}
+        if self.mode == "mag":
+            return result | {"verdict": "skipped"}
         tail = t_last - source_end
         if tail < self.options.quantity_check_tail_s:
             self.warnings.append(
@@ -1612,7 +2220,9 @@ class _Prepare:
         """Write every root attribute."""
         case, layout, header = self.case, self.layout, self.header
         root = file.attrs
-        root[fmt.ATTR_FORMAT_VERSION] = fmt.FORMAT_VERSION
+        root[fmt.ATTR_FORMAT_VERSION] = (
+            fmt.FORMAT_VERSION if self.multi else fmt.FORMAT_VERSION_SINGLE_GRID
+        )
         root[fmt.ATTR_CREATED_BY] = f"sim_vis_3d {_version()} prepare"
         root[fmt.ATTR_CREATED_UTC] = datetime.datetime.now(datetime.UTC).isoformat()
         root[fmt.ATTR_SOURCE_SSI] = str(self.ssi.resolve())
@@ -1620,7 +2230,7 @@ class _Prepare:
         root[fmt.ATTR_SOURCE_FIELDS] = (
             str(Path(rupture_fields).resolve()) if rupture_fields else ""
         )
-        root[fmt.ATTR_SSI_HEADER_SHA256] = _header_digest(self.ssi)
+        root[fmt.ATTR_SSI_HEADER_SHA256] = _header_digest(self.ssi, self.digest_paths)
         root[fmt.ATTR_H_M] = float(self.grid.h_m)
         root[fmt.ATTR_SOURCE_H_M] = float(self.source_grid.h_m)
         root[fmt.ATTR_SOURCE_FACTORS] = np.full(3, self.factor, np.int64)
@@ -1649,6 +2259,12 @@ class _Prepare:
             dataclasses.asdict(self.options), default=str, sort_keys=True
         )
         root[fmt.ATTR_COMPRESSION_RATIO] = float(self.ratio)
+        if self.plans[0].slab_nk:
+            root[fmt.ATTR_LEVEL0_NK] = int(self.plans[0].slab_nk)
+            root[fmt.ATTR_SLAB_DEPTH_M] = float(self.plans[0].slab_depth_m)
+        if self.multi:
+            root[fmt.ATTR_GRID_COUNT] = len(self.plans)
+            root[fmt.ATTR_INTERFACE_LAYER] = fmt.INTERFACE_LAYER_UPPER
 
     # --- verification and report ------------------------------------------------
 
@@ -1666,32 +2282,46 @@ class _Prepare:
         n = int(np.argmax(self._stored_frame_max()))
         start = int(layout.window_starts(nt)[n])
         stop = int(layout.stored_frames(nt)[n]) + 1
-        with SsiFile(self.ssi, chunk_cache_mb=0) as ssi:
-            comps = [ssi.read(c, slice(start, stop)) for c in range(3)]
-        mag, top = stored_magnitude(comps, layout, self.factor)
-        expected_volume, expected_surface = encode_levels(
-            mag, layout, self.vref, self.vclip, top, self.decades
-        )
         with ViewStore(self.temp) as store:
-            for level in range(layout.levels):
-                stored = expected_volume[level]
-                path = fmt.VOLUME.format(level=level, field="mag")
-                if (stored is None) != (path not in store.coded_paths()):
-                    raise PrepareError(f"Verification failed: {path} presence.")
-                if stored is not None and not np.array_equal(
-                    store.volume_codes(n, level),
-                    lay.k_cumsum(stored[0], store.k_edge(path)),
-                ):
-                    raise PrepareError(
-                        f"Verification failed: {path} frame {n} differs from the .ssi's codes."
+            for plan in self.plans:
+                with SsiFile(self.ssi, chunk_cache_mb=0) as ssi:
+                    comps = ssi.read_data(
+                        slice(start, stop),
+                        k=slice(plan.k_drop, None),
+                        grid=plan.position,
                     )
-                if not np.array_equal(
-                    store.surface_codes(slice(n, n + 1), level)[0],
-                    expected_surface[level][0],
-                ):
-                    raise PrepareError(
-                        f"Verification failed: surface level {level} frame {n}."
-                    )
+                mag, top = stored_magnitude(comps, plan.layout, plan.factor)
+                expected_volume, expected_surface = encode_levels(
+                    mag,
+                    plan.layout,
+                    self.vref,
+                    self.vclip,
+                    top,
+                    self.decades,
+                    plan.position == 0,
+                    plan.slab_nk,
+                )
+                grid = plan.position if self.multi else None
+                for level in range(plan.layout.levels):
+                    stored = expected_volume[level]
+                    path = plan.path(fmt.VOLUME, level=level, field="mag")
+                    if (stored is None) != (path not in store.coded_paths()):
+                        raise PrepareError(f"Verification failed: {path} presence.")
+                    if stored is not None and not np.array_equal(
+                        store.volume_codes(n, level, grid=grid),
+                        lay.k_cumsum(stored[0], store.k_edge(path)),
+                    ):
+                        raise PrepareError(
+                            f"Verification failed: {path} frame {n} differs from the"
+                            " .ssi's codes."
+                        )
+                    if plan.position == 0 and not np.array_equal(
+                        store.surface_codes(slice(n, n + 1), level)[0],
+                        expected_surface[level][0],
+                    ):
+                        raise PrepareError(
+                            f"Verification failed: surface level {level} frame {n}."
+                        )
             problems = store.check_chunk_tables(samples=32)
         if problems:
             raise PrepareError(

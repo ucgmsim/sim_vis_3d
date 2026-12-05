@@ -9,6 +9,7 @@ from sim_vis_3d.store import format as fmt
 
 FIELDS = {
     "level",
+    "grid",
     "field",
     "measure",
     "statistic",
@@ -27,8 +28,9 @@ def _fields(template: str) -> set[str]:
 
 def test_version() -> None:
     """Format 2, read by readers of 2 only; codecs and frame string per §23."""
-    assert fmt.FORMAT_VERSION == 2
-    assert fmt.READERS_ACCEPT == (2,)
+    assert fmt.FORMAT_VERSION == 3
+    assert fmt.FORMAT_VERSION_SINGLE_GRID == 2
+    assert fmt.READERS_ACCEPT == (2, 3)
     assert fmt.WORLD_FRAME == "X=y/1000,Y=x/1000,Z=-z/1000 km"
     assert fmt.LIBVER == ("v110", "latest")
     assert (fmt.ZSTD_FILTER_ID, fmt.ZSTD_LEVEL) == (32015, 3)
@@ -43,7 +45,18 @@ def test_layout_constants() -> None:
     assert fmt.PYRAMID_MIN_EXTENT == 16
     assert fmt.PYRAMID_MAX_VALUES == 2_000_000
     assert (fmt.DECADES, fmt.BITS) == (4, 8)
-    assert fmt.CODED_DATASETS == (fmt.VOLUME, fmt.SURFACE, fmt.PEAK, fmt.SURFACE_PEAK)
+    assert fmt.CODED_DATASETS[:4] == (
+        fmt.VOLUME,
+        fmt.SURFACE,
+        fmt.PEAK,
+        fmt.SURFACE_PEAK,
+    )
+    assert set(fmt.CODED_DATASETS[4:]) == {
+        fmt.PEAK_LEVEL0,
+        fmt.GRIDS_VOLUME,
+        fmt.GRIDS_PEAK,
+        fmt.GRIDS_PEAK_LEVEL0,
+    }
 
 
 def test_attribute_names_unique() -> None:

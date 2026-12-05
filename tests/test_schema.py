@@ -199,7 +199,14 @@ def test_dimensions_cover_shapes() -> None:
     }
     assert used == set(schema.DIMENSIONS)
     for spec in schema.DIMENSIONS.values():
-        assert spec["scope"] in {"file", "level", "segment", "line_kind"}
+        assert spec["scope"] in {
+            "file",
+            "level",
+            "segment",
+            "line_kind",
+            "grid",
+            "grid_level",
+        }
 
 
 def test_field_domains_and_presence() -> None:
