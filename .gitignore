@@ -36,3 +36,4 @@ benchmarks/compression/results/*.npz
 
 # The small fixture store is needed by the tests
 !testdata/stores/*.h5
+sw4_case/rch-allgrids/output/

@@ -1,0 +1,16 @@
+-- Found HDF5: hdf5-shared (found version "1.14.6")  
+-- Performing Test SW4_HDF5_IS_PARALLEL
+-- Performing Test SW4_HDF5_IS_PARALLEL - Success
+-- Found HDF5: hdf5-static (found version "1.14.6") found components: C 
+-- Found FFTW3 MPI: /scratch/projects/rch-quakecore/realtime/builds/sw4/spack-prefix/spack/opt/spack/linux-x86_64_v4/fftw-3.3.10-mq7ujtey62eww4teihpl5jdp7rj2vzbj/lib/libfftw3_mpi.so
+-- OpenMP_CXX_FLAGS = -fopenmp
+-- SW4 target:      hpc3-genoa  (Zen 4, AVX-512 on a 256-bit datapath, 12 mem ch/socket)
+-- SW4 arch flags:  -march=znver4;-mtune=znver4
+-- SW4 opt flags:   -funroll-loops;-fno-math-errno;-fno-trapping-math;-fipa-pta;-fno-semantic-interposition;-falign-functions=32;-falign-loops=32;-mprefer-vector-width=512
+-- SW4 strict FP:   OFF   LTO: OFF
+-- SW4 unroll:      --param=max-completely-peeled-insns=4000 on 4 heavily-nested kernels
+-- SW4 region timers: ON, MPI: ON, OpenMP (OMPT): OFF
+-- Precision: single/float (USE_DOUBLE=OFF)
+-- Configuring done (6.2s)
+-- Generating done (0.1s)
+-- Build files have been written to: /scratch/jobs/jfa92/sim_vis_3d/sw4-allgrids/build

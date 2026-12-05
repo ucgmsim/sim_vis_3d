@@ -1,0 +1,662 @@
+{
+ "tree_all_mag": {
+  "/": {
+   "attrs": {
+    "curvilinear": [
+     1
+    ],
+    "grid index": [
+     3
+    ],
+    "grid layout": "SW4 grid g=0 is the coarsest/deepest, the top grid is the finest/shallowest. Root datasets hold the top grid; group grid<g> holds grid g for every other value listed in 'grids'. Interface layers shared by two grids are written in both.",
+    "grid spacing": [
+     200.0
+    ],
+    "grids": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "index count": [
+     401,
+     451,
+     77
+    ],
+    "index start": [
+     61,
+     61,
+     1
+    ],
+    "number of grids": [
+     4
+    ],
+    "origin": [
+     12000.0,
+     12000.0,
+     0.0
+    ],
+    "top grid": [
+     3
+    ]
+   }
+  },
+  "ESSI xyz grid spacing": {
+   "shape": [
+    1
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 8,
+   "attrs": {}
+  },
+  "ESSI xyz origin": {
+   "shape": [
+    3
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 24,
+   "attrs": {}
+  },
+  "Grid azimuth": {
+   "shape": [
+    1
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 8,
+   "attrs": {}
+  },
+  "Grid lon-lat origin": {
+   "shape": [
+    2
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 16,
+   "attrs": {}
+  },
+  "grid0/": {
+   "attrs": {
+    "curvilinear": [
+     0
+    ],
+    "grid index": [
+     0
+    ],
+    "grid spacing": [
+     800.0
+    ],
+    "index count": [
+     101,
+     114,
+     14
+    ],
+    "index start": [
+     16,
+     16,
+     1
+    ],
+    "origin": [
+     12000.0,
+     12000.0,
+     25200.0
+    ],
+    "z first": [
+     25200.0
+    ],
+    "z last": [
+     35600.0
+    ]
+   }
+  },
+  "grid0/mag ijk layout": {
+   "shape": [
+    900,
+    101,
+    114,
+    14
+   ],
+   "dtype": "float32",
+   "chunks": [
+    10,
+    32,
+    24,
+    14
+   ],
+   "filters": [
+    "32013"
+   ],
+   "storage_bytes": 54072690,
+   "attrs": {}
+  },
+  "grid1/": {
+   "attrs": {
+    "curvilinear": [
+     0
+    ],
+    "grid index": [
+     1
+    ],
+    "grid spacing": [
+     400.0
+    ],
+    "index count": [
+     201,
+     226,
+     24
+    ],
+    "index start": [
+     31,
+     31,
+     1
+    ],
+    "origin": [
+     12000.0,
+     12000.0,
+     16000.0
+    ],
+    "z first": [
+     16000.0
+    ],
+    "z last": [
+     25200.0
+    ]
+   }
+  },
+  "grid1/mag ijk layout": {
+   "shape": [
+    900,
+    201,
+    226,
+    24
+   ],
+   "dtype": "float32",
+   "chunks": [
+    10,
+    64,
+    48,
+    24
+   ],
+   "filters": [
+    "32013"
+   ],
+   "storage_bytes": 183842918,
+   "attrs": {}
+  },
+  "grid2/": {
+   "attrs": {
+    "curvilinear": [
+     0
+    ],
+    "grid index": [
+     2
+    ],
+    "grid spacing": [
+     200.0
+    ],
+    "index count": [
+     401,
+     451,
+     11
+    ],
+    "index start": [
+     61,
+     61,
+     1
+    ],
+    "origin": [
+     12000.0,
+     12000.0,
+     14000.0
+    ],
+    "z first": [
+     14000.0
+    ],
+    "z last": [
+     16000.0
+    ]
+   }
+  },
+  "grid2/mag ijk layout": {
+   "shape": [
+    900,
+    401,
+    451,
+    11
+   ],
+   "dtype": "float32",
+   "chunks": [
+    10,
+    128,
+    96,
+    11
+   ],
+   "filters": [
+    "32013"
+   ],
+   "storage_bytes": 263742151,
+   "attrs": {}
+  },
+  "mag ijk layout": {
+   "shape": [
+    900,
+    401,
+    451,
+    77
+   ],
+   "dtype": "float32",
+   "chunks": [
+    10,
+    128,
+    96,
+    77
+   ],
+   "filters": [
+    "32013"
+   ],
+   "storage_bytes": 1787036886,
+   "attrs": {}
+  },
+  "time start": {
+   "shape": [
+    1
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 8,
+   "attrs": {}
+  },
+  "timestep": {
+   "shape": [
+    1
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 8,
+   "attrs": {}
+  },
+  "z coordinates": {
+   "shape": [
+    401,
+    451,
+    77
+   ],
+   "dtype": "float32",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 55702108,
+   "attrs": {}
+  }
+ },
+ "grids": {
+  "0": {
+   "h": 800.0,
+   "origin": [
+    12000.0,
+    12000.0,
+    25200.0
+   ],
+   "shape": [
+    900,
+    101,
+    114,
+    14
+   ],
+   "curvilinear": false,
+   "z_first": 25200.0,
+   "z_last": 35600.0,
+   "index_start": [
+    16,
+    16,
+    1
+   ],
+   "index_count": [
+    101,
+    114,
+    14
+   ],
+   "z_range": null
+  },
+  "1": {
+   "h": 400.0,
+   "origin": [
+    12000.0,
+    12000.0,
+    16000.0
+   ],
+   "shape": [
+    900,
+    201,
+    226,
+    24
+   ],
+   "curvilinear": false,
+   "z_first": 16000.0,
+   "z_last": 25200.0,
+   "index_start": [
+    31,
+    31,
+    1
+   ],
+   "index_count": [
+    201,
+    226,
+    24
+   ],
+   "z_range": null
+  },
+  "2": {
+   "h": 200.0,
+   "origin": [
+    12000.0,
+    12000.0,
+    14000.0
+   ],
+   "shape": [
+    900,
+    401,
+    451,
+    11
+   ],
+   "curvilinear": false,
+   "z_first": 14000.0,
+   "z_last": 16000.0,
+   "index_start": [
+    61,
+    61,
+    1
+   ],
+   "index_count": [
+    401,
+    451,
+    11
+   ],
+   "z_range": null
+  },
+  "3": {
+   "h": 200.0,
+   "origin": [
+    12000.0,
+    12000.0,
+    0.0
+   ],
+   "shape": [
+    900,
+    401,
+    451,
+    77
+   ],
+   "curvilinear": true,
+   "z_first": null,
+   "z_last": null,
+   "index_start": [
+    61,
+    61,
+    1
+   ],
+   "index_count": [
+    401,
+    451,
+    77
+   ],
+   "z_range": [
+    -2538.6474609375,
+    14000.0
+   ]
+  }
+ },
+ "interfaces": [
+  {
+   "fine": 3,
+   "coarse": 2,
+   "n_coincident": [
+    401,
+    451
+   ],
+   "fine_i_range": [
+    0,
+    400
+   ],
+   "coarse_i_range": [
+    0,
+    400
+   ],
+   "max_abs_diff": 1.8132850527763367e-06,
+   "p99_abs_diff": 4.4330954551696777e-07,
+   "mag_peak": 0.007201753556728363,
+   "argmax_t_i_j": [
+    45,
+    85,
+    9
+   ],
+   "z_fine_last": [
+    14000.0,
+    14000.0
+   ],
+   "z_coarse_first": [
+    14000.0,
+    14000.0
+   ],
+   "z_max_abs_diff": 0.0
+  },
+  {
+   "fine": 2,
+   "coarse": 1,
+   "n_coincident": [
+    201,
+    226
+   ],
+   "fine_i_range": [
+    0,
+    400
+   ],
+   "coarse_i_range": [
+    0,
+    200
+   ],
+   "max_abs_diff": 2.0228326320648193e-06,
+   "p99_abs_diff": 6.326008588075638e-07,
+   "mag_peak": 0.004533626139163971,
+   "argmax_t_i_j": [
+    13,
+    108,
+    52
+   ],
+   "z_fine_last": [
+    16000.0,
+    16000.0
+   ],
+   "z_coarse_first": [
+    16000.0,
+    16000.0
+   ],
+   "z_max_abs_diff": 0.0
+  },
+  {
+   "fine": 1,
+   "coarse": 0,
+   "n_coincident": [
+    101,
+    113
+   ],
+   "fine_i_range": [
+    0,
+    200
+   ],
+   "coarse_i_range": [
+    0,
+    100
+   ],
+   "max_abs_diff": 1.930631697177887e-06,
+   "p99_abs_diff": 6.537884473800659e-07,
+   "mag_peak": 0.0020528696477413177,
+   "argmax_t_i_j": [
+    23,
+    23,
+    4
+   ],
+   "z_fine_last": [
+    25200.0,
+    25200.0
+   ],
+   "z_coarse_first": [
+    25200.0,
+    25200.0
+   ],
+   "z_max_abs_diff": 0.0
+  }
+ ],
+ "tree_top_vel": {
+  "/": {
+   "attrs": {}
+  },
+  "ESSI xyz grid spacing": {
+   "shape": [
+    1
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 8,
+   "attrs": {}
+  },
+  "ESSI xyz origin": {
+   "shape": [
+    3
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 24,
+   "attrs": {}
+  },
+  "Grid azimuth": {
+   "shape": [
+    1
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 8,
+   "attrs": {}
+  },
+  "Grid lon-lat origin": {
+   "shape": [
+    2
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 16,
+   "attrs": {}
+  },
+  "time start": {
+   "shape": [
+    1
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 8,
+   "attrs": {}
+  },
+  "timestep": {
+   "shape": [
+    1
+   ],
+   "dtype": "float64",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 8,
+   "attrs": {}
+  },
+  "vel_0 ijk layout": {
+   "shape": [
+    900,
+    401,
+    451,
+    16
+   ],
+   "dtype": "float32",
+   "chunks": [
+    10,
+    128,
+    96,
+    16
+   ],
+   "filters": [
+    "32013"
+   ],
+   "storage_bytes": 355894208,
+   "attrs": {}
+  },
+  "vel_1 ijk layout": {
+   "shape": [
+    900,
+    401,
+    451,
+    16
+   ],
+   "dtype": "float32",
+   "chunks": [
+    10,
+    128,
+    96,
+    16
+   ],
+   "filters": [
+    "32013"
+   ],
+   "storage_bytes": 365717288,
+   "attrs": {}
+  },
+  "vel_2 ijk layout": {
+   "shape": [
+    900,
+    401,
+    451,
+    16
+   ],
+   "dtype": "float32",
+   "chunks": [
+    10,
+    128,
+    96,
+    16
+   ],
+   "filters": [
+    "32013"
+   ],
+   "storage_bytes": 372160196,
+   "attrs": {}
+  },
+  "z coordinates": {
+   "shape": [
+    401,
+    451,
+    16
+   ],
+   "dtype": "float32",
+   "chunks": null,
+   "filters": [],
+   "storage_bytes": 11574464,
+   "attrs": {}
+  }
+ },
+ "top_vel_vs_mag": {
+  "layers_compared": 16,
+  "max_abs_diff": 5.055683586423047e-06,
+  "p99": 5.920385668059246e-07,
+  "peak": 0.018226802349090576,
+  "same_window": true,
+  "z_max_abs_diff": 0.0
+ }
+}
