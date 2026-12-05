@@ -35,6 +35,8 @@ pub struct Call {
 /// Wraps a store, recording every data call and optionally blocking them until opened.
 pub struct Counting {
     pub inner: SyntheticStore,
+    /// The inner store's meta, or a copy with a coarser `volume_finest_level` (§31).
+    meta: StoreMeta,
     pub calls: Mutex<Vec<Call>>,
     gate: Mutex<bool>,
     gate_cv: Condvar,
@@ -43,6 +45,7 @@ pub struct Counting {
 impl Counting {
     pub fn new(inner: SyntheticStore) -> Arc<Self> {
         Arc::new(Counting {
+            meta: inner.meta().clone(),
             inner,
             calls: Mutex::new(Vec::new()),
             gate: Mutex::new(true),
@@ -57,6 +60,28 @@ impl Counting {
     /// A store with `nt` frames (the analytic grid).
     pub fn with_frames(nt: usize) -> Arc<Self> {
         Self::new(SyntheticStore::new(SyntheticParams { nt, ..Default::default() }))
+    }
+
+    /// The analytic store with no volume (nor peak, nor Vs) below level `n` (§31): such
+    /// reads fail as `Absent`, as `Hdf5Store`'s do, and are recorded like the others.
+    pub fn with_volume_finest_level(n: u8) -> Arc<Self> {
+        let inner = SyntheticStore::analytic();
+        let mut meta = inner.meta().clone();
+        meta.volume_finest_level = n;
+        Arc::new(Counting {
+            meta,
+            inner,
+            calls: Mutex::new(Vec::new()),
+            gate: Mutex::new(true),
+            gate_cv: Condvar::new(),
+        })
+    }
+
+    fn absent(&self, level: u8) -> svs_store::Result<()> {
+        if level < self.meta.volume_finest_level {
+            return Err(svs_store::StoreError::Absent(format!("volume level {level}")));
+        }
+        Ok(())
     }
 
     pub fn set_open(&self, open: bool) {
@@ -86,13 +111,14 @@ impl Counting {
 
 impl SceneStore for Counting {
     fn meta(&self) -> &StoreMeta {
-        self.inner.meta()
+        &self.meta
     }
     fn level_shape(&self, level: u8) -> [usize; 3] {
-        self.inner.level_shape(level)
+        if level < self.meta.volume_finest_level { [0; 3] } else { self.inner.level_shape(level) }
     }
     fn read_frame(&self, level: u8, frame: usize) -> svs_store::Result<TexFrame> {
         self.record(Kind::Frame, level, frame);
+        self.absent(level)?;
         self.inner.read_frame(level, frame)
     }
     fn read_plane(
@@ -103,6 +129,7 @@ impl SceneStore for Counting {
         level: u8,
     ) -> svs_store::Result<TexFrame> {
         self.record(Kind::Plane(axis, index), level, frame);
+        self.absent(level)?;
         self.inner.read_plane(axis, index, frame, level)
     }
     fn read_surface(&self, frame: usize, level: u8) -> svs_store::Result<TexFrame> {
@@ -111,6 +138,7 @@ impl SceneStore for Counting {
     }
     fn read_static(&self, what: StaticField, level: u8) -> svs_store::Result<TexFrame> {
         self.record(Kind::Static(what), level, 0);
+        self.absent(level)?;
         self.inner.read_static(what, level)
     }
     fn rupture(&self) -> Option<&RuptureData> {

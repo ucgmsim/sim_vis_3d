@@ -164,6 +164,9 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
     let grid = &scene.grid;
     let levels = &scene.levels;
     let coarse = levels.len().saturating_sub(1) as u8;
+    // §31: volume planes never go finer than the finest stored volume level; only the
+    // top face's surface dataset starts at level 0.
+    let finest = scene.volume_finest_level.min(coarse);
     let camera = &state.camera;
     let mut planes = Vec::new();
     let topo = scene.topography.as_deref();
@@ -181,6 +184,7 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
         // surface dataset has no Vs.
         let surface =
             f.face == Face::Top && cuts[2][0] == 0 && state.layers.surface && layer.is_wave();
+        let level = if surface { level } else { level.max(finest) };
         let mut p = PlannedPlane {
             kind: PlaneKind::Face(f.face),
             render_id: f.face.render_id(),
@@ -224,7 +228,7 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
             clip: None,
             surface: false,
             // Oblique slices sample the coarsest volume (§15.2), so that is their level.
-            level: if axis.is_some() { level } else { coarse },
+            level: if axis.is_some() { level.max(finest) } else { coarse },
             source: None,
         };
         p.source = source_for(scene, &p, coarse);

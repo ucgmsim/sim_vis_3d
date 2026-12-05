@@ -423,6 +423,12 @@ ATTR_COMPRESSION_RATIO: Final = "compression_ratio"
 """Optional root attribute: raw float32 bytes of the three ``.ssi``
 components over the stored bytes of the coded datasets (dimensionless,
 float)."""
+ATTR_VOLUME_FINEST_LEVEL: Final = "volume_finest_level"
+"""Optional root attribute: the finest pyramid level N stored for the volume
+(int, 0 <= N < levels; absent means 0, DESIGN.md §31). ``/vol{L}/mag`` exists
+for N <= L < levels only, `PEAK` is stored at level N and the Vs codes start
+at level N; the surface pyramid (``/surface{L}/mag``) and the surface peak
+always start at level 0."""
 
 F_MAX_SOURCES: Final = ("prefilter", "spectrum")
 """Values of `ATTR_F_MAX_SOURCE`: SW4's lowpass prefilter corner, or the 99%
@@ -497,8 +503,10 @@ SURFACE: Final = "/surface{level}/{field}"
 (k = 0) at pyramid level L, the 2D block mean with the level's (fi, fj)."""
 
 PEAK: Final = "/peak/{field}"
-"""Dataset ``(ni, nj, nk)`` u1, coded: per-node maximum over all SW4 frames
-of the field, level 0."""
+"""Dataset ``(ni_N, nj_N, nk_N)`` u1, coded: per-node maximum over all SW4
+frames of the field at the volume's finest level N
+(`ATTR_VOLUME_FINEST_LEVEL`, level 0 when absent), the block mean of the
+level-0 peaks with level N's factors."""
 
 SURFACE_PEAK: Final = "/peak/surface_{field}"
 """Dataset ``(ni, nj)`` u1, coded: the same on the free surface."""
@@ -552,7 +560,75 @@ and maximum over nodes (float, the dataset's unit)."""
 MATERIAL_VS_LEVEL: Final = "/material/vol{level}/vs"
 """Dataset ``(ni_L, nj_L, nk_L)`` f32 gzip, for 1 <= L < levels: the Vs
 pyramid with the wavefield's factors, the block mean of log10 Vs, stored as
-Vs (m/s)."""
+Vs (m/s). Float-material stores only (written before DESIGN.md §31)."""
+
+MATERIAL_VS_CODE: Final = "/material/vol{level}/vs_code"
+"""Dataset ``(ni_L, nj_L, nk_L)`` u1 zstd, chunked like the volume
+(`PEAK_CHUNK`), for N <= L < levels (N = `ATTR_VOLUME_FINEST_LEVEL`): the Vs
+pyramid (block mean of log10 Vs with the wavefield's factors) as
+`vs_encode` codes, with attributes `MATERIAL_ATTRS` (min and max are the
+code range, the same on every Vs code dataset; p1 and p99 are over the
+level-0 nodes) and `ATTR_VP_MAX`. Code-material stores (DESIGN.md §31) hold
+these instead of `MATERIAL` and `MATERIAL_VS_LEVEL`."""
+
+MATERIAL_VS_SURFACE_CODE: Final = "/material/surface_vs_code"
+"""Dataset ``(ni, nj)`` u1 zstd, chunked `SURFACE_PEAK_CHUNK`: level-0 Vs on
+the free surface (k = 0) as `vs_encode` codes, with the attributes of
+`MATERIAL_VS_CODE`, so the top face stays at full resolution."""
+
+ATTR_VP_MAX: Final = "vp_max"
+"""Attribute of the Vs code datasets: the maximum P-wave speed over level-0
+nodes (m/s, float; NaN without a P volimage). Vp itself is not stored."""
+
+VS_CODE_FORMULA: Final = (
+    "lo = log10(min); span = log10(max) - lo; "
+    "q = rint(clip((log10(vs) - lo) / span, 0, 1) * 255); "
+    "vs(q) = 10^(lo + q / 255 * span)"
+)
+"""Value of `ATTR_FORMULA` on the Vs code datasets."""
+
+
+def vs_encode(vs: ArrayLike, vs_min: float, vs_max: float) -> NDArray[np.uint8]:
+    """Turn Vs into u8 log codes between `vs_min` (code 0) and `vs_max` (255).
+
+    Parameters
+    ----------
+    vs : ArrayLike
+        Vs (m/s), > 0.
+    vs_min, vs_max : float
+        The code range (m/s), ``0 < vs_min <= vs_max``.
+
+    Returns
+    -------
+    NDArray[np.uint8]
+        Codes (`VS_CODE_FORMULA`), the shape of `vs`.
+    """
+    lo = math.log10(vs_min)
+    span = max(math.log10(vs_max) - lo, 1e-12)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x = (np.log10(np.asarray(vs, dtype=np.float64)) - lo) / span
+    return np.rint(np.clip(np.nan_to_num(x), 0.0, 1.0) * 255.0).astype(np.uint8)
+
+
+def vs_decode(codes: ArrayLike, vs_min: float, vs_max: float) -> NDArray[np.float64]:
+    """Turn Vs codes back into Vs (inverse of `vs_encode`).
+
+    Parameters
+    ----------
+    codes : ArrayLike
+        Codes 0..255.
+    vs_min, vs_max : float
+        The code range (m/s).
+
+    Returns
+    -------
+    NDArray[np.float64]
+        Vs (m/s), the shape of `codes`.
+    """
+    lo = math.log10(vs_min)
+    span = math.log10(vs_max) - lo
+    return 10.0 ** (lo + np.asarray(codes, dtype=np.float64) / 255.0 * span)
+
 
 GRID_SURFACE_ELEVATION_M: Final = "/grid/surface_elevation_m"
 """Dataset ``(ni, nj)`` f32, m, curvilinear runs only: free-surface elevation,
@@ -803,6 +879,8 @@ DATASET_DTYPES: Final = {
     FRAME_MAX: "<f4",
     MATERIAL: "<f4",
     MATERIAL_VS_LEVEL: "<f4",
+    MATERIAL_VS_CODE: "|u1",
+    MATERIAL_VS_SURFACE_CODE: "|u1",
     GRID_SURFACE_ELEVATION_M: "<f4",
     GRID_LAYER_DEPTH_M: "<f4",
     GRID_LAYER_WEIGHT: "<f4",
@@ -846,6 +924,8 @@ DATASET_UNITS: Final = {
     "/material/vp": UNITS_VELOCITY,
     "/material/rho": UNITS_DENSITY,
     MATERIAL_VS_LEVEL: UNITS_VELOCITY,
+    MATERIAL_VS_CODE: UNITS_VELOCITY,
+    MATERIAL_VS_SURFACE_CODE: UNITS_VELOCITY,
     GRID_SURFACE_ELEVATION_M: UNITS_METRES,
     GRID_LAYER_DEPTH_M: UNITS_METRES,
     GRID_LAYER_WEIGHT: UNITS_DIMENSIONLESS,
@@ -912,6 +992,7 @@ ATTR_TYPES: Final[Mapping[str, str]] = {
     # Root attributes, optional.
     ATTR_PREPARE_OPTIONS: "json",
     ATTR_COMPRESSION_RATIO: "float",
+    ATTR_VOLUME_FINEST_LEVEL: "int",
     # Group attributes: /stats and /display.
     STATS_KEY: "float",
     SURFACE_STATS_KEY: "float",
@@ -946,6 +1027,7 @@ ATTR_TYPES: Final[Mapping[str, str]] = {
     "p99": "float",
     "min": "float",
     "max": "float",
+    ATTR_VP_MAX: "float",
 }
 """Type of every attribute, keyed by its name (or name template). Types are
 ``"int"``, ``"float"``, ``"bool"``, ``"str"``, ``"json"`` (a str holding a
@@ -955,11 +1037,13 @@ DATASET_SHAPES: Final[Mapping[str, tuple[str | int, ...]]] = {
     TIME_FRAME_S: ("nt",),
     VOLUME: ("nt", "ni_L", "nj_L", "nkv_L"),
     SURFACE: ("nt", "ni_L", "nj_L"),
-    PEAK: ("ni", "nj", "nk"),
+    PEAK: ("ni_N", "nj_N", "nk_N"),
     SURFACE_PEAK: ("ni", "nj"),
     FRAME_MAX: ("nt",),
     MATERIAL: ("ni", "nj", "nk"),
     MATERIAL_VS_LEVEL: ("ni_L", "nj_L", "nk_L"),
+    MATERIAL_VS_CODE: ("ni_L", "nj_L", "nk_L"),
+    MATERIAL_VS_SURFACE_CODE: ("ni", "nj"),
     GRID_SURFACE_ELEVATION_M: ("ni", "nj"),
     GRID_LAYER_DEPTH_M: ("nk",),
     GRID_LAYER_WEIGHT: ("nk",),
@@ -995,7 +1079,8 @@ an integer, a dimension symbol, ``"m*symbol"`` or ``"symbol+a"``. Symbols:
 ``nt`` stored frames; ``ni``, ``nj``, ``nk`` the level-0 node counts
 (`ATTR_SHAPE`); ``ni_L``, ``nj_L``, ``nk_L`` the level-L extents
 ``ceil(n / f)`` with the level's factors; ``nkv_L`` equals ``nk_L`` except at
-level 0, where it is the layout's ``level0_nk``; ``Nc`` occupied cells of a
+level 0, where it is the layout's ``level0_nk``; ``ni_N``, ``nj_N``, ``nk_N`` the
+extents of the volume.s finest level N; ``Nc`` occupied cells of a
 segment; ``nr`` slip frames; ``nm`` moment-rate samples; ``nlines``
 isochrone polylines and ``P`` their vertices, per segment; ``npl`` context
 places and ``nbp`` their name bytes; ``nf`` features, ``nv`` vertices and

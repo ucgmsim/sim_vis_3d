@@ -4,8 +4,9 @@ Run by `tests/hdf5_store.rs` as ``uv run python python_expect.py STORE OUT.json 
 (FRAMES comma-separated). Writes, for every pyramid level: whole axis planes of
 ``/vol{L}/mag`` on all three axes (first, middle, last index and both sides of every
 chunk boundary) as predictor-undone codes in ``[i][j][k]`` slab order (`ViewStore.codes`),
-the surface frames, level-0 peak planes, Vs planes (float16 bits) when the store has
-material, and the rupture products (`ViewStore.rupture`).
+the surface frames, peak planes, Vs planes (float16 bits) when the store has
+material, and the rupture products (`ViewStore.rupture`). Levels below the store's
+``volume_finest_level`` (DESIGN.md §31) have no volume: shape ``[0, 0, 0]``, no planes.
 """
 
 import json
@@ -27,12 +28,14 @@ def plane_indices(n: int, edge: int) -> list[int]:
 
 
 def slab(index: int, axis: int) -> list[slice]:
+    """The selection of the plane `index` along `axis` of a 3-D dataset."""
     box = [slice(None)] * 3
     box[axis] = slice(index, index + 1)
     return box
 
 
 def main() -> None:
+    """Write the expectations of the store named on the command line."""
     store, out, frames_arg = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
     frames = [int(f) for f in frames_arg.split(",")]
     vs = ViewStore(store)
@@ -40,7 +43,17 @@ def main() -> None:
     result["surfaces"] = []
     result["decades"] = float(vs.decades)
     result["decoded"] = []
+    first = vs.volume_finest_level
+    result["volume_finest_level"] = first
     for level in range(vs.layout.levels):
+        for frame in frames:
+            codes = vs.surface_codes(slice(frame, frame + 1), level)[0]
+            result["surfaces"].append(
+                {"level": level, "frame": frame, "codes": codes.ravel().tolist()}
+            )
+        if level < first:
+            result["levels"].append([0, 0, 0])
+            continue
         path = fmt.VOLUME.format(level=level, field="mag")
         shape = vs.level_shape(level)
         result["levels"].append(list(shape))
@@ -72,16 +85,12 @@ def main() -> None:
                     "values": values.astype(np.float32).ravel().tolist(),
                 }
             )
-        for frame in frames:
-            codes = vs.surface_codes(slice(frame, frame + 1), level)[0]
-            result["surfaces"].append(
-                {"level": level, "frame": frame, "codes": codes.ravel().tolist()}
-            )
 
     peak = fmt.PEAK.format(field="mag")
     result["peak_planes"] = []
+    result["peak_level"] = first
     for axis in range(3):
-        n = vs.meta.grid.shape[axis]
+        n = vs._dataset(peak)[0].shape[axis]
         for index in (0, n // 2, n - 1):
             codes = vs.codes(peak, slab(index, axis))
             result["peak_planes"].append(
@@ -90,7 +99,35 @@ def main() -> None:
 
     file = vs._file()
     result["material"] = None
-    if fmt.MATERIAL.format(name="vs") in file:
+    result["surface_vs_f16_bits"] = None
+    if fmt.MATERIAL_VS_SURFACE_CODE in file:
+        result["material"] = []
+        surface = vs.surface_vs()
+        assert surface is not None
+        result["surface_vs_f16_bits"] = (
+            surface.astype(np.float16).view(np.uint16).ravel().tolist()
+        )
+        for level in range(first, vs.layout.levels):
+            path = fmt.MATERIAL_VS_CODE.format(level=level)
+            attrs = file[path].attrs
+            data = (
+                fmt.vs_decode(file[path][()], float(attrs["min"]), float(attrs["max"]))
+                .astype(np.float32)
+                .astype(np.float16)
+                .view(np.uint16)
+            )
+            for axis in range(3):
+                index = data.shape[axis] // 2
+                plane = data[tuple(slab(index, axis))]
+                result["material"].append(
+                    {
+                        "level": level,
+                        "axis": axis,
+                        "index": index,
+                        "f16_bits": plane.ravel().tolist(),
+                    }
+                )
+    elif fmt.MATERIAL.format(name="vs") in file:
         result["material"] = []
         for level in range(vs.layout.levels):
             path = (
@@ -120,7 +157,9 @@ def main() -> None:
             segments.append(
                 {
                     "name": name,
-                    "quad_vertices_km": np.asarray(quads.quad_vertices_km).ravel().tolist(),
+                    "quad_vertices_km": np.asarray(quads.quad_vertices_km)
+                    .ravel()
+                    .tolist(),
                     "triangles": np.asarray(quads.triangles).ravel().tolist(),
                     "cell_ij": np.asarray(quads.cell_ij).ravel().tolist(),
                     "slip_m": np.asarray(quads.slip_m).ravel().tolist(),

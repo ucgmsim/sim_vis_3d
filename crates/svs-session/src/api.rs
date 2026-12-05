@@ -124,6 +124,16 @@ pub struct InfoResponse {
     pub grid: GridInfo,
     /// Pyramid levels.
     pub levels: Vec<LevelSummary>,
+    /// §31: the finest level with a volume (planes, peak, Vs); the surface pyramid starts
+    /// at level 0.
+    #[serde(default)]
+    pub volume_finest_level: u8,
+    /// §31: the volume's finest spacing (m).
+    #[serde(default)]
+    pub volume_spacing_m: f64,
+    /// §31: the surface's finest spacing (m), the level-0 grid's.
+    #[serde(default)]
+    pub surface_spacing_m: f64,
     /// Frame times.
     pub frames: FramesInfo,
     /// Default vmax per kind (and on the surface).

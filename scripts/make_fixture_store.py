@@ -1,8 +1,12 @@
-"""Write (or ``--check``) the format-2 fixture store and its JSON sidecar.
+"""Write (or ``--check``) the format-2 fixture stores and their JSON sidecars.
 
-The store is ``prepare``'s output on the fake SW4 case of ``tests/fake_sw4``
+Each store is ``prepare``'s output on the fake SW4 case of ``tests/fake_sw4``
 with the fake two-segment rupture of ``tests/fake_rupture``, with a pyramid
-bound of 8000 values so the 40 x 36 x 20 grid has two levels. The sidecar
+bound of 8000 values so the 40 x 36 x 20 grid has two levels:
+``fake_v2.svs.h5`` in the default form (volume, peak and Vs codes from level 1,
+DESIGN.md §31) and ``fake_v2_full.svs.h5`` in the older full form
+(``volume_finest_level`` 0: volume from level 0, float material), kept so
+readers are tested on both. The sidecar
 holds what a reader in any language must get back:
 
 - ``points``: decoded codes (the predictor undone) and their magnitudes at a
@@ -47,8 +51,9 @@ from sim_vis_3d.store import prepare as pp
 from sim_vis_3d.store.viewstore import ViewStore
 
 OUT = REPO / "testdata" / "stores"
-STORE = "fake_v2.svs.h5"
-SIDECAR = "fake_v2.expected.json"
+VARIANTS = {"fake_v2": 1, "fake_v2_full": 0}
+"""Fixture name (store ``NAME.svs.h5``, sidecar ``NAME.expected.json``) to its
+``volume_finest_level``."""
 CHUNK_FRAME = 30
 
 
@@ -57,8 +62,12 @@ def _points(view: ViewStore) -> list[dict[str, object]]:
     frame = int(np.argmax(view.frame_max()))
     picks: list[tuple[str, int | None, tuple[int, ...]]] = []
     for level in range(view.layout.levels):
-        path = fmt.VOLUME.format(level=level, field="mag")
         ni, nj, nk = view.level_shape(level)
+        surface = fmt.SURFACE.format(level=level, field="mag")
+        picks.append((surface, frame, (ni // 3, nj // 2)))
+        if level < view.volume_finest_level:
+            continue
+        path = fmt.VOLUME.format(level=level, field="mag")
         codes = view.volume_codes(frame, level)
         strongest = np.unravel_index(int(np.argmax(codes)), codes.shape)
         picks += [
@@ -67,10 +76,9 @@ def _points(view: ViewStore) -> list[dict[str, object]]:
             (path, 5, (0, 0, 0)),
             (path, frame // 2, (ni - 1, nj - 1, nk // 2)),
         ]
-        surface = fmt.SURFACE.format(level=level, field="mag")
-        picks.append((surface, frame, (ni // 3, nj // 2)))
     peak = fmt.PEAK.format(field="mag")
-    picks.append((peak, None, (20, 18, 3)))
+    pi, pj, _ = view._dataset(peak)[0].shape
+    picks.append((peak, None, (pi // 2, pj // 2, 3)))
     picks.append((fmt.SURFACE_PEAK.format(field="mag"), None, (7, 30)))
     points = []
     for path, t, index in picks:
@@ -89,9 +97,9 @@ def _points(view: ViewStore) -> list[dict[str, object]]:
 
 
 def _chunk_rows(view: ViewStore) -> list[dict[str, object]]:
-    """Chunk-table rows of `CHUNK_FRAME` at levels 0 and 1."""
+    """Chunk-table rows of `CHUNK_FRAME` at every stored volume level."""
     rows = []
-    for level in (0, 1):
+    for level in range(view.volume_finest_level, view.layout.levels):
         path = fmt.VOLUME.format(level=level, field="mag")
         dataset, _ = view._dataset(path)
         assert dataset.chunks is not None
@@ -195,11 +203,11 @@ def _synthetic_context(store: Path) -> dict[str, object]:
     }
 
 
-def generate(directory: Path) -> dict[str, object]:
-    """Write the store into `directory` and return the sidecar."""
-    case = fake_sw4.write_fake_case(directory / "case")
-    fields = fake_rupture.write_fake_fields(directory / "fields.h5")
-    store = directory / STORE
+def generate(directory: Path, name: str) -> dict[str, object]:
+    """Write fixture `name` into `directory` and return its sidecar."""
+    case = fake_sw4.write_fake_case(directory / f"case_{name}")
+    fields = fake_rupture.write_fake_fields(directory / f"fields_{name}.h5")
+    store = directory / f"{name}.svs.h5"
     pp.prepare(
         case.input_path,
         case.ssi_path,
@@ -210,14 +218,16 @@ def generate(directory: Path) -> dict[str, object]:
             workers=1,
             quantity_check_tail_s=0.0,
             pyramid_max_values=8000,
+            volume_finest_level=VARIANTS[name],
             overwrite=True,
         ),
     )
     context = _synthetic_context(store)
     with ViewStore(store) as view:
         return {
-            "store": STORE,
+            "store": store.name,
             "format_version": fmt.FORMAT_VERSION,
+            "volume_finest_level": view.volume_finest_level,
             "generator": "scripts/make_fixture_store.py",
             "vref": view.vref,
             "vclip": view.vclip,
@@ -242,20 +252,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--out", type=Path, default=OUT)
     args = parser.parse_args(argv)
-    with tempfile.TemporaryDirectory() as tmp:
-        sidecar = _render(generate(Path(tmp)))
-        if args.check:
-            path = args.out / SIDECAR
-            if not path.is_file() or path.read_text() != sidecar:
-                print(f"{path} is stale; rerun scripts/make_fixture_store.py.")
-                return 1
-            print(f"{path} is up to date.")
-            return 0
-        args.out.mkdir(parents=True, exist_ok=True)
-        (args.out / STORE).write_bytes((Path(tmp) / STORE).read_bytes())
-        (args.out / SIDECAR).write_text(sidecar)
-    print(args.out / STORE, args.out / SIDECAR)
-    return 0
+    stale = False
+    for name in VARIANTS:
+        store, sidecar_name = f"{name}.svs.h5", f"{name}.expected.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = _render(generate(Path(tmp), name))
+            if args.check:
+                path = args.out / sidecar_name
+                if not path.is_file() or path.read_text() != sidecar:
+                    print(f"{path} is stale; rerun scripts/make_fixture_store.py.")
+                    stale = True
+                else:
+                    print(f"{path} is up to date.")
+                continue
+            args.out.mkdir(parents=True, exist_ok=True)
+            (args.out / store).write_bytes((Path(tmp) / store).read_bytes())
+            (args.out / sidecar_name).write_text(sidecar)
+        print(args.out / store, args.out / sidecar_name)
+    return int(stale)
 
 
 if __name__ == "__main__":

@@ -1787,6 +1787,12 @@
           "description": "Store path.",
           "type": "string"
         },
+        "surface_spacing_m": {
+          "default": 0.0,
+          "description": "§31: the surface's finest spacing (m), the level-0 grid's.",
+          "format": "double",
+          "type": "number"
+        },
         "time_aggregate": {
           "default": "",
           "description": "`\"none\"` or `\"max\"` (root `time_aggregate`, §30.2).",
@@ -1805,6 +1811,20 @@
           },
           "description": "Unit of each API quantity (`\"mag\": \"m/s\"`, `\"position\": \"km\"`, ...).",
           "type": "object"
+        },
+        "volume_finest_level": {
+          "default": 0,
+          "description": "§31: the finest level with a volume (planes, peak, Vs); the surface pyramid starts\nat level 0.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "volume_spacing_m": {
+          "default": 0.0,
+          "description": "§31: the volume's finest spacing (m).",
+          "format": "double",
+          "type": "number"
         },
         "vp_max_m_s": {
           "description": "`/material/vp` max (m/s).",

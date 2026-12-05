@@ -21,6 +21,7 @@ in Python.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 import os
@@ -170,6 +171,11 @@ class ViewStore:
                 f"{self.path} has format_version {version}; this reads {fmt.READERS_ACCEPT}."
             )
         self.layout = lay.Layout.from_json(str(attrs[fmt.ATTR_LAYOUT]))
+        self.volume_finest_level = int(attrs.get(fmt.ATTR_VOLUME_FINEST_LEVEL, 0))
+        """Finest stored volume level (0 for stores without the attribute, §31)."""
+        self.layout = dataclasses.replace(
+            self.layout, volume_finest_level=self.volume_finest_level
+        )
         lon, lat = (float(v) for v in attrs[fmt.ATTR_LON_LAT_ORIGIN])
         ni, nj, nk = (int(n) for n in attrs[fmt.ATTR_SHAPE])
         ox, oy, oz = (float(v) for v in attrs[fmt.ATTR_ORIGIN_M])
@@ -250,7 +256,8 @@ class ViewStore:
         """
         paths = []
         for level in range(self.layout.levels):
-            paths.append(fmt.VOLUME.format(level=level, field="mag"))
+            if level >= self.volume_finest_level:
+                paths.append(fmt.VOLUME.format(level=level, field="mag"))
             paths.append(fmt.SURFACE.format(level=level, field="mag"))
         return [
             *paths,
@@ -456,14 +463,15 @@ class ViewStore:
         ).astype(np.float32)
 
     def peak_plane(self, axis: Axis, index: int) -> NDArray[np.float32]:
-        """Read a plane of per-node peaks over time, at level 0.
+        """Read a plane of per-node peaks over time, at `volume_finest_level`.
 
         Parameters
         ----------
         axis : Axis
             The plane's normal, in SW4 axes.
         index : int
-            The plane's level-0 node index along `axis`.
+            The plane's node index along `axis` at the volume's finest level
+            (level 0 in stores without ``volume_finest_level``).
 
         Returns
         -------
@@ -511,14 +519,17 @@ class ViewStore:
         IndexError
             If `index` is outside the grid.
         """
-        path = (
-            fmt.MATERIAL.format(name=name)
-            if level == 0
-            else fmt.MATERIAL_VS_LEVEL.format(level=level)
-        )
-        if (level > 0 and name != "vs") or path not in self._file():
+        file = self._file()
+        coded = fmt.MATERIAL_VS_CODE.format(level=level)
+        if name == "vs" and coded in file:
+            path = coded
+        elif level == 0:
+            path = fmt.MATERIAL.format(name=name)
+        else:
+            path = fmt.MATERIAL_VS_LEVEL.format(level=level)
+        if (level > 0 and name != "vs") or path not in file:
             return None
-        dataset, _ = self._dataset(path)
+        dataset, attrs = self._dataset(path)
         position = _SLAB_AXIS[Axis(axis)]
         if not 0 <= index < dataset.shape[position]:
             raise IndexError(
@@ -526,7 +537,28 @@ class ViewStore:
             )
         box: list[slice] = [slice(None)] * 3
         box[position] = slice(index, index + 1)
-        return _orient(dataset[tuple(box)].astype(np.float32), Axis(axis))
+        values = dataset[tuple(box)]
+        if path == coded:
+            values = fmt.vs_decode(values, float(attrs["min"]), float(attrs["max"]))
+        return _orient(values.astype(np.float32), Axis(axis))
+
+    def surface_vs(self) -> NDArray[np.float32] | None:
+        """Level-0 Vs on the free surface.
+
+        Returns
+        -------
+        NDArray[np.float32] or None
+            ``(ni, nj)`` (m/s): the surface Vs codes decoded, or k = 0 of the
+            level-0 float Vs of an older store; None without material.
+        """
+        file = self._file()
+        if fmt.MATERIAL_VS_SURFACE_CODE in file:
+            dataset, attrs = self._dataset(fmt.MATERIAL_VS_SURFACE_CODE)
+            return fmt.vs_decode(
+                dataset[()], float(attrs["min"]), float(attrs["max"])
+            ).astype(np.float32)
+        path = fmt.MATERIAL.format(name="vs")
+        return file[path][:, :, 0].astype(np.float32) if path in file else None
 
     def material_attrs(self, name: str) -> dict[str, float] | None:
         """The p1, p99, min and max of a material property.
@@ -539,13 +571,24 @@ class ViewStore:
         Returns
         -------
         dict[str, float] or None
-            The attributes, or None if absent.
+            The attributes, or None if absent. A code-material store (§31)
+            has them for Vs only (min and max are the code range), and Vp's
+            maximum only (the other entries NaN).
         """
+        file = self._file()
         path = fmt.MATERIAL.format(name=name)
-        if path not in self._file():
+        if path in file:
+            _, attrs = self._dataset(path)
+            return {key: float(attrs[key]) for key in fmt.MATERIAL_ATTRS}
+        if fmt.MATERIAL_VS_SURFACE_CODE not in file:
             return None
-        _, attrs = self._dataset(path)
-        return {key: float(attrs[key]) for key in fmt.MATERIAL_ATTRS}
+        _, attrs = self._dataset(fmt.MATERIAL_VS_SURFACE_CODE)
+        if name == "vs":
+            return {key: float(attrs[key]) for key in fmt.MATERIAL_ATTRS}
+        vp_max = float(attrs[fmt.ATTR_VP_MAX])
+        if name != "vp" or not np.isfinite(vp_max):
+            return None
+        return {"p1": np.nan, "p99": np.nan, "min": np.nan, "max": vp_max}
 
     def frame_max(self) -> NDArray[np.float32]:
         """The per-stored-frame maximum of the magnitude.

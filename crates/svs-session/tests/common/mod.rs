@@ -43,6 +43,7 @@ pub fn scene() -> SceneInfo {
                 h_m: [h * f64::from(1u32 << l); 3],
             })
             .collect(),
+        volume_finest_level: 0,
         frame_times_s: (0..NT).map(|n| DT * (n as f64 + 1.0)).collect(),
         display: DisplayDefaults { vmax: vmax.clone(), surface_vmax: vmax },
         stats: BTreeMap::new(),

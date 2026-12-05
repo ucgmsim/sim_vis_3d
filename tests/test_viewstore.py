@@ -39,7 +39,10 @@ def store_path(
         fake_case.ssi_path,
         out,
         options=pp.PrepareOptions(
-            workers=1, quantity_check_tail_s=0.0, pyramid_max_values=8000
+            workers=1,
+            quantity_check_tail_s=0.0,
+            pyramid_max_values=8000,
+            volume_finest_level=0,
         ),
     )
     return out

@@ -40,6 +40,8 @@ pub(crate) mod names {
     pub const PROJECTION: &str = "projection";
     pub const CURVILINEAR: &str = "curvilinear";
     pub const F_MAX_HZ: &str = "f_max_hz";
+    /// Optional root attribute (§31); absent means 0.
+    pub const VOLUME_FINEST_LEVEL: &str = "volume_finest_level";
     #[cfg(test)]
     pub const ROOT: [&str; 11] = [
         FORMAT_VERSION,
@@ -78,6 +80,9 @@ pub(crate) mod names {
     pub const P1: &str = "p1";
     pub const P99: &str = "p99";
     pub const MAX: &str = "max";
+    pub const MIN: &str = "min";
+    /// Attribute of the Vs code datasets (§31): Vp's maximum (m/s).
+    pub const VP_MAX: &str = "vp_max";
 
     pub const CRS_WKT: &str = "crs_wkt";
     pub const HYPOCENTRE_WORLD_KM: &str = "hypocentre_world_km";
@@ -346,8 +351,8 @@ pub struct Hdf5Store {
     meta: StoreMeta,
     file: hdf5::File,
     map: memmap2::Mmap,
-    /// `/vol{L}/mag`, level order.
-    vol: Vec<Coded>,
+    /// `/vol{L}/mag`, level order; `None` below `volume_finest_level` (§31).
+    vol: Vec<Option<Coded>>,
     /// `/surface{L}/mag`, level order.
     surface: Vec<Coded>,
     /// `/peak/mag`.
@@ -501,30 +506,54 @@ impl Hdf5Store {
             return Err(invalid(format!("{owner}: levels = {n_levels}")));
         }
 
+        // §31: the volume (and its peak and Vs) may start at a coarser level than the
+        // surface pyramid, which always starts at level 0.
+        let has_finest =
+            file.attr_names().map_err(h5e(owner))?.iter().any(|n| n == names::VOLUME_FINEST_LEVEL);
+        let finest =
+            if has_finest { attr_i64(&file, owner, names::VOLUME_FINEST_LEVEL)? } else { 0 };
+        if !(0..n_levels).contains(&finest) {
+            return Err(invalid(format!(
+                "{owner}: volume_finest_level = {finest} (levels = {n_levels})"
+            )));
+        }
+        let finest = finest as u32;
+        let factors_of = |path: &str| -> Result<[u32; 3]> {
+            let ds = dataset(&file, path)?;
+            let f = attr_f64s::<3>(&ds, path, names::FACTORS)?;
+            if f.iter().any(|&x| !(x >= 1.0 && x.fract() == 0.0)) {
+                return Err(invalid(format!("{path}: bad factors {f:?}")));
+            }
+            Ok(f.map(|x| x as u32))
+        };
         let mut vol = Vec::new();
         let mut surface = Vec::new();
         let mut levels = Vec::new();
+        // fk below the finest volume level: an axis halves at every level until it stops
+        // (§27.1), so fk_L = min(2^L, fk_N).
+        let fk_finest = factors_of(&paths::volume(finest, Field::Mag))?[2];
         for l in 0..n_levels as u32 {
             let vpath = paths::volume(l, Field::Mag);
-            let v = load_coded(&file, &vpath, true, nt, file_len)?;
-            let ds = dataset(&file, &vpath)?;
-            let f = attr_f64s::<3>(&ds, &vpath, names::FACTORS)?;
-            if f.iter().any(|&x| !(x >= 1.0 && x.fract() == 0.0)) {
-                return Err(invalid(format!("{vpath}: bad factors {f:?}")));
-            }
-            let info = LevelInfo::of(&grid, l as u8, f.map(|x| x as u32));
+            let spath = paths::surface(l, Field::Mag);
+            let s = load_coded(&file, &spath, true, nt, file_len)?;
+            let (v, f) = if l >= finest {
+                (Some(load_coded(&file, &vpath, true, nt, file_len)?), factors_of(&vpath)?)
+            } else {
+                let [fi, fj, _] = factors_of(&spath)?;
+                (None, [fi, fj, (1u32 << l).min(fk_finest)])
+            };
+            let info = LevelInfo::of(&grid, l as u8, f);
             // R2: /vol0 of a `small` store stops above the slab depth (nkv_0 <= nk_0).
-            if v.shape[0] != info.shape[0]
-                || v.shape[1] != info.shape[1]
-                || v.shape[2] > info.shape[2]
+            if let Some(v) = &v
+                && (v.shape[0] != info.shape[0]
+                    || v.shape[1] != info.shape[1]
+                    || v.shape[2] > info.shape[2])
             {
                 return Err(invalid(format!(
                     "{vpath}: shape {:?} does not match the level's {:?}",
                     v.shape, info.shape
                 )));
             }
-            let spath = paths::surface(l, Field::Mag);
-            let s = load_coded(&file, &spath, true, nt, file_len)?;
             if s.shape != [info.shape[0], info.shape[1], 1] {
                 return Err(invalid(format!("{spath}: shape {:?} for level {l}", s.shape)));
             }
@@ -533,8 +562,9 @@ impl Hdf5Store {
             surface.push(s);
         }
         let peak = load_coded(&file, &paths::peak(Field::Mag), false, 1, file_len)?;
-        if peak.shape != grid.shape {
-            return Err(invalid(format!("peak shape {:?} != {:?}", peak.shape, grid.shape)));
+        let peak_shape = levels[finest as usize].shape;
+        if peak.shape != peak_shape {
+            return Err(invalid(format!("peak shape {:?} != {:?}", peak.shape, peak_shape)));
         }
         let surface_peak = load_coded(&file, &paths::surface_peak(Field::Mag), false, 1, file_len)?;
         if surface_peak.shape != [grid.shape[0], grid.shape[1], 1] {
@@ -576,9 +606,20 @@ impl Hdf5Store {
             slip: lut(LutName::Slip)?,
         };
 
-        // Material attributes (optional group).
+        // Material attributes (optional group): the Vs codes' (§31), or the float datasets'.
         let vs_path = paths::material(names::VS);
-        let (vs_range_m_s, vp_max_m_s) = if exists(&file, &vs_path) {
+        let code_path = paths::material_vs_surface_code();
+        let (vs_range_m_s, vp_max_m_s) = if exists(&file, &code_path) {
+            let ds = dataset(&file, &code_path)?;
+            let vp_max = attr_f64(&ds, &code_path, names::VP_MAX)?;
+            (
+                Some([
+                    attr_f64(&ds, &code_path, names::P1)?,
+                    attr_f64(&ds, &code_path, names::P99)?,
+                ]),
+                vp_max.is_finite().then_some(vp_max),
+            )
+        } else if exists(&file, &vs_path) {
             let vs = dataset(&file, &vs_path)?;
             let vp_path = paths::material(names::VP);
             let vp = dataset(&file, &vp_path)?;
@@ -598,6 +639,7 @@ impl Hdf5Store {
             georef,
             frame_times_s,
             levels,
+            volume_finest_level: finest as u8,
             curvilinear: attr_bool(&file, owner, names::CURVILINEAR)?,
             f_max_hz: attr_f64(&file, owner, names::F_MAX_HZ)?,
             stats,
@@ -649,20 +691,21 @@ impl Hdf5Store {
     fn calibrate(&mut self) -> Result<()> {
         let top = self.vol.len() - 1;
         let t0 = std::time::Instant::now();
-        self.read_frame(top as u8, self.meta.frame_times_s.len() / 2)?;
-        let per_value =
-            t0.elapsed().as_secs_f64() / self.vol[top].shape.iter().product::<usize>() as f64;
+        let frame = self.read_frame(top as u8, self.meta.frame_times_s.len() / 2)?;
+        let per_value = t0.elapsed().as_secs_f64() / frame.dims.iter().product::<usize>() as f64;
         self.counters.reset();
         self.costs = self
             .vol
             .iter()
             .map(|v| {
-                let values = v.shape.iter().product::<usize>() as u64;
-                CostEstimate {
-                    values_per_frame: values,
-                    chunks_per_frame: v.chunks_per_frame() as u64,
-                    seconds_per_frame: Some(per_value * values as f64),
-                }
+                v.as_ref().map_or_else(CostEstimate::default, |v| {
+                    let values = v.shape.iter().product::<usize>() as u64;
+                    CostEstimate {
+                        values_per_frame: values,
+                        chunks_per_frame: v.chunks_per_frame() as u64,
+                        seconds_per_frame: Some(per_value * values as f64),
+                    }
+                })
             })
             .collect();
         Ok(())
@@ -699,6 +742,7 @@ impl Hdf5Store {
         let c = self
             .vol
             .iter()
+            .flatten()
             .chain(&self.surface)
             .chain([&self.peak, &self.surface_peak])
             .find(|c| c.path == dataset)?;
@@ -711,7 +755,7 @@ impl Hdf5Store {
 
     /// Chunk grid (chunks per axis) and chunk shape of `/vol{level}/mag`.
     pub fn chunk_layout(&self, level: u8) -> Option<([usize; 3], [usize; 3])> {
-        self.vol.get(usize::from(level)).map(|v| (v.grid, v.chunk))
+        self.vol.get(usize::from(level))?.as_ref().map(|v| (v.grid, v.chunk))
     }
 
     /// `svs check-store`: every coded dataset's chunk table against libhdf5's chunk index
@@ -722,8 +766,13 @@ impl Hdf5Store {
     /// deep check proves every chunk decodes to its full size rather than comparing bytes.
     pub fn check(&self, deep: bool) -> Result<Vec<String>> {
         let mut problems = Vec::new();
-        let all: Vec<&Coded> =
-            self.vol.iter().chain(&self.surface).chain([&self.peak, &self.surface_peak]).collect();
+        let all: Vec<&Coded> = self
+            .vol
+            .iter()
+            .flatten()
+            .chain(&self.surface)
+            .chain([&self.peak, &self.surface_peak])
+            .collect();
         for c in all {
             let ds = dataset(&self.file, &c.path)?;
             let total = c.nt * c.chunks_per_frame();
@@ -783,6 +832,17 @@ impl Hdf5Store {
         }
     }
 
+    /// `/vol{level}/mag`; `Absent` below `volume_finest_level` (§31).
+    fn volume(&self, level: u8) -> Result<&Coded> {
+        let l = self.level(level)?;
+        self.vol[l].as_ref().ok_or_else(|| {
+            StoreError::Absent(format!(
+                "volume level {level} (the volume starts at level {})",
+                self.meta.volume_finest_level
+            ))
+        })
+    }
+
     fn codes(&self, c: &Coded, frame: usize, lo: [usize; 3], hi: [usize; 3]) -> Result<TexFrame> {
         let data = c.read_box(&self.map, frame, lo, hi, &self.counters)?;
         Ok(TexFrame {
@@ -801,7 +861,7 @@ impl Hdf5Store {
         let mut shape = self.peak.shape;
         let codes = self.peak.read_box(&self.map, 0, [0; 3], shape, &self.counters)?;
         let mut v: Vec<f64> = codes.iter().map(|&q| comp.decode_f64(q)).collect();
-        for w in 1..=l {
+        for w in usize::from(self.meta.volume_finest_level) + 1..=l {
             let (prev, cur) = (self.meta.levels[w - 1].factors, self.meta.levels[w].factors);
             for a in 0..3 {
                 if cur[a] == 2 * prev[a] {
@@ -819,6 +879,21 @@ impl Hdf5Store {
     }
 
     fn vs(&self, l: usize) -> Result<TexFrame> {
+        if exists(&self.file, &paths::material_vs_surface_code()) {
+            let path = paths::material_vs_code(l as u32);
+            if !exists(&self.file, &path) {
+                return Err(StoreError::Absent(format!(
+                    "Vs level {l} (Vs starts at level {})",
+                    self.meta.volume_finest_level
+                )));
+            }
+            let (v, shape) = self.vs_codes(&path)?;
+            let want = self.meta.levels[l].shape;
+            if shape != want {
+                return Err(invalid(format!("{path}: shape {shape:?}, expected {want:?}")));
+            }
+            return Ok(TexFrame { dims: want, buf: TexBuf::F16(v) });
+        }
         let path =
             if l == 0 { paths::material(names::VS) } else { paths::material_vs_level(l as u32) };
         if !exists(&self.file, &paths::material(names::VS)) {
@@ -834,6 +909,89 @@ impl Hdf5Store {
             buf: TexBuf::F16(v.into_iter().map(half::f16::from_f32).collect()),
         })
     }
+}
+
+impl Hdf5Store {
+    /// A Vs code dataset (§31) decoded to f16 Vs (m/s): `format.vs_decode` in f64, rounded
+    /// to f32 then f16 (as the Python reader's float32 values cast to float16).
+    fn vs_codes(&self, path: &str) -> Result<(Vec<half::f16>, [usize; 3])> {
+        let ds = dataset(&self.file, path)?;
+        let (lo, hi) = (attr_f64(&ds, path, names::MIN)?, attr_f64(&ds, path, names::MAX)?);
+        if !(lo > 0.0 && hi >= lo) {
+            return Err(invalid(format!("{path}: Vs code range [{lo}, {hi}]")));
+        }
+        let (codes, shape) = read_zstd_u8(&ds, &self.map, path)?;
+        let lut = crate::vs_decode_lut(lo, hi);
+        Ok((codes.iter().map(|&q| lut[usize::from(q)]).collect(), shape))
+    }
+
+    /// `/material/surface_vs_code` decoded, `[ni, nj, 1]` f16 Vs (m/s), or for an older
+    /// store k = 0 of `/material/vs` (not part of [`SceneStore`]); `Absent` without material.
+    pub fn read_surface_vs(&self) -> Result<TexFrame> {
+        let [ni, nj, _] = self.meta.grid.shape;
+        let code_path = paths::material_vs_surface_code();
+        if exists(&self.file, &code_path) {
+            let (v, shape) = self.vs_codes(&code_path)?;
+            if shape != [ni, nj, 1] {
+                return Err(invalid(format!("{code_path}: shape {shape:?}")));
+            }
+            return Ok(TexFrame { dims: shape, buf: TexBuf::F16(v) });
+        }
+        let full = self.vs(0)?;
+        let TexBuf::F16(v) = &full.buf else { unreachable!("Vs is f16") };
+        let nk = full.dims[2];
+        let top = (0..ni * nj).map(|n| v[n * nk]).collect();
+        Ok(TexFrame { dims: [ni, nj, 1], buf: TexBuf::F16(top) })
+    }
+}
+
+/// A whole 2-D or 3-D u8 zstd dataset without a chunk table (the Vs codes, §31): libhdf5's
+/// chunk index gives each chunk's address and size, the bytes come from the map and are
+/// zstd-decoded here (libhdf5 has no zstd filter in this build). Returns the values and
+/// the shape padded to 3-D with trailing 1s.
+fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, [usize; 3])> {
+    check_dtype(ds, path, TypeDescriptor::Unsigned(IntSize::U1))?;
+    let (shape, chunk) = (ds.shape(), ds.chunk().unwrap_or_else(|| ds.shape()));
+    if !(2..=3).contains(&shape.len()) || chunk.len() != shape.len() || chunk.contains(&0) {
+        return Err(invalid(format!("{path}: shape {shape:?} / chunks {chunk:?}")));
+    }
+    let filters: Vec<i32> = ds.filters().iter().map(|f| f.id()).collect();
+    if filters.len() != 1 || Some(filters[0]) != zstd_filter_id() {
+        return Err(invalid(format!("{path}: filter pipeline {filters:?}, expected zstd")));
+    }
+    let pad = |v: &[usize]| std::array::from_fn::<usize, 3, _>(|a| v.get(a).copied().unwrap_or(1));
+    let (s, c) = (pad(&shape), pad(&chunk));
+    let n_chunks: usize = (0..3).map(|a| s[a].div_ceil(c[a])).product();
+    let clen: usize = c.iter().product();
+    let mut out = vec![0u8; s.iter().product()];
+    for index in 0..n_chunks {
+        let info =
+            ds.chunk_info(index).ok_or_else(|| invalid(format!("{path}: no chunk {index}")))?;
+        let (addr, size) = (info.addr as usize, info.size as usize);
+        let src = map
+            .get(addr..addr.saturating_add(size))
+            .ok_or_else(|| invalid(format!("{path}: chunk {index} outside the file")))?;
+        let bytes = if info.filter_mask & 1 == 0 {
+            zstd::bulk::decompress(src, clen)
+                .map_err(|e| StoreError::Decode(format!("{path} chunk {index}: {e}")))?
+        } else {
+            src.to_vec()
+        };
+        if bytes.len() != clen {
+            return Err(StoreError::Decode(format!("{path} chunk {index}: {} bytes", bytes.len())));
+        }
+        let o = pad(&info.offset.iter().map(|&x| x as usize).collect::<Vec<_>>());
+        let o = [o[0], o[1], if shape.len() == 2 { 0 } else { o[2] }];
+        for i in 0..c[0].min(s[0].saturating_sub(o[0])) {
+            for j in 0..c[1].min(s[1].saturating_sub(o[1])) {
+                let nk = c[2].min(s[2].saturating_sub(o[2]));
+                let from = (i * c[1] + j) * c[2];
+                let to = ((o[0] + i) * s[1] + o[1] + j) * s[2] + o[2];
+                out[to..to + nk].copy_from_slice(&bytes[from..from + nk]);
+            }
+        }
+    }
+    Ok((out, s))
 }
 
 /// Mean of index pairs along `axis`, the last odd one paired with itself (edge
@@ -931,20 +1089,18 @@ impl SceneStore for Hdf5Store {
     /// (ni_L, nj_L, nkv_L) of `/vol{L}/mag` (nkv_0 < nk_0 only for a `small` store);
     /// `[0, 0, 0]` for a level the store does not have.
     fn level_shape(&self, level: u8) -> [usize; 3] {
-        self.vol.get(usize::from(level)).map_or([0; 3], |v| v.shape)
+        self.vol.get(usize::from(level)).and_then(Option::as_ref).map_or([0; 3], |v| v.shape)
     }
 
     fn read_frame(&self, level: u8, frame: usize) -> Result<TexFrame> {
-        let l = self.level(level)?;
+        let v = self.volume(level)?;
         self.check_frame(frame)?;
-        let v = &self.vol[l];
         self.codes(v, frame, [0; 3], v.shape)
     }
 
     fn read_plane(&self, axis: Axis, index: usize, frame: usize, level: u8) -> Result<TexFrame> {
-        let l = self.level(level)?;
+        let v = self.volume(level)?;
         self.check_frame(frame)?;
-        let v = &self.vol[l];
         let a = axis.index();
         if index >= v.shape[a] {
             return Err(StoreError::OutOfRange(format!(
@@ -969,7 +1125,15 @@ impl SceneStore for Hdf5Store {
     fn read_static(&self, what: StaticField, level: u8) -> Result<TexFrame> {
         let l = self.level(level)?;
         match what {
-            StaticField::PeakMag if l == 0 => self.codes(&self.peak, 0, [0; 3], self.peak.shape),
+            StaticField::PeakMag if l < usize::from(self.meta.volume_finest_level) => {
+                Err(StoreError::Absent(format!(
+                    "peak level {l} (the volume starts at level {})",
+                    self.meta.volume_finest_level
+                )))
+            }
+            StaticField::PeakMag if l == usize::from(self.meta.volume_finest_level) => {
+                self.codes(&self.peak, 0, [0; 3], self.peak.shape)
+            }
             StaticField::PeakMag => self.peak_level(l),
             StaticField::Vs => self.vs(l),
             // R2: format 2 has no topography mask dataset (§23.8 keeps the curvilinear

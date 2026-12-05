@@ -364,6 +364,9 @@ pub fn info_of(engine: &Engine) -> InfoResponse {
                 shape: l.shape.map(|n| n as u32),
             })
             .collect(),
+        volume_finest_level: sc.volume_finest_level,
+        volume_spacing_m: sc.volume_spacing_m(),
+        surface_spacing_m: sc.grid.h_m[0],
         frames: FramesInfo {
             n: ts.len() as u32,
             t0_s: ts.first().copied().unwrap_or(0.0),

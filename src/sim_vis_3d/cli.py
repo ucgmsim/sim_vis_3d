@@ -71,6 +71,14 @@ def prepare(
             help="Finest stored spacing (m); a finer input is block-meaned. 0 keeps it."
         ),
     ] = 200.0,
+    volume_finest_level: Annotated[
+        int,
+        typer.Option(
+            help="Finest pyramid level of the stored volume, peak and Vs (the surface"
+            " always starts at level 0); 0 stores the volume at full resolution with"
+            " float material (the format before DESIGN.md §31)."
+        ),
+    ] = 1,
     workers: Annotated[
         int, typer.Option(help="Worker processes (default: SLURM_CPUS_PER_TASK or 8).")
     ] = int(os.environ.get("SLURM_CPUS_PER_TASK", "8")),
@@ -108,6 +116,7 @@ def prepare(
         preset=preset,
         floor_decades=floor_decades,
         finest_spacing_m=finest_spacing_m,
+        volume_finest_level=volume_finest_level,
         workers=workers,
         memory_gb=memory_gb,
         force=force,
@@ -248,11 +257,16 @@ def info(
                 "time_aggregate": layout.time_aggregate,
             },
             "fields": list(fmt.FIELDS),
+            "volume_finest_level": view.volume_finest_level,
+            "volume_spacing_m": meta.grid.h_m
+            * layout.factors[view.volume_finest_level][0],
+            "surface_spacing_m": meta.grid.h_m,
             "levels": [
                 {
                     "level": level,
                     "shape": list(layout.volume_shape(level)),
                     "factors": list(layout.factors[level]),
+                    "volume": level >= view.volume_finest_level,
                 }
                 for level in range(layout.levels)
             ],
@@ -289,9 +303,14 @@ def info(
         f" aggregate {frames['time_aggregate']}"
     )
     typer.echo(f"fields   {', '.join(record['fields'])}")
+    typer.echo(
+        f"volume   from level {record['volume_finest_level']}"
+        f" ({record['volume_spacing_m']:g} m), surface {record['surface_spacing_m']:g} m"
+    )
     for level in record["levels"]:
         typer.echo(
             f"level {level['level']}  {level['shape']}  factors {level['factors']}"
+            + ("" if level["volume"] else "  (surface only)")
         )
     c = record["companding"]
     typer.echo(

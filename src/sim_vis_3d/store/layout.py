@@ -286,6 +286,9 @@ class Layout:
     """The top-level rule's bound (`pyramid_factors`)."""
     factors: tuple[tuple[int, int, int], ...]
     """Cumulative factors of each level, level 0 first."""
+    volume_finest_level: int = 0
+    """Finest pyramid level of the stored volume (`format.ATTR_VOLUME_FINEST_LEVEL`):
+    ``/vol{L}`` exists for L >= this; the surface pyramid always starts at 0."""
 
     @classmethod
     def create(
@@ -295,6 +298,7 @@ class Layout:
         frame_dt_s: float = 1.0,
         *,
         pyramid_max_values: int = fmt.PYRAMID_MAX_VALUES,
+        volume_finest_level: int = 0,
     ) -> Layout:
         """Resolve a preset for a grid.
 
@@ -309,6 +313,9 @@ class Layout:
             ``max(1, round(SMALL_WINDOW_S / frame_dt_s))``.
         pyramid_max_values : int, optional
             The top-level rule's bound.
+        volume_finest_level : int, optional
+            Finest stored volume level; clamped to the coarsest level that
+            exists (a single-level grid stores its volume at level 0).
 
         Returns
         -------
@@ -317,6 +324,11 @@ class Layout:
         """
         preset = Preset(preset)
         ni, nj, nk = (int(n) for n in shape)
+        factors = tuple(pyramid_factors((ni, nj, nk), pyramid_max_values))
+        if volume_finest_level < 0:
+            raise ValueError(
+                f"volume_finest_level must be >= 0, not {volume_finest_level}."
+            )
         stride, aggregate = 1, AGGREGATE_NONE
         if preset is Preset.SMALL:
             if not (math.isfinite(frame_dt_s) and frame_dt_s > 0):
@@ -330,7 +342,8 @@ class Layout:
             time_aggregate=aggregate,
             level0_nk=nk,
             pyramid_max_values=int(pyramid_max_values),
-            factors=tuple(pyramid_factors((ni, nj, nk), pyramid_max_values)),
+            factors=factors,
+            volume_finest_level=min(int(volume_finest_level), len(factors) - 1),
         )
 
     @property
@@ -443,6 +456,7 @@ class Layout:
             level0_nk=int(record["level0_nk"]),
             pyramid_max_values=int(record["pyramid_max_values"]),
             factors=tuple(tuple(int(f) for f in fs) for fs in record["factors"]),  # ty: ignore[invalid-argument-type]
+            volume_finest_level=int(record.get("volume_finest_level", 0)),
         )
 
 

@@ -34,7 +34,12 @@ from sim_vis_3d.sw4.case import read_case
 
 FakeFactory = Callable[..., fake_sw4.FakeCase]
 
-QUICK = pp.PrepareOptions(workers=1, quantity_check_tail_s=0.0, pyramid_max_values=8000)
+QUICK = pp.PrepareOptions(
+    workers=1,
+    quantity_check_tail_s=0.0,
+    pyramid_max_values=8000,
+    volume_finest_level=0,
+)
 """Options for the fake case: in-process, V1 run despite its 6 s record, and a
 pyramid bound that gives the 40 x 36 x 20 grid two levels."""
 
@@ -654,3 +659,126 @@ def test_layout_json_round_trips() -> None:
     assert lay.Layout.from_json(layout.to_json()) == layout
     with pytest.raises(ValueError, match="nope"):
         lay.Layout.create("nope", (1, 1, 1), 1.0)
+
+
+# --- DESIGN.md §31: the volume from level 1, Vs as codes ---------------------------
+
+
+@pytest.fixture(scope="session")
+def coded_store(
+    fake_case: fake_sw4.FakeCase,
+    fields: fake_rupture.FakeFields,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Prepared:
+    """The default fake case in the §31 default form (volume and Vs from level 1)."""
+    out = tmp_path_factory.mktemp("coded") / "case.svs.h5"
+    return run_prepare(fake_case, out, fields=fields, volume_finest_level=1)
+
+
+def test_volume_finest_level_layout(coded_store: Prepared, store: Prepared) -> None:
+    """/vol0 and float material are gone; the surface keeps level 0; the store validates."""
+    assert pp.PrepareOptions().volume_finest_level == 1
+    report = coded_store.report
+    assert report.levels == 2 and report.volume_finest_level == 1
+    assert validate_store(coded_store.path) == []
+    with h5py.File(coded_store.path, "r") as file:
+        assert int(file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 1
+        assert fmt.VOLUME.format(level=0, field="mag") not in file
+        assert file[fmt.VOLUME.format(level=1, field="mag")].shape[1:] == (20, 18, 20)
+        assert file[fmt.SURFACE.format(level=0, field="mag")].shape[1:] == (40, 36)
+        peak = file[fmt.PEAK.format(field="mag")]
+        assert peak.shape == (20, 18, 20)
+        assert list(peak.attrs[fmt.ATTR_FACTORS]) == [2, 2, 1]
+        assert file[fmt.SURFACE_PEAK.format(field="mag")].shape == (40, 36)
+        for name in fmt.MATERIAL_NAMES:
+            assert fmt.MATERIAL.format(name=name) not in file
+        assert fmt.MATERIAL_VS_CODE.format(level=0) not in file
+        codes = file[fmt.MATERIAL_VS_CODE.format(level=1)]
+        assert codes.dtype == np.uint8 and codes.shape == (20, 18, 20)
+        assert file[fmt.MATERIAL_VS_SURFACE_CODE].shape == (40, 36)
+    # The rigidity moment is computed from the volimages, unchanged by the form.
+    assert report.m0_sw4_nm == store.report.m0_sw4_nm
+    assert report.bytes_by_group["/material"] < store.report.bytes_by_group["/material"]
+    with ViewStore(coded_store.path) as view:
+        assert view.volume_finest_level == 1
+        assert fmt.VOLUME.format(level=0, field="mag") not in view.coded_paths()
+
+
+def test_volume_codes_match_full_store(coded_store: Prepared, store: Prepared) -> None:
+    """Level 1 and every surface level are the same codes as the full store's."""
+    with ViewStore(coded_store.path) as new, ViewStore(store.path) as old:
+        np.testing.assert_array_equal(new.volume_codes(7, 1), old.volume_codes(7, 1))
+        for level in range(2):
+            np.testing.assert_array_equal(
+                new.surface_codes(slice(0, 5), level),
+                old.surface_codes(slice(0, 5), level),
+            )
+        # The level-1 peak is the block mean of the level-0 peaks.
+        full = old.read(fmt.PEAK.format(field="mag"), [slice(None)] * 3)
+        expected = _mean2(_mean2(full, 0), 1)
+        got = new.read(fmt.PEAK.format(field="mag"), [slice(None)] * 3)
+        np.testing.assert_allclose(got, expected, rtol=0.05)
+
+
+def test_vs_codes_round_trip(coded_store: Prepared, store: Prepared) -> None:
+    """Vs codes decode to the float form's Vs within one code, at level 1 and the surface."""
+    with ViewStore(coded_store.path) as new, ViewStore(store.path) as old:
+        attrs, old_attrs = new.material_attrs("vs"), old.material_attrs("vs")
+        assert attrs is not None and old_attrs is not None
+        for key in fmt.MATERIAL_ATTRS:
+            assert attrs[key] == pytest.approx(old_attrs[key], rel=0.02), key
+        step = math.log10(attrs["max"] / attrs["min"]) / 255
+        for axis, index in ((Axis.Z, 2), (Axis.X, 7)):
+            got = new.material_plane("vs", axis, index, level=1)
+            want = old.material_plane("vs", axis, index, level=1)
+            assert got is not None and want is not None
+            assert np.abs(np.log10(got / want)).max() <= 0.51 * step
+        surface, want = new.surface_vs(), old.surface_vs()
+        assert surface is not None and want is not None and surface.shape == (40, 36)
+        assert np.abs(np.log10(surface / want)).max() <= 0.51 * step
+        assert new.material_plane("vs", Axis.Z, 2, level=0) is None
+        assert new.material_plane("vp", Axis.Z, 2) is None
+        assert new.material_plane("rho", Axis.Z, 2) is None
+        vp = new.material_attrs("vp")
+        old_vp = old.material_attrs("vp")
+        assert vp is not None and old_vp is not None
+        assert vp["max"] == pytest.approx(old_vp["max"])
+        assert new.material_attrs("rho") is None
+
+
+def test_volume_finest_level_falls_back_on_one_level(
+    fake_case: fake_sw4.FakeCase, tmp_path: Path
+) -> None:
+    """A single-level grid stores the volume at level 0, with a warning, and Vs codes."""
+    got = run_prepare(
+        fake_case,
+        tmp_path / "one.svs.h5",
+        pyramid_max_values=fmt.PYRAMID_MAX_VALUES,
+        volume_finest_level=1,
+    )
+    assert got.report.levels == 1 and got.report.volume_finest_level == 0
+    assert any("volume starts at level 0" in w for w in got.report.warnings)
+    assert validate_store(got.path) == []
+    with h5py.File(got.path, "r") as file:
+        assert int(file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 0
+        assert fmt.VOLUME.format(level=0, field="mag") in file
+        assert fmt.MATERIAL_VS_CODE.format(level=0) in file
+        assert fmt.MATERIAL.format(name="vs") not in file
+
+
+def test_volume_finest_level_rejects_negative() -> None:
+    """A negative level is an error."""
+    with pytest.raises(ValueError, match="volume_finest_level"):
+        lay.Layout.create("default", (40, 36, 20), volume_finest_level=-1)
+
+
+def test_validator_volume_finest_level(coded_store: Prepared, tmp_path: Path) -> None:
+    """The validator follows the attribute: a missing level or a bad value is reported."""
+    path = tmp_path / "bad.svs.h5"
+    path.write_bytes(coded_store.path.read_bytes())
+    with h5py.File(path, "r+") as file:
+        file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL] = 0
+    assert any("/vol0/mag is missing" in p for p in validate_store(path))
+    with h5py.File(path, "r+") as file:
+        file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL] = 2
+    assert any("volume_finest_level" in p for p in validate_store(path))

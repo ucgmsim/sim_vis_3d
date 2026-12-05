@@ -121,7 +121,8 @@ pub trait SceneStore: Send + Sync {
 pub enum StaticField {
     /// `/peak/mag` (§23.5, §26.1), companded codes.
     PeakMag,
-    /// `/material/vs` (L0) or its level `L`, f16.
+    /// `/material/vs` (L0) or its level `L`, f16 (decoded from the Vs codes of a §31
+    /// store, which start at `volume_finest_level`).
     Vs,
     /// `/topography/above_surface` (curvilinear stores only).
     Mask,
@@ -159,6 +160,10 @@ pub struct StoreMeta {
     /// Every pyramid level (§27.1), level 0 first, with its cumulative factors. The
     /// surface pyramid has the same levels with `nk = 1`.
     pub levels: Vec<LevelInfo>,
+    /// §31: the finest level with a volume (`/vol{L}/mag`, the peak and Vs exist for
+    /// `L >= volume_finest_level`); the surface pyramid always starts at level 0. Root
+    /// attribute `volume_finest_level`, 0 when absent.
+    pub volume_finest_level: u8,
     /// Whether the top grid is curvilinear.
     pub curvilinear: bool,
     /// Estimated maximum frequency (Hz).
@@ -210,8 +215,9 @@ pub struct Image1 {
 /// Plane image in `geometry.py`'s (row, col) layout, decoded `mag`; used by the API
 /// (§13.6). Oblique planes are resampled on a grid of spacing h_L, trilinear on the level.
 ///
-/// An axis plane's `index` is a level-0 index; it maps to the level-`level` node nearest
-/// to it (node n of a level with factor f sits at level-0 index f·n + (f − 1)/2, §27.1).
+/// A `level` below the store's `volume_finest_level` (§31) samples that level instead
+/// (`Image1::level` says which). An axis plane's `index` is a level-0 index; it maps to
+/// the level-`level` node nearest to it (node n of a level with factor f sits at level-0 index f·n + (f − 1)/2, §27.1).
 ///
 /// R2: an oblique plane's image spans the bounding box, in the plane's (strike, up-dip)
 /// coordinates, of the level's eight corner nodes projected onto the plane, with pixels of
@@ -223,6 +229,8 @@ pub fn plane_image(
     frame: usize,
     level: u8,
 ) -> Result<Image1> {
+    // §31: no volume below the finest stored level; sample that level instead.
+    let level = level.max(store.meta().volume_finest_level);
     let info = store.meta().levels.get(usize::from(level)).copied().ok_or_else(|| {
         StoreError::OutOfRange(format!("level {level} (levels = {})", store.meta().levels.len()))
     })?;
@@ -390,6 +398,7 @@ pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
         grid: m.grid,
         georef: m.georef.clone(),
         levels: m.levels.clone(),
+        volume_finest_level: m.volume_finest_level,
         frame_times_s: m.frame_times_s.clone(),
         display: m.display.clone(),
         stats: m.stats.clone(),
@@ -402,6 +411,25 @@ pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
         context_summary: store.context().map(|c| c.summary()),
         context: store.context(),
     }
+}
+
+/// §31 Vs code of `vs` (m/s) between `lo` (code 0) and `hi` (code 255), as
+/// `format.vs_encode`: 255 log steps, clamped.
+pub fn vs_encode(vs: f64, lo: f64, hi: f64) -> u8 {
+    let span = (hi.log10() - lo.log10()).max(1e-12);
+    let x = (vs.log10() - lo.log10()) / span;
+    let x = if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
+    (x * 255.0).round_ties_even() as u8
+}
+
+/// §31: the 256 Vs values (m/s) of the codes between `lo` and `hi`, as `format.vs_decode`
+/// in f64, rounded to f32 then f16 (what the Python reader's float32 values cast to
+/// float16 give), for decoding a Vs code dataset to the f16 the renderer takes.
+pub fn vs_decode_lut(lo: f64, hi: f64) -> Vec<half::f16> {
+    let (l, span) = (lo.log10(), hi.log10() - lo.log10());
+    (0..256u32)
+        .map(|q| half::f16::from_f32(10f64.powf(l + f64::from(q) / 255.0 * span) as f32))
+        .collect()
 }
 
 /// Strike (clockwise from world +Y) and dip of a segment from its first cell: corner 0 →

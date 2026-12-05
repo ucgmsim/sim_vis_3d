@@ -57,6 +57,7 @@ impl LazyStore {
                 },
                 frame_times_s: (0..nt).map(|n| (n + 1) as f64 * 0.1).collect(),
                 levels,
+                volume_finest_level: 0,
                 curvilinear: false,
                 f_max_hz: 1.0,
                 stats: BTreeMap::new(),

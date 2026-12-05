@@ -131,6 +131,10 @@ class PrepareOptions:
     finest_spacing_m: float = 200.0
     """Finest stored spacing (m): a finer input is block-meaned by a power of
     two to reach it (DESIGN.md §29); 0 keeps the input's spacing."""
+    volume_finest_level: int = 1
+    """Finest pyramid level of the stored volume, peak and Vs (DESIGN.md §31);
+    the surface pyramid always starts at level 0. Clamped to the coarsest level
+    (with a warning) when the grid has no level this fine; 0 stores everything."""
     ssi_quantity: Quantity | None = None
     """What the ``.ssi`` holds; None infers it from the source (DESIGN.md §5.1)."""
     workers: int = 8
@@ -173,6 +177,8 @@ class PrepareReport:
     """The preset written."""
     levels: int = 1
     """Pyramid levels written."""
+    volume_finest_level: int = 0
+    """Finest volume level written (DESIGN.md §31)."""
     vref: float = math.nan
     """Companding vref (m/s)."""
     vclip: float = math.nan
@@ -251,7 +257,7 @@ class _CodeResult:
 
     task: _Task
     first: int
-    volume: list[NDArray[np.uint8]]
+    volume: list[NDArray[np.uint8] | None]
     surface: list[NDArray[np.uint8]]
     cpu: float
 
@@ -336,7 +342,7 @@ def encode_levels(
     vclip: float,
     surface: NDArray[np.float32] | None = None,
     decades: float = fmt.DECADES,
-) -> tuple[list[NDArray[np.uint8]], list[NDArray[np.uint8]]]:
+) -> tuple[list[NDArray[np.uint8] | None], list[NDArray[np.uint8]]]:
     """Stored bytes of every volume and surface level of whole frames.
 
     Parameters
@@ -355,11 +361,14 @@ def encode_levels(
 
     Returns
     -------
-    tuple[list[NDArray[np.uint8]], list[NDArray[np.uint8]]]
+    tuple[list[NDArray[np.uint8] | None], list[NDArray[np.uint8]]]
         Per level, the volume bytes ``(nf, rows_L, nj_L, nkv_L)`` after the
-        k-difference predictor, and the surface codes ``(nf, rows_L, nj_L)``.
+        k-difference predictor (None below the layout's
+        ``volume_finest_level``, which is not stored), and the surface codes
+        ``(nf, rows_L, nj_L)``.
     """
-    volumes, surfaces = [], []
+    volumes: list[NDArray[np.uint8] | None] = []
+    surfaces: list[NDArray[np.uint8]] = []
     level_values = mag
     surface_values = mag[..., 0:1] if surface is None else surface
     previous = (1, 1, 1)
@@ -371,7 +380,9 @@ def encode_levels(
         previous = factors
         k_edge = lay.clipped(fmt.VOLUME_CHUNK, (1, 1, 1, level_values.shape[-1]))[-1]
         volumes.append(
-            lay.k_difference(
+            None
+            if level < layout.volume_finest_level
+            else lay.k_difference(
                 _compand_frames(level_values, vref, vclip, decades), k_edge
             )
         )
@@ -811,6 +822,80 @@ def _write_rupture(
     )
 
 
+def _to_level(values: NDArray, layout: lay.Layout, level: int) -> NDArray[np.float32]:
+    """Level-0 ``(ni, nj, nk)`` values block-meaned down the pyramid to `level`."""
+    out = np.asarray(values, dtype=np.float32)
+    for n in range(1, level + 1):
+        step = [
+            f // p
+            for f, p in zip(layout.factors[n], layout.factors[n - 1], strict=True)
+        ]
+        out = lay.halve(out, step)
+    return out
+
+
+def _write_vs_codes(
+    file: h5py.File,
+    material: Mapping[str, NDArray[np.float32]],
+    layout: lay.Layout,
+    factor: int = 1,
+) -> None:
+    """Write the Vs code pyramid from the volume's finest level and the surface Vs.
+
+    Vs is block-meaned in log10 (as `_write_material`) and stored as
+    `format.vs_encode` codes between the level-0 minimum and maximum; Vp is
+    kept only as its maximum (`format.ATTR_VP_MAX`) and rho not at all
+    (DESIGN.md §31).
+    """
+    if "vs" not in material:
+        return
+    log_vs = lay.decimate(np.log10(np.maximum(material["vs"], MIN_VALUE)), factor)
+    vs_min, vs_max = 10.0 ** float(log_vs.min()), 10.0 ** float(log_vs.max())
+    # Percentiles of log10 Vs (a monotone map of Vs's, to interpolation).
+    p1, p99 = 10.0 ** np.percentile(log_vs, [1, 99])
+    vp_max = (
+        float(lay.decimate(material["vp"], factor).max())
+        if "vp" in material
+        else math.nan
+    )
+    attrs = {
+        fmt.ATTR_UNITS: fmt.UNITS_VELOCITY,
+        "p1": float(p1),
+        "p99": float(p99),
+        "min": vs_min,
+        "max": vs_max,
+        fmt.ATTR_VP_MAX: vp_max,
+        fmt.ATTR_FORMULA: fmt.VS_CODE_FORMULA,
+    }
+
+    def write(path: str, codes: NDArray[np.uint8], chunk_rule: Sequence[int]) -> None:
+        dataset = file.create_dataset(path, **lay.coded_kwargs(codes.shape, chunk_rule))
+        dataset[...] = codes
+        for key, value in attrs.items():
+            dataset.attrs[key] = value
+
+    write(
+        fmt.MATERIAL_VS_SURFACE_CODE,
+        fmt.vs_encode(10.0 ** log_vs[..., 0], vs_min, vs_max),
+        fmt.SURFACE_PEAK_CHUNK,
+    )
+    for level in range(layout.levels):
+        if level:
+            step = [
+                f // p
+                for f, p in zip(
+                    layout.factors[level], layout.factors[level - 1], strict=True
+                )
+            ]
+            log_vs = lay.halve(log_vs, step)
+        if level >= layout.volume_finest_level:
+            write(
+                fmt.MATERIAL_VS_CODE.format(level=level),
+                fmt.vs_encode(10.0**log_vs, vs_min, vs_max),
+                fmt.PEAK_CHUNK,
+            )
+
+
 def _write_material(
     file: h5py.File,
     material: Mapping[str, NDArray[np.float32]],
@@ -820,6 +905,8 @@ def _write_material(
     """Write ``/material`` decimated by `factor`, and the log-mean Vs pyramid.
 
     Vs is averaged in log10 (level 0 and the pyramid), Vp and rho linearly.
+    Float-material form, written by ``volume_finest_level`` 0 (`_write_vs_codes`
+    otherwise).
     """
     for name, source in material.items():
         values = (
@@ -1056,9 +1143,16 @@ class _Prepare:
                 stored_shape,
                 self.source_dt,
                 pyramid_max_values=options.pyramid_max_values,
+                volume_finest_level=options.volume_finest_level,
             )
         except ValueError as error:
             raise PrepareError(str(error)) from error
+        if self.layout.volume_finest_level < options.volume_finest_level:
+            self.warnings.append(
+                f"The grid has {self.layout.levels} pyramid level(s): the volume starts"
+                f" at level {self.layout.volume_finest_level}, not"
+                f" {options.volume_finest_level}."
+            )
         if options.floor_decades is not None and not (
             math.isfinite(options.floor_decades) and options.floor_decades > 0
         ):
@@ -1236,23 +1330,31 @@ class _Prepare:
         nt = self.header.shape[0]
         self.n_stored = len(layout.stored_frames(nt))
         self.coded: dict[str, tuple[h5py.Dataset, bool]] = {}
-        volumes, surfaces = [], []
+        first_volume = layout.volume_finest_level
+        volumes: list[h5py.Dataset | None] = []
+        surfaces: list[h5py.Dataset] = []
         for level, factors in enumerate(layout.factors):
             ni_l, nj_l, nkv = layout.volume_shape(level)
-            path = fmt.VOLUME.format(level=level, field="mag")
-            attrs = lay.coded_attrs(
-                self.vref, self.vclip, fmt.PREDICTOR_K_DIFFERENCE, factors, self.decades
-            )
-            volumes.append(
-                _write_coded(
+            if level < first_volume:
+                volumes.append(None)
+            else:
+                path = fmt.VOLUME.format(level=level, field="mag")
+                attrs = lay.coded_attrs(
+                    self.vref,
+                    self.vclip,
+                    fmt.PREDICTOR_K_DIFFERENCE,
+                    factors,
+                    self.decades,
+                )
+                volume = _write_coded(
                     file,
                     path,
                     (self.n_stored, ni_l, nj_l, nkv),
                     fmt.VOLUME_CHUNK,
                     attrs,
                 )
-            )
-            self.coded[path] = (volumes[-1], True)
+                volumes.append(volume)
+                self.coded[path] = (volume, True)
             path = fmt.SURFACE.format(level=level, field="mag")
             attrs = lay.coded_attrs(
                 self.vref,
@@ -1288,32 +1390,34 @@ class _Prepare:
             assert isinstance(result, _CodeResult)
             i0 = result.task.rows[0] // self.factor
             first = result.first
-            count = result.volume[0].shape[0]
-            volumes[0][first : first + count, i0 : i0 + result.volume[0].shape[1]] = (
-                result.volume[0]
-            )
+            count = result.surface[0].shape[0]
+            level0, block0 = volumes[0], result.volume[0]
+            if level0 is not None and block0 is not None:
+                level0[first : first + count, i0 : i0 + block0.shape[1]] = block0
+            # Coarser volume levels and every surface level, buffered per time block.
+            parts = [
+                (volume, layout.factors[level], result.volume[level])
+                for level in range(1, layout.levels)
+                if (volume := volumes[level]) is not None
+            ] + [
+                (surfaces[level], layout.factors[level], result.surface[level])
+                for level in range(layout.levels)
+            ]
             key = (first, count)
             if key not in buffers:
                 held = [
                     np.zeros((count, *ds.shape[1:]), dtype=np.uint8)
-                    for ds in [*volumes[1:], *surfaces]
+                    for ds, _, _ in parts
                 ]
                 buffers[key] = (held, set())
             held, seen = buffers[key]
-            for n, (factors, values) in enumerate(
-                zip(
-                    [*layout.factors[1:], *layout.factors],
-                    [*result.volume[1:], *result.surface],
-                    strict=True,
-                )
-            ):
+            for n, (_, factors, values) in enumerate(parts):
+                assert values is not None
                 r0 = i0 // factors[0]
                 held[n][:, r0 : r0 + values.shape[1]] = values
             seen.add(i0)
             if len(seen) == len(self.slabs):
-                for dataset, values in zip(
-                    [*volumes[1:], *surfaces], held, strict=True
-                ):
+                for (dataset, _, _), values in zip(parts, held, strict=True):
                     dataset[first : first + count] = values
                 del buffers[key]
             self.cpu["main_pass_workers"] += result.cpu
@@ -1332,23 +1436,30 @@ class _Prepare:
         stored = layout.stored_frames(nt)
         decades = self.decades
 
-        # Peaks.
-        k_edge = lay.clipped(fmt.PEAK_CHUNK, self.peak.shape)[-1]
+        # Peaks: the volume peak at the volume's finest level (§31), the surface's at 0.
+        first_volume = layout.volume_finest_level
+        peak = _to_level(self.peak, layout, first_volume)
+        k_edge = lay.clipped(fmt.PEAK_CHUNK, peak.shape)[-1]
         attrs = lay.coded_attrs(
-            self.vref, self.vclip, fmt.PREDICTOR_K_DIFFERENCE, (1, 1, 1), decades
+            self.vref,
+            self.vclip,
+            fmt.PREDICTOR_K_DIFFERENCE,
+            layout.factors[first_volume],
+            decades,
         )
         path = fmt.PEAK.format(field="mag")
-        dataset = _write_coded(file, path, self.peak.shape, fmt.PEAK_CHUNK, attrs)
+        dataset = _write_coded(file, path, peak.shape, fmt.PEAK_CHUNK, attrs)
         dataset[...] = lay.k_difference(
-            _compand_frames(self.peak, self.vref, self.vclip, decades), k_edge
+            _compand_frames(peak, self.vref, self.vclip, decades), k_edge
         )
+        del peak
         self.coded[path] = (dataset, False)
         attrs = lay.coded_attrs(
             self.vref, self.vclip, fmt.PREDICTOR_NONE, (1, 1, 1), decades
         )
         path = fmt.SURFACE_PEAK.format(field="mag")
         dataset = _write_coded(
-            file, path, self.peak.shape[:2], fmt.SURFACE_PEAK_CHUNK, attrs
+            file, path, self.surface_peak.shape, fmt.SURFACE_PEAK_CHUNK, attrs
         )
         dataset[...] = fmt.compand(self.surface_peak, self.vref, self.vclip, decades)
         self.coded[path] = (dataset, False)
@@ -1389,7 +1500,11 @@ class _Prepare:
             if directory.is_dir()
             else ({}, None)
         )
-        _write_material(file, material, layout, self.factor)
+        if self.options.volume_finest_level > 0:
+            _write_vs_codes(file, material, layout, self.factor)
+        else:
+            _write_material(file, material, layout, self.factor)
+        del material
         self.rupture_info = None
         source_end = 0.0
         if rupture_fields is not None:
@@ -1512,6 +1627,7 @@ class _Prepare:
         root[fmt.ATTR_ORIGIN_M] = np.asarray(self.grid.origin_m, float)
         root[fmt.ATTR_SHAPE] = np.asarray(self.grid.shape, np.int64)
         root[fmt.ATTR_LEVELS] = layout.levels
+        root[fmt.ATTR_VOLUME_FINEST_LEVEL] = int(layout.volume_finest_level)
         root[fmt.ATTR_AZIMUTH_DEG] = float(case.georef.azimuth_deg)
         root[fmt.ATTR_LON_LAT_ORIGIN] = np.asarray(
             [case.georef.lon, case.georef.lat], float
@@ -1558,10 +1674,14 @@ class _Prepare:
         )
         with ViewStore(self.temp) as store:
             for level in range(layout.levels):
+                stored = expected_volume[level]
                 path = fmt.VOLUME.format(level=level, field="mag")
-                k_edge = store.k_edge(path)
-                expected = lay.k_cumsum(expected_volume[level][0], k_edge)
-                if not np.array_equal(store.volume_codes(n, level), expected):
+                if (stored is None) != (path not in store.coded_paths()):
+                    raise PrepareError(f"Verification failed: {path} presence.")
+                if stored is not None and not np.array_equal(
+                    store.volume_codes(n, level),
+                    lay.k_cumsum(stored[0], store.k_edge(path)),
+                ):
                     raise PrepareError(
                         f"Verification failed: {path} frame {n} differs from the .ssi's codes."
                     )
@@ -1600,6 +1720,7 @@ class _Prepare:
             warnings=tuple(self.warnings),
             preset=self.layout.preset,
             levels=self.layout.levels,
+            volume_finest_level=self.layout.volume_finest_level,
             vref=self.vref,
             vclip=self.vclip,
             decades=self.decades,

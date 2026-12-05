@@ -50,6 +50,7 @@ pub fn scene_info(store: &SyntheticStore) -> SceneInfo {
         grid: m.grid,
         georef: m.georef.clone(),
         levels: m.levels.clone(),
+        volume_finest_level: m.volume_finest_level,
         frame_times_s: m.frame_times_s.clone(),
         display: m.display.clone(),
         stats: m.stats.clone(),

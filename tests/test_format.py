@@ -131,3 +131,16 @@ def test_compand_with_non_integer_decades() -> None:
         expanded = fmt.expand(np.arange(256), vref, vclip, decades)
         assert expanded[1] == pytest.approx(vref * 10.0**-decades)
         assert expanded.tolist() == [e["value"] for e in case["expand"]]
+
+
+def test_vs_codes_round_trip_within_one_code() -> None:
+    """vs_encode spans min..max in 255 log steps; decoding is within half a step."""
+    vs = np.geomspace(150.0, 4500.0, 10001)
+    codes = fmt.vs_encode(vs, 150.0, 4500.0)
+    assert codes[0] == 0 and codes[-1] == 255
+    assert np.all(np.diff(codes.astype(int)) >= 0)
+    step = np.log10(4500.0 / 150.0) / 255
+    back = fmt.vs_decode(codes, 150.0, 4500.0)
+    assert np.abs(np.log10(back / vs)).max() <= step / 2 + 1e-12
+    np.testing.assert_array_equal(fmt.vs_encode(back, 150.0, 4500.0), codes)
+    assert fmt.vs_encode([1.0, 1e9], 150.0, 4500.0).tolist() == [0, 255]

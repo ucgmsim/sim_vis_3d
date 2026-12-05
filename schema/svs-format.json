@@ -22,7 +22,8 @@
     "always": "Always present.",
     "context": "Present if and only if the /context group exists (geographic context was added). Line-kind datasets are optional per kind, but a kind present has all six.",
     "curvilinear": "Present if and only if the root attribute curvilinear is true.",
-    "material": "Present if and only if the /material group exists (prepare found the volimages).",
+    "material_codes": "Present if and only if /material/surface_vs_code exists (a code-material store, DESIGN.md §31).",
+    "material_float": "Present if and only if the /material group exists (prepare found the volimages) and /material/surface_vs_code does not (a float-material store, written before DESIGN.md §31).",
     "material_vs": "Present if and only if /material/vs exists.",
     "rupture": "Present if and only if the /rupture group exists (a fields file was given to prepare)."
   },
@@ -193,7 +194,7 @@
         },
         "level": {
           "kind": "range",
-          "start": 0,
+          "start": "volume_finest_level",
           "stop": "levels"
         }
       },
@@ -515,7 +516,7 @@
       "class": "peak",
       "codec": "zstd",
       "constant": "PEAK",
-      "doc": "Dataset ``(ni, nj, nk)`` u1, coded: per-node maximum over all SW4 frames of the field, level 0.",
+      "doc": "Dataset ``(ni_N, nj_N, nk_N)`` u1, coded: per-node maximum over all SW4 frames of the field at the volume's finest level N (`ATTR_VOLUME_FINEST_LEVEL`, level 0 when absent), the block mean of the level-0 peaks with level N's factors.",
       "dtype": "|u1",
       "fields": {
         "field": {
@@ -525,25 +526,25 @@
         }
       },
       "shape": [
-        "ni",
-        "nj",
-        "nk"
+        "ni_N",
+        "nj_N",
+        "nk_N"
       ],
       "shape_terms": [
         {
           "factor": 1,
           "offset": 0,
-          "symbol": "ni"
+          "symbol": "ni_N"
         },
         {
           "factor": 1,
           "offset": 0,
-          "symbol": "nj"
+          "symbol": "nj_N"
         },
         {
           "factor": 1,
           "offset": 0,
-          "symbol": "nk"
+          "symbol": "nk_N"
         }
       ],
       "template": "/peak/{field}",
@@ -831,7 +832,7 @@
         "vp": "m/s",
         "vs": "m/s"
       },
-      "when": "material"
+      "when": "material_float"
     },
     {
       "attrs": [
@@ -849,7 +850,7 @@
       "class": "material_level",
       "codec": "gzip",
       "constant": "MATERIAL_VS_LEVEL",
-      "doc": "Dataset ``(ni_L, nj_L, nk_L)`` f32 gzip, for 1 <= L < levels: the Vs pyramid with the wavefield's factors, the block mean of log10 Vs, stored as Vs (m/s).",
+      "doc": "Dataset ``(ni_L, nj_L, nk_L)`` f32 gzip, for 1 <= L < levels: the Vs pyramid with the wavefield's factors, the block mean of log10 Vs, stored as Vs (m/s). Float-material stores only (written before DESIGN.md §31).",
       "dtype": "<f4",
       "fields": {
         "level": {
@@ -884,6 +885,198 @@
       "units": "m/s",
       "units_values": null,
       "when": "material_vs"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "p1",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "p99",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "min",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "max",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": "ATTR_VP_MAX",
+          "constraint": null,
+          "doc": "Attribute of the Vs code datasets: the maximum P-wave speed over level-0 nodes (m/s, float; NaN without a P volimage). Vp itself is not stored.",
+          "fields": {},
+          "name": "vp_max",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        }
+      ],
+      "class": "material_code",
+      "codec": "zstd",
+      "constant": "MATERIAL_VS_CODE",
+      "doc": "Dataset ``(ni_L, nj_L, nk_L)`` u1 zstd, chunked like the volume (`PEAK_CHUNK`), for N <= L < levels (N = `ATTR_VOLUME_FINEST_LEVEL`): the Vs pyramid (block mean of log10 Vs with the wavefield's factors) as `vs_encode` codes, with attributes `MATERIAL_ATTRS` (min and max are the code range, the same on every Vs code dataset; p1 and p99 are over the level-0 nodes) and `ATTR_VP_MAX`. Code-material stores (DESIGN.md §31) hold these instead of `MATERIAL` and `MATERIAL_VS_LEVEL`.",
+      "dtype": "|u1",
+      "fields": {
+        "level": {
+          "kind": "range",
+          "start": "volume_finest_level",
+          "stop": "levels"
+        }
+      },
+      "shape": [
+        "ni_L",
+        "nj_L",
+        "nk_L"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni_L"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj_L"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nk_L"
+        }
+      ],
+      "template": "/material/vol{level}/vs_code",
+      "units": "m/s",
+      "units_values": null,
+      "when": "material_codes"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "p1",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "p99",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "min",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "max",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": "ATTR_VP_MAX",
+          "constraint": null,
+          "doc": "Attribute of the Vs code datasets: the maximum P-wave speed over level-0 nodes (m/s, float; NaN without a P volimage). Vp itself is not stored.",
+          "fields": {},
+          "name": "vp_max",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        }
+      ],
+      "class": "material_code",
+      "codec": "zstd",
+      "constant": "MATERIAL_VS_SURFACE_CODE",
+      "doc": "Dataset ``(ni, nj)`` u1 zstd, chunked `SURFACE_PEAK_CHUNK`: level-0 Vs on the free surface (k = 0) as `vs_encode` codes, with the attributes of `MATERIAL_VS_CODE`, so the top face stays at full resolution.",
+      "dtype": "|u1",
+      "fields": {},
+      "shape": [
+        "ni",
+        "nj"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj"
+        }
+      ],
+      "template": "/material/surface_vs_code",
+      "units": "m/s",
+      "units_values": null,
+      "when": "material_codes"
     },
     {
       "attrs": [
@@ -2078,6 +2271,15 @@
         "level_of": "ni"
       }
     },
+    "ni_N": {
+      "doc": "Nodes along SW4 x at the volume's finest level N.",
+      "scope": "file",
+      "source": {
+        "axis": 0,
+        "level_attr": "volume_finest_level",
+        "level_of": "ni"
+      }
+    },
     "nj": {
       "doc": "Level-0 nodes along SW4 y.",
       "scope": "file",
@@ -2094,6 +2296,15 @@
         "level_of": "nj"
       }
     },
+    "nj_N": {
+      "doc": "Nodes along SW4 y at the volume's finest level N.",
+      "scope": "file",
+      "source": {
+        "axis": 1,
+        "level_attr": "volume_finest_level",
+        "level_of": "nj"
+      }
+    },
     "nk": {
       "doc": "Level-0 nodes along SW4 z.",
       "scope": "file",
@@ -2107,6 +2318,15 @@
       "scope": "level",
       "source": {
         "axis": 2,
+        "level_of": "nk"
+      }
+    },
+    "nk_N": {
+      "doc": "Nodes along SW4 z at the volume's finest level N (full depth).",
+      "scope": "file",
+      "source": {
+        "axis": 2,
+        "level_attr": "volume_finest_level",
         "level_of": "nk"
       }
     },
@@ -2503,8 +2723,8 @@
   "invariants": {
     "chunk_tables": "Every coded dataset has a table at layout.chunk_table.prefix + its path, of layout.chunk_table.dtype and shape (frames, chunks per frame, 2), frames = 1 for peaks.",
     "chunks": "Coded datasets are chunked as their class's rule, clipped to the extent.",
-    "codec": "Each dataset has exactly one filter: zstd at layout.codecs.zstd.level for coded datasets, gzip at its level otherwise (empty datasets none).",
-    "coded_attrs": "Every coded dataset has vref, vclip and decades equal to the others', 0 < decades <= companding.decades (the noise-aware floor vref x 10^-decades), vclip > vref x 10^-decades, factors equal to its level's (fk = 1 for surfaces, (1, 1, 1) for peaks), the predictor of its class and the codec of that predictor.",
+    "codec": "Each dataset has exactly one filter: zstd at layout.codecs.zstd.level for coded datasets and Vs codes, gzip at its level otherwise (empty datasets none).",
+    "coded_attrs": "Every coded dataset has vref, vclip and decades equal to the others', 0 < decades <= companding.decades (the noise-aware floor vref x 10^-decades), vclip > vref x 10^-decades, factors equal to its level's (fk = 1 for surfaces, (1, 1, 1) for the surface peak, volume_finest_level's for the peak), the predictor of its class and the codec of that predictor.",
     "context_codes": "/context places kind indexes context_place_kinds; every source dataset indexes the sources list of the /context attribute sources; closed flags are 0 or 1.",
     "context_offsets": "In /context, every name_offsets and offsets array starts at 0, never decreases and ends at the length of its byte or vertex array; every name is valid UTF-8; a closed feature has at least 4 vertices and ends where it starts; each line kind present has all its datasets.",
     "frame_dt": "frame_dt_s equals time_stride x dump_interval x solver_dt_s (relative tolerance 1e-12).",
@@ -2516,7 +2736,8 @@
     "pyramid_levels": "levels equals the number of levels pyramid.rule gives the root shape with the layout's pyramid_max_values; level factors follow the same rule.",
     "segments_match": "/rupture/isochrones has the same members as /rupture/segments.",
     "source_spacing": "h_m equals source_h_m x source_factors[0] (relative tolerance 1e-9); every source factor is a power of two.",
-    "triangle_indices": "Each segment's triangles index vertices below 4 Nc."
+    "triangle_indices": "Each segment's triangles index vertices below 4 Nc.",
+    "volume_finest_level": "0 <= volume_finest_level < levels (absent: 0); /vol{L}/mag and /material/vol{L}/vs_code exist for volume_finest_level <= L < levels only, and /peak/mag has that level's extents and factors."
   },
   "keys": {
     "display": "{kind}_vmax",
@@ -2936,6 +3157,18 @@
       "required": false,
       "type": "float",
       "units": "1"
+    },
+    {
+      "constant": "ATTR_VOLUME_FINEST_LEVEL",
+      "constraint": {
+        "rule": "volume_finest_level"
+      },
+      "doc": "Optional root attribute: the finest pyramid level N stored for the volume (int, 0 <= N < levels; absent means 0, DESIGN.md §31). ``/vol{L}/mag`` exists for N <= L < levels only, `PEAK` is stored at level N and the Vs codes start at level N; the surface pyramid (``/surface{L}/mag``) and the surface peak always start at level 0.",
+      "fields": {},
+      "name": "volume_finest_level",
+      "required": false,
+      "type": "int",
+      "units": null
     }
   ],
   "schema_version": 1,

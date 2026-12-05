@@ -27,6 +27,10 @@ pub struct SceneInfo {
     /// Every wavefield pyramid level (§27.1), level 0 first. The surface pyramid has the
     /// same levels with factors `[fi, fj, 1]` and shapes `[ni_L, nj_L, 1]`.
     pub levels: Vec<LevelInfo>,
+    /// §31: the finest level with a volume; planes and statics are never requested
+    /// finer (the top face's surface dataset still starts at level 0).
+    #[serde(default)]
+    pub volume_finest_level: u8,
     /// `/time/frame_s` (s).
     pub frame_times_s: Vec<f64>,
     /// Default normalisation per kind (`/display`).
@@ -63,6 +67,24 @@ impl SceneInfo {
     /// Number of frames.
     pub fn nt(&self) -> usize {
         self.frame_times_s.len()
+    }
+
+    /// §31: the finest volume spacing (m, along i), coarser than the grid's when the
+    /// volume starts above level 0.
+    pub fn volume_spacing_m(&self) -> f64 {
+        let l = usize::from(self.volume_finest_level).min(self.levels.len().saturating_sub(1));
+        self.levels.get(l).map_or(self.grid.h_m[0], |l| l.h_m[0])
+    }
+
+    /// §31: the stored resolutions, e.g. `"volume 400 m, surface 200 m"` (or
+    /// `"volume and surface 200 m"` when equal), for the status line.
+    pub fn resolution_note(&self) -> String {
+        let (v, s) = (self.volume_spacing_m(), self.grid.h_m[0]);
+        if v == s {
+            format!("volume and surface {s:.0} m")
+        } else {
+            format!("volume {v:.0} m, surface {s:.0} m")
+        }
     }
 }
 

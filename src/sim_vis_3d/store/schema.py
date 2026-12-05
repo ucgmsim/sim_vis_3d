@@ -57,6 +57,11 @@ presence rules."""
 _FIELD: Final = {"kind": "enum", "enum": "fields", "required": "all"}
 _LEVEL_FROM_0: Final = {"kind": "range", "start": 0, "stop": "levels"}
 _LEVEL_FROM_1: Final = {"kind": "range", "start": 1, "stop": "levels"}
+_LEVEL_FROM_N: Final = {
+    "kind": "range",
+    "start": fmt.ATTR_VOLUME_FINEST_LEVEL,
+    "stop": "levels",
+}
 _SEGMENT: Final = {"kind": "children", "of": fmt.RUPTURE_SEGMENTS}
 _LINE_KIND: Final = {"kind": "enum", "enum": "context_line_kinds", "required": []}
 _PLACES: Final = (
@@ -85,13 +90,15 @@ def _enum(name: str) -> dict[str, Any]:
 
 FIELD_DOMAINS: Final[Mapping[str, Mapping[str, Mapping[str, Any]]]] = {
     fmt.TIME_FRAME_S: {},
-    fmt.VOLUME: {"level": _LEVEL_FROM_0, "field": _FIELD},
+    fmt.VOLUME: {"level": _LEVEL_FROM_N, "field": _FIELD},
     fmt.SURFACE: {"level": _LEVEL_FROM_0, "field": _FIELD},
     fmt.PEAK: {"field": _FIELD},
     fmt.SURFACE_PEAK: {"field": _FIELD},
     fmt.FRAME_MAX: {},
     fmt.MATERIAL: {"name": _enum("material_names")},
     fmt.MATERIAL_VS_LEVEL: {"level": _LEVEL_FROM_1},
+    fmt.MATERIAL_VS_CODE: {"level": _LEVEL_FROM_N},
+    fmt.MATERIAL_VS_SURFACE_CODE: {},
     fmt.GRID_SURFACE_ELEVATION_M: {},
     fmt.GRID_LAYER_DEPTH_M: {},
     fmt.GRID_LAYER_WEIGHT: {},
@@ -120,12 +127,15 @@ FIELD_DOMAINS: Final[Mapping[str, Mapping[str, Mapping[str, Any]]]] = {
 """The values each field of each dataset template takes. ``enum`` fields
 range over a schema enum (``required`` is ``"all"`` or the values that must be
 present; datasets of the other values are optional). ``range`` fields are integers from ``start`` to ``stop``
-(exclusive), ``"levels"`` meaning the root attribute. ``children`` fields
+(exclusive), a string meaning that root attribute (``"levels"``; an absent
+``volume_finest_level`` is 0). ``children`` fields
 range over the names of the members of a group, in creation order."""
 
 WHEN: Final[Mapping[str, str]] = {
-    fmt.MATERIAL: "material",
+    fmt.MATERIAL: "material_float",
     fmt.MATERIAL_VS_LEVEL: "material_vs",
+    fmt.MATERIAL_VS_CODE: "material_codes",
+    fmt.MATERIAL_VS_SURFACE_CODE: "material_codes",
     fmt.GRID_SURFACE_ELEVATION_M: "curvilinear",
     fmt.GRID_LAYER_DEPTH_M: "curvilinear",
     fmt.GRID_LAYER_WEIGHT: "curvilinear",
@@ -150,8 +160,11 @@ CONDITIONS: Final[Mapping[str, str]] = {
     "curvilinear": "Present if and only if the root attribute curvilinear is true.",
     "rupture": "Present if and only if the /rupture group exists (a fields file "
     "was given to prepare).",
-    "material": "Present if and only if the /material group exists (prepare "
-    "found the volimages).",
+    "material_float": "Present if and only if the /material group exists (prepare "
+    "found the volimages) and /material/surface_vs_code does not (a float-material "
+    "store, written before DESIGN.md §31).",
+    "material_codes": "Present if and only if /material/surface_vs_code exists (a "
+    "code-material store, DESIGN.md §31).",
     "material_vs": "Present if and only if /material/vs exists.",
     "context": "Present if and only if the /context group exists (geographic "
     "context was added). Line-kind datasets are optional per kind, but a kind "
@@ -199,6 +212,21 @@ DIMENSIONS: Final[Mapping[str, Mapping[str, Any]]] = {
         "scope": "level",
         "source": {"level_of": "nk", "axis": 2, "level0_layout_key": "level0_nk"},
         "doc": "k extent of /vol{L}: nk_L, except the layout's level0_nk at level 0.",
+    },
+    "ni_N": {
+        "scope": "file",
+        "source": {"level_of": "ni", "axis": 0, "level_attr": "volume_finest_level"},
+        "doc": "Nodes along SW4 x at the volume's finest level N.",
+    },
+    "nj_N": {
+        "scope": "file",
+        "source": {"level_of": "nj", "axis": 1, "level_attr": "volume_finest_level"},
+        "doc": "Nodes along SW4 y at the volume's finest level N.",
+    },
+    "nk_N": {
+        "scope": "file",
+        "source": {"level_of": "nk", "axis": 2, "level_attr": "volume_finest_level"},
+        "doc": "Nodes along SW4 z at the volume's finest level N (full depth).",
     },
     "nr": {
         "scope": "file",
@@ -256,8 +284,9 @@ symbol is constant: the whole file, one level (field ``level``) or one segment
 (field ``segment``) or one context line kind (field ``line_kind``). ``source`` says how to find its value: the length of a
 dataset (filled with the same fields), an element of a root attribute, the
 level-L extent ``ceil(n / f)`` of a level-0 symbol with the level's factor
-along ``axis`` (from the pyramid rule), optionally replaced at level 0 by a
-key of the layout attribute, or ``free`` (bound by the first dataset that
+along ``axis`` (from the pyramid rule; the level is the ``level`` field, or
+the root attribute ``level_attr``, 0 when absent), optionally replaced at
+level 0 by a key of the layout attribute, or ``free`` (bound by the first dataset that
 uses it, then checked against the others)."""
 
 ATTR_UNITS_OF: Final[Mapping[str, str | None]] = {
@@ -285,6 +314,7 @@ ATTR_UNITS_OF: Final[Mapping[str, str | None]] = {
     fmt.ATTR_VCLIP: fmt.UNITS_VELOCITY,
     fmt.ATTR_DECADES: fmt.UNITS_DIMENSIONLESS,
     fmt.ATTR_INPUT_TOLERANCE: fmt.UNITS_VELOCITY,
+    fmt.ATTR_VP_MAX: fmt.UNITS_VELOCITY,
     "p1": "{dataset}",
     "p99": "{dataset}",
     "min": "{dataset}",
@@ -298,6 +328,7 @@ ATTR_CONSTRAINTS: Final[Mapping[str, Mapping[str, Any]]] = {
     fmt.ATTR_WORLD_FRAME: {"equals": fmt.WORLD_FRAME},
     fmt.ATTR_F_MAX_SOURCE: {"enum": "f_max_sources"},
     fmt.ATTR_LEVELS: {"rule": "pyramid_levels"},
+    fmt.ATTR_VOLUME_FINEST_LEVEL: {"rule": "volume_finest_level"},
     fmt.ATTR_SHAPE: {"min": 1},
     fmt.ATTR_H_M: {"exclusive_min": 0},
     fmt.ATTR_SOURCE_H_M: {"exclusive_min": 0},
@@ -343,6 +374,8 @@ DATASET_CLASSES: Final[Mapping[str, str]] = {
     fmt.FRAME_MAX: "frame_max",
     fmt.MATERIAL: "material",
     fmt.MATERIAL_VS_LEVEL: "material_level",
+    fmt.MATERIAL_VS_CODE: "material_code",
+    fmt.MATERIAL_VS_SURFACE_CODE: "material_code",
     fmt.GRID_SURFACE_ELEVATION_M: "grid",
     fmt.GRID_LAYER_DEPTH_M: "grid",
     fmt.GRID_LAYER_WEIGHT: "grid",
@@ -418,6 +451,9 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "time_aggregate none has time_stride 1.",
     "source_spacing": "h_m equals source_h_m x source_factors[0] (relative "
     "tolerance 1e-9); every source factor is a power of two.",
+    "volume_finest_level": "0 <= volume_finest_level < levels (absent: 0); "
+    "/vol{L}/mag and /material/vol{L}/vs_code exist for volume_finest_level <= L "
+    "< levels only, and /peak/mag has that level's extents and factors.",
     "frame_dt": "frame_dt_s equals time_stride x dump_interval x solver_dt_s "
     "(relative tolerance 1e-12).",
     "frame_times": "/time/frame_s[n] equals (n + 1) x time_stride x "
@@ -428,7 +464,8 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "the others', 0 < decades <= companding.decades (the noise-aware floor "
     "vref x 10^-decades), vclip > vref x 10^-decades, factors equal to its "
     "level's (fk = 1 "
-    "for surfaces, (1, 1, 1) for peaks), the predictor of its class and the "
+    "for surfaces, (1, 1, 1) for the surface peak, volume_finest_level's for "
+    "the peak), the predictor of its class and the "
     "codec of that predictor.",
     "isochrone_offsets": "Each segment's offsets start at 0, never decrease "
     "and end at P.",
@@ -437,7 +474,7 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "hypocentre_segment": "The /rupture attribute hypocentre_segment names a "
     "member of /rupture/segments.",
     "codec": "Each dataset has exactly one filter: zstd at layout.codecs.zstd.level "
-    "for coded datasets, gzip at its level otherwise (empty datasets none).",
+    "for coded datasets and Vs codes, gzip at its level otherwise (empty datasets none).",
     "chunks": "Coded datasets are chunked as their class's rule, clipped to the extent.",
     "chunk_tables": "Every coded dataset has a table at "
     "layout.chunk_table.prefix + its path, of layout.chunk_table.dtype and "
@@ -603,7 +640,8 @@ def _units(template: str) -> tuple[str, dict[str, str] | None]:
 
 def _codec(template: str) -> str:
     """The codec of a dataset template."""
-    return "zstd" if template in fmt.CODED_DATASETS else "gzip"
+    zstd = (*fmt.CODED_DATASETS, fmt.MATERIAL_VS_CODE, fmt.MATERIAL_VS_SURFACE_CODE)
+    return "zstd" if template in zstd else "gzip"
 
 
 def _dataset_attrs(
@@ -615,6 +653,11 @@ def _dataset_attrs(
         attrs += [_attr_entry(a, True, docs, constants) for a in fmt.CODED_ATTRS]
     if template == fmt.MATERIAL:
         attrs += [_attr_entry(a, True, docs, constants) for a in fmt.MATERIAL_ATTRS]
+    if template in (fmt.MATERIAL_VS_CODE, fmt.MATERIAL_VS_SURFACE_CODE):
+        attrs += [
+            _attr_entry(a, True, docs, constants)
+            for a in (*fmt.MATERIAL_ATTRS, fmt.ATTR_VP_MAX)
+        ]
     return attrs
 
 
@@ -700,7 +743,11 @@ def _root_attrs(
     docs: Mapping[str, str], constants: Mapping[str, str]
 ) -> list[dict[str, Any]]:
     """The root attribute entries, required first in format.py order."""
-    optional = (fmt.ATTR_PREPARE_OPTIONS, fmt.ATTR_COMPRESSION_RATIO)
+    optional = (
+        fmt.ATTR_PREPARE_OPTIONS,
+        fmt.ATTR_COMPRESSION_RATIO,
+        fmt.ATTR_VOLUME_FINEST_LEVEL,
+    )
     return [_attr_entry(a, True, docs, constants) for a in fmt.ROOT_ATTRS] + [
         _attr_entry(a, False, docs, constants) for a in optional
     ]
@@ -1016,6 +1063,7 @@ class _Validator:
         self.root: dict[str, Any] = {}
         self.domains: dict[tuple[str, str], list[object]] = {}
         self.factors: list[tuple[int, ...]] = []
+        self.finest_level = 0
         self.layout: dict[str, Any] = {}
         self.companding: tuple[float, float] | None = None
         self.decades: float | None = None
@@ -1087,6 +1135,13 @@ class _Validator:
                 "(invariant pyramid_levels)."
             )
             return False
+        self.finest_level = int(self.root.get(fmt.ATTR_VOLUME_FINEST_LEVEL, 0))
+        if not 0 <= self.finest_level < len(self.factors):
+            self.problem(
+                f"/ attribute volume_finest_level is {self.finest_level}, not in"
+                f" [0, {len(self.factors)}) (invariant volume_finest_level)."
+            )
+            return False
         level0_nk = self.layout.get("level0_nk")
         expected = {
             "shape": shape,
@@ -1124,8 +1179,13 @@ class _Validator:
                 return bool(self.root.get("curvilinear", False))
             case "rupture":
                 return "/rupture" in self.file
-            case "material":
-                return "/material" in self.file
+            case "material_float":
+                return (
+                    "/material" in self.file
+                    and fmt.MATERIAL_VS_SURFACE_CODE not in self.file
+                )
+            case "material_codes":
+                return fmt.MATERIAL_VS_SURFACE_CODE in self.file
             case "material_vs":
                 return "/material/vs" in self.file
             case "context":
@@ -1148,9 +1208,12 @@ class _Validator:
                     return list(values)
                 return list(values)
             case "range":
-                stop = spec["stop"]
+                start, stop = spec["start"], spec["stop"]
+                start = (
+                    int(self.root.get(start, 0)) if isinstance(start, str) else start
+                )
                 stop = int(self.root[stop]) if isinstance(stop, str) else int(stop)
-                return list(range(int(spec["start"]), stop))
+                return list(range(int(start), stop))
             case "children":
                 group = self.file.get(spec["of"])
                 if group is None:
@@ -1197,7 +1260,9 @@ class _Validator:
         elif "root_attr" in source:
             value = int(self.root[source["root_attr"]][source["index"]])
         elif "level_of" in source:
-            level = int(binding["level"])
+            level = (
+                self.finest_level if "level_attr" in source else int(binding["level"])
+            )
             base = self.dimension(source["level_of"], binding)
             factor = self.factors[level][int(source["axis"])]
             value = None if base is None else -(-base // factor)
@@ -1287,6 +1352,8 @@ class _Validator:
             factors = list(self.factors[int(binding["level"])])
             if entry["class"] == "surface":
                 factors[2] = 1
+        elif entry["class"] == "peak":
+            factors = list(self.factors[self.finest_level])
         else:
             factors = [1, 1, 1]
         found = attrs.get("factors")

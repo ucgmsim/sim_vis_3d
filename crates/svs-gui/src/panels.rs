@@ -355,6 +355,7 @@ impl Gui {
                     None => format!("{} –→L{}", l.plane, l.level),
                 })
                 .collect();
+            ui.label(self.scene().resolution_note());
             ui.label(format!("levels: {}", levels.join(", ")));
             ui.label(format!(
                 "decode {:.1} ms · upload {:.1} ms · render {:.1} ms",

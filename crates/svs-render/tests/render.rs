@@ -996,3 +996,113 @@ fn markers_behind_surfaces_draw_in_the_occluded_style() {
         assert!(pick, "hill {hill}: pick on the deep face hidden");
     }
 }
+
+/// §31: the Vs overlay from Vs decoded from u8 log codes (min..max of the scene in 255
+/// steps) is within two Vs-LUT entries of the overlay from the float Vs, pixel by pixel.
+#[test]
+fn vs_overlay_from_codes_matches_the_float_path() {
+    let fx = Fixture::new();
+    let g = fx.scene.grid;
+    let (vs, vs_data) = fx.static_field(StaticField::Vs, 0);
+    let float = f16_values(&vs_data);
+    let (lo, hi) = float.iter().fold((f64::MAX, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
+    let lut16 = svs_store::vs_decode_lut(lo, hi);
+    let coded: Vec<f16> =
+        float.iter().map(|&v| lut16[usize::from(svs_store::vs_encode(v, lo, hi))]).collect();
+    let coded_frame = TexFrame { dims: vs_data.dims, buf: TexBuf::F16(coded.clone()) };
+    let vs_coded = ResidentStatic::upload(&fx.gpu, 0, &coded_frame).unwrap();
+    let size = [304u32, 336u32];
+    let cam = map_camera(&fx.scene, KPP, size);
+    let [p1, p99] = fx.scene.vs_range_m_s.unwrap();
+    let vs_norm = vs_normaliser(p1, p99).unwrap();
+    let k = 2;
+    let state = bare_state(&fx.scene, &[(Orientation::Depth { k }, SliceLayer::Vs)]);
+    let render = |vs: ResidentStatic| {
+        fx.render(&state, &cam, size, &ResidentView { vs: Some(vs), ..Default::default() })
+    };
+    let (a, b) = (render(vs), render(vs_coded));
+    save("vs_float.png", &a);
+    save("vs_codes.png", &b);
+    let lut = &fx.luts().vs;
+    let (mut worst, mut differ) = (0usize, 0usize);
+    let (mut ta, mut tb) = (Tally::default(), Tally::default());
+    for i in 0..g.shape[0] {
+        for j in 0..g.shape[1] {
+            let n = [i, j, k as usize];
+            let px = node_pixel(&cam, size, g.node_world_km(n));
+            let (ca, cb) = (a.at_px(px), b.at_px(px));
+            let o = at(vs_data.dims, n);
+            let (sa, sb) = (vs_norm.apply(float[o]), vs_norm.apply(f64::from(coded[o].to_f32())));
+            let (ia, ib) = (lut_index(sa).unwrap(), lut_index(sb).unwrap());
+            assert!(ia.abs_diff(ib) <= 2, "{n:?}: LUT {ia} vs {ib}");
+            ta.add(classify(lut, sa, ca), || format!("float {n:?}: s {sa} got {ca:?}"));
+            tb.add(classify(lut, sb, cb), || format!("codes {n:?}: s {sb} got {cb:?}"));
+            worst = worst.max(usize::from(ia.abs_diff(ib)));
+            differ += usize::from(ca != cb);
+        }
+    }
+    ta.check("Vs from floats", 0);
+    tb.check("Vs from codes", 0);
+    eprintln!("Vs codes vs float: {differ} node pixels differ, at most {worst} LUT entries");
+}
+
+/// §31: a side face drawn from a level-1 plane (the finest volume level of a store whose
+/// volume starts at level 1) meets the top face drawn from the level-0 surface along
+/// their shared edge, at VE 1 and 3: both are clipped to the same level-0 node box, so no
+/// background pixel lies on the edge.
+#[test]
+fn level_one_side_face_meets_the_level_zero_surface() {
+    use svs_render::{BACKGROUND_RGB, DrawClips, RenderTarget, ViewInputs};
+    let fx = Fixture::new();
+    let g = fx.scene.grid;
+    let frame = 20;
+    let last = g.shape.map(|n| n - 1);
+    let (lo, hi) = (g.node_world_km([0, 0, 0]), g.node_world_km(last));
+    let bx = [lo.min(hi).to_array(), lo.max(hi).to_array()];
+    let f = fx.scene.levels[1].factors;
+    assert!(f[0] > 1, "the fixture's level 1 is coarser along i");
+    let li = plane_index_at_level(&g, &g.level_grid(f), Axis::X, last[0]);
+    let t = fx.store.read_plane(Axis::X, li, frame, 1).unwrap();
+    let plane = ResidentPlane::upload(&fx.gpu, 1, 1, li as u32, frame as u32, &t).unwrap();
+    let surface = fx.store.read_surface(frame, 0).unwrap();
+    let resident = ResidentView {
+        planes: vec![plane],
+        surface: Some(upload_frame(&fx.gpu, 0, frame as u32, &surface)),
+        ..Default::default()
+    };
+    let mut state =
+        bare_state(&fx.scene, &[(Orientation::EastWest { i: last[0] as u32 }, SliceLayer::Wave)]);
+    state.layers.surface = true;
+    let clips = DrawClips { slices: vec![(1, bx)], surface: Some(bx) };
+    let size = [512u32, 400];
+    let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
+    for (yaw, pitch, ve) in [(0.0, 30.0, 1.0), (20.0, 35.0, 3.0), (-35.0, 20.0, 3.0)] {
+        let mut cam = ortho_camera(centre, yaw, pitch, 0.03, size);
+        cam.vertical_exaggeration = ve;
+        let target = RenderTarget::new(&fx.gpu, size);
+        let view = ViewInputs { state: &state, camera: &cam, size };
+        fx.renderer.draw_clipped(&fx.gpu, &target, &view, &resident, &clips);
+        let img = Image { w: size[0], h: size[1], rgba: target.read_rgba(&fx.gpu) };
+        save(&format!("seam_L1_side_L0_top_yaw{yaw}_ve{ve}.png"), &img);
+        let mut checked = 0;
+        // The edge, its two ends (box corners, where background is adjacent) excluded.
+        for s in 8..393 {
+            let x = bx[0][0] + (bx[1][0] - bx[0][0]) * f64::from(s) / 400.0;
+            let (px, vis) = cam.project(size, [x, bx[1][1], bx[1][2]]);
+            if !vis {
+                continue;
+            }
+            let (cx, cy) = ((px[0] + 0.5).floor() as i64, (px[1] + 0.5).floor() as i64);
+            for dy in -1..=1 {
+                let c = img.rgb(cx, cy + dy);
+                assert!(
+                    c != BACKGROUND_RGB,
+                    "yaw {yaw} VE {ve}: background at ({cx}, {})",
+                    cy + dy
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 300, "{checked}");
+    }
+}

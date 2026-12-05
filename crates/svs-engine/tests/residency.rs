@@ -227,3 +227,52 @@ fn ready_revision_advances_only_when_planes_are_resident() {
     assert_eq!(e.status().ready_revision, rev);
     assert!(store.calls().is_empty());
 }
+
+/// §31: with the volume from level 1, no volume, plane or static is ever requested finer
+/// than level 1 (big viewport, side faces, a cut face, a free slice, the Vs overlay and
+/// the peak), while the top face still reads the level-0 surface.
+#[test]
+fn absent_volume_levels_are_never_requested() {
+    let store = Counting::with_volume_finest_level(1);
+    let e = engine(store.clone(), None, options(3, [4000, 3000]));
+    assert_eq!(e.scene().volume_finest_level, 1);
+    assert!(e.scene().levels.len() >= 2);
+    tick_until_ready(&e);
+    let p = e.current_plan().unwrap();
+    for pl in &p.planes {
+        let want = if pl.surface { 0 } else { 1 };
+        assert_eq!(pl.level, want, "{} at a 4000 px view", pl.label());
+    }
+    assert!(store.calls().iter().any(|c| c.kind == Kind::Surface && c.level == 0));
+    let views = [
+        vec![Command::AddSlice { spec: SliceSpec::Depth { depth_km: 2.0 }, label: None }],
+        vec![Command::SetCut {
+            axis: svs_session::CutAxis::Depth,
+            side: svs_session::CutSide::Lo,
+            to: svs_session::SlicePosition::Index(5),
+        }],
+        vec![Command::SetDisplay {
+            display: svs_session::DisplayPatch {
+                face_layer: Some(svs_session::SliceLayer::WaveOverVs { wave_opacity: 0.5 }),
+                ..Default::default()
+            },
+        }],
+        vec![Command::SetDisplay {
+            display: svs_session::DisplayPatch {
+                kind: Some(svs_core::DisplayKind::PeakMag),
+                ..Default::default()
+            },
+        }],
+    ];
+    for commands in views {
+        submit(&e, commands);
+        tick_until_ready(&e);
+    }
+    let calls = store.calls();
+    assert!(calls.iter().any(|c| matches!(c.kind, Kind::Static(_))), "{calls:?}");
+    for c in &calls {
+        if c.kind != Kind::Surface {
+            assert!(c.level >= 1, "an absent level was requested: {c:?}");
+        }
+    }
+}

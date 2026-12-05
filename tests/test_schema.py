@@ -4,6 +4,7 @@ Stores come from ``prepare`` on the fake case (two pyramid levels, the fake
 two-segment rupture), copied per test before corrupting them.
 """
 
+import dataclasses
 import json
 import shutil
 import string
@@ -34,9 +35,14 @@ NT = 60
 """Frames of the fake case."""
 
 OPTIONS = pp.PrepareOptions(
-    workers=1, quantity_check_tail_s=0.0, pyramid_max_values=8000
+    workers=1,
+    quantity_check_tail_s=0.0,
+    pyramid_max_values=8000,
+    volume_finest_level=0,
 )
-"""In-process, V1 despite the short record, two pyramid levels."""
+"""In-process, V1 despite the short record, two pyramid levels, the
+full-resolution float-material form (the corruptions address /vol0 and
+/material/rho)."""
 
 
 @pytest.fixture(scope="module")
@@ -53,6 +59,8 @@ def prepared(
         "flat": root / "flat.svs.h5",
         "topo": root / "topo.svs.h5",
         "small": root / "small.svs.h5",
+        "coded": root / "coded.svs.h5",
+        "coded_small": root / "coded_small.svs.h5",
     }
     pp.prepare(
         flat.input_path,
@@ -66,7 +74,23 @@ def prepared(
         flat.input_path,
         flat.ssi_path,
         out["small"],
-        options=pp.PrepareOptions(workers=1, quantity_check_tail_s=0.0, preset="small"),
+        options=pp.PrepareOptions(
+            workers=1, quantity_check_tail_s=0.0, preset="small", volume_finest_level=0
+        ),
+    )
+    coded = dataclasses.replace(OPTIONS, volume_finest_level=1)
+    pp.prepare(
+        flat.input_path,
+        flat.ssi_path,
+        out["coded"],
+        rupture_fields=fields.path,
+        options=coded,
+    )
+    pp.prepare(
+        flat.input_path,
+        flat.ssi_path,
+        out["coded_small"],
+        options=dataclasses.replace(coded, preset="small"),
     )
     return out
 
@@ -127,7 +151,7 @@ def test_datasets_cover_format() -> None:
             assert "{" not in entry["units"]
         units = {a["name"] for a in entry["attrs"]}
         assert fmt.ATTR_UNITS in units
-        assert (fmt.ATTR_VREF in units) == (entry["codec"] == "zstd")
+        assert (fmt.ATTR_VREF in units) == (entry["template"] in fmt.CODED_DATASETS)
 
 
 def test_material_units_by_name() -> None:
@@ -283,7 +307,7 @@ def test_check_line_endings(tmp_path: Path) -> None:
 # ==========================================================================
 
 
-@pytest.mark.parametrize("name", ["flat", "topo", "small"])
+@pytest.mark.parametrize("name", ["flat", "topo", "small", "coded", "coded_small"])
 def test_valid_store(prepared: dict[str, Path], name: str) -> None:
     """``prepare``'s stores validate clean."""
     assert schema.validate_store(prepared[name]) == []

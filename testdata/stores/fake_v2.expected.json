@@ -4,31 +4,6 @@
       "chunks": [
         [
           1,
-          40,
-          36,
-          20
-        ]
-      ],
-      "dataset": "/vol0/mag",
-      "frame": 30,
-      "rows": [
-        {
-          "chunk": [
-            30,
-            0,
-            0,
-            0
-          ],
-          "offset": 202136,
-          "size": 4252
-        }
-      ],
-      "table": "/index/vol0/mag"
-    },
-    {
-      "chunks": [
-        [
-          1,
           20,
           18,
           20
@@ -44,7 +19,7 @@
             0,
             0
           ],
-          "offset": 244383,
+          "offset": 75233,
           "size": 1201
         }
       ],
@@ -190,56 +165,22 @@
   "levels": 2,
   "points": [
     {
-      "code": 254,
-      "dataset": "/vol0/mag",
-      "frame": 0,
-      "index": [
-        0,
-        0,
-        0
-      ],
-      "value_m_s": 0.011590671409530948
-    },
-    {
-      "code": 205,
-      "dataset": "/vol0/mag",
-      "frame": 0,
-      "index": [
-        20,
-        12,
-        19
-      ],
-      "value_m_s": 0.0019422760371647385
-    },
-    {
-      "code": 235,
-      "dataset": "/vol0/mag",
-      "frame": 5,
-      "index": [
-        0,
-        0,
-        0
-      ],
-      "value_m_s": 0.005798145376147845
-    },
-    {
-      "code": 238,
-      "dataset": "/vol0/mag",
-      "frame": 0,
-      "index": [
-        39,
-        35,
-        10
-      ],
-      "value_m_s": 0.006468251754302407
-    },
-    {
       "code": 243,
       "dataset": "/surface0/mag",
       "frame": 0,
       "index": [
         13,
         18
+      ],
+      "value_m_s": 0.007761576451677492
+    },
+    {
+      "code": 243,
+      "dataset": "/surface1/mag",
+      "frame": 0,
+      "index": [
+        6,
+        9
       ],
       "value_m_s": 0.007761576451677492
     },
@@ -288,22 +229,12 @@
       "value_m_s": 0.006708408799030653
     },
     {
-      "code": 243,
-      "dataset": "/surface1/mag",
-      "frame": 0,
-      "index": [
-        6,
-        9
-      ],
-      "value_m_s": 0.007761576451677492
-    },
-    {
       "code": 247,
       "dataset": "/peak/mag",
       "frame": null,
       "index": [
-        20,
-        18,
+        10,
+        9,
         3
       ],
       "value_m_s": 0.008980083179179456
@@ -321,5 +252,6 @@
   ],
   "store": "fake_v2.svs.h5",
   "vclip": 0.012021016655489802,
+  "volume_finest_level": 1,
   "vref": 0.011440883022733035
 }

@@ -331,6 +331,7 @@ impl SyntheticStore {
                 georef,
                 frame_times_s,
                 levels,
+                volume_finest_level: 0,
                 curvilinear: false,
                 // The field is a 0.3 Hz carrier under a slow taper; prepare would estimate
                 // this from spectra.
