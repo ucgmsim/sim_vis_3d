@@ -1,5 +1,5 @@
-// Rupture mesh (§15.5): unshared quads, one flat colour per cell. Vertex 4c..4c+3 belongs
-// to cell c (§6: "each occupied cell has its own 4 vertices"), so the cell index is
+// Rupture mesh: unshared quads, one flat colour per cell. Vertex 4c..4c+3 belongs
+// to cell c (each occupied cell has its own 4 vertices), so the cell index is
 // vertex_index / 4. Slip so far is interpolated between slip frames here and held at the
 // history's last frame; cells with onset > t are a fixed dark grey.
 

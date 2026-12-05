@@ -182,7 +182,7 @@ def test_multigrid_layout(multi: Path, fake: fake_sw4.FakeAllGridsCase) -> None:
         assert int(file.attrs[fmt.ATTR_GRID_COUNT]) == 3
         assert file.attrs[fmt.ATTR_INTERFACE_LAYER] == fmt.INTERFACE_LAYER_UPPER
         assert "/vol1/mag" not in file and "/peak/mag" not in file
-        assert fmt.SURFACE.format(level=0, field="mag") in file
+        assert fmt.SURFACE.format(level=0) in file
         g = [file[fmt.GRIDS_GROUP.format(grid=n)].attrs for n in range(3)]
         assert [int(a[fmt.ATTR_SOURCE_K_DROPPED]) for a in g] == [0, 1, 1]
         assert [float(a[fmt.ATTR_H_M]) for a in g] == [200.0, 400.0, 800.0]
@@ -202,10 +202,8 @@ def test_multigrid_layout(multi: Path, fake: fake_sw4.FakeAllGridsCase) -> None:
         assert tuple(g[2][fmt.ATTR_ORIGIN_M][:2]) == (5600.0, 5600.0)
         # The slab: the top grid's layers down to 600 m at level 0.
         assert int(g[0][fmt.ATTR_LEVEL0_NK]) == 4
-        assert (
-            file[fmt.GRIDS_VOLUME.format(grid=0, level=0, field="mag")].shape[-1] == 4
-        )
-        assert file[fmt.GRIDS_PEAK_LEVEL0.format(grid=0, field="mag")].shape == (
+        assert file[fmt.GRIDS_VOLUME.format(grid=0, level=0)].shape[-1] == 4
+        assert file[fmt.GRIDS_PEAK_LEVEL0.format(grid=0)].shape == (
             41,
             37,
             4,
@@ -235,7 +233,7 @@ def test_store_matches_source_per_grid(
                 ssi, slice(None), k=slice(meta.position and 1, None), grid=meta.position
             )
             codes = view.codes(
-                fmt.GRIDS_VOLUME.format(grid=meta.position, level=level, field="mag"),
+                fmt.GRIDS_VOLUME.format(grid=meta.position, level=level),
                 [slice(None)] * 4,
             )
             expected = fmt.compand(
@@ -304,7 +302,7 @@ def test_validator_multigrid_corruptions(multi: Path, tmp_path: Path) -> None:
     """Missing grid datasets, broken tiling, slab and version are reported."""
 
     def drop_peak(f: h5py.File) -> None:
-        del f[fmt.GRIDS_PEAK.format(grid=1, field="mag")]
+        del f[fmt.GRIDS_PEAK.format(grid=1)]
 
     def gap(f: h5py.File) -> None:
         f[fmt.GRIDS_GROUP.format(grid=2)].attrs[fmt.ATTR_DEPTH_TOP_M] = 2700.0
@@ -364,11 +362,11 @@ def test_single_grid_slab(slab_store: Path, tmp_path: Path) -> None:
         assert int(grid[fmt.ATTR_LEVEL0_NK]) == 16
         assert float(grid[fmt.ATTR_SLAB_DEPTH_M]) == 3000.0
         vol = fmt.GRIDS_VOLUME
-        assert file[vol.format(grid=0, level=0, field="mag")].shape[1:] == (40, 36, 16)
-        assert file[vol.format(grid=0, level=1, field="mag")].shape[1:] == (20, 18, 20)
+        assert file[vol.format(grid=0, level=0)].shape[1:] == (40, 36, 16)
+        assert file[vol.format(grid=0, level=1)].shape[1:] == (20, 18, 20)
         vs0 = fmt.GRIDS_MATERIAL_VS_CODE.format(grid=0, level=0)
         assert file[vs0].shape == (40, 36, 16)
-        peak0 = fmt.GRIDS_PEAK_LEVEL0.format(grid=0, field="mag")
+        peak0 = fmt.GRIDS_PEAK_LEVEL0.format(grid=0)
         assert file[peak0].shape == (40, 36, 16)
     with ViewStore(slab_store) as view:
         assert view.level0_layers() == 16
@@ -402,7 +400,7 @@ def test_no_slab(tmp_path: Path) -> None:
         options=dataclasses.replace(OPTIONS, pyramid_max_values=8000, slab_depth_m=0.0),
     )
     with h5py.File(out, "r") as file:
-        assert fmt.GRIDS_VOLUME.format(grid=0, level=0, field="mag") not in file
+        assert fmt.GRIDS_VOLUME.format(grid=0, level=0) not in file
         assert fmt.ATTR_LEVEL0_NK not in file["/grids/0"].attrs
 
 
@@ -592,7 +590,7 @@ def test_lower_grid_never_finer_than_the_volume_above(tmp_path: Path) -> None:
         assert int(g0[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 1
         assert int(g1[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 1
         assert json.loads(g1[fmt.ATTR_LAYOUT])["factors"][:2] == [[1, 1, 1], [2, 2, 1]]
-        assert fmt.GRIDS_VOLUME.format(grid=1, level=0, field="mag") not in file
+        assert fmt.GRIDS_VOLUME.format(grid=1, level=0) not in file
         assert int(g2[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 0
     # A plain Layout keeps clamping (the top grid's fallback).
     plain = pp.lay.Layout.create("default", (40, 36, 3), volume_finest_level=1)

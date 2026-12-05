@@ -1,7 +1,6 @@
-//! The scene as a stack of grids and parts (DESIGN.md §32).
+//! The scene as a stack of grids and parts.
 //!
-//! A store holds one grid (format 2) or several mesh-refinement grids stacked in depth
-//! (format 3, grid 0 on top). Within a grid whose volume starts above level 0
+//! A store holds one or several mesh-refinement grids stacked in depth (grid 0 on top). Within a grid whose volume starts above level 0
 //! (`volume_finest_level` N > 0) the leading `level0_nk` layers also have level 0 (the
 //! slab). The viewer draws the stack in one *scene index space*:
 //!
@@ -31,8 +30,7 @@ use crate::scene::LevelInfo;
 use crate::topo::Topography;
 use serde::{Deserialize, Serialize};
 
-/// One grid of the scene (the `/grids/{n}` attributes of a format-3 store, or the single
-/// grid of a format-2 store).
+/// One grid of the scene (the `/grids/{n}` attributes of a store).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridInfo {
     /// Grid number, 0 for the top grid, increasing downwards.
@@ -70,7 +68,7 @@ pub struct GridInfo {
 }
 
 impl GridInfo {
-    /// The single grid of a format-2 store (scene k = level-0 k).
+    /// A one-grid scene's only grid (scene k = level-0 k).
     pub fn single(
         grid: NodeGrid,
         levels: Vec<LevelInfo>,
@@ -105,8 +103,7 @@ impl GridInfo {
         self.grid.h_m[0]
     }
 
-    /// Whether level 0 is stored for only some layers (a slab, or a `small` store's
-    /// shallow `/vol0`).
+    /// Whether level 0 is stored for only the leading layers (a slab).
     pub fn has_slab(&self) -> bool {
         self.level0_nk > 0 && self.level0_nk < self.grid.shape[2]
     }
@@ -222,7 +219,7 @@ pub(crate) fn grid_of_scene_k(grids: &[GridInfo], k: usize) -> (usize, usize) {
     (0, 0)
 }
 
-/// The grid and local layer that own SW4 z (m) (DESIGN.md §32.4, `ViewStore.locate_depth`):
+/// The grid and local layer that own SW4 z (m) (`ViewStore.locate_depth`):
 /// grid n owns `depth_top_m < z <= depth_bottom_m`, grid 0 also every z above.
 pub fn locate_depth(grids: &[GridInfo], z_m: f64) -> (usize, usize) {
     let mut n = 0;
@@ -257,7 +254,7 @@ pub fn scene_grid(grids: &[GridInfo]) -> NodeGrid {
 /// A curvilinear grid below the top, re-expressed against the top grid's elevation.
 ///
 /// The store gives the grid its own separable fit `z = d(k) − (e₁ − ē₁)·w(k)` with e₁ its
-/// own first-layer elevation (DESIGN.md §32.5). The scene's relief has one elevation
+/// own first-layer elevation. The scene's relief has one elevation
 /// field, the top grid's e₀ with mean ē₀ = −d₀(0). SW4's lower curvilinear grids follow
 /// a scaled copy of the topography (on the Fiordland file e₁ − ē₁ = α (e₀ − m₀) to
 /// 0.25 mm with α = 0.628), so the least-squares α over the grid's nodes gives the

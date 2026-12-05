@@ -1,5 +1,5 @@
 //! The state and API types serialise with the field names and JSON shapes of DESIGN.md
-//! §12–§13.
+//!.
 
 use serde_json::{Value, json};
 use svs_session::*;
@@ -23,7 +23,7 @@ fn default_state_round_trips() {
     let back: ViewState = serde_json::from_str(&text).unwrap();
     assert_eq!(back, state);
 
-    // §12.1 field names.
+    // field names.
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         keys(&v),
@@ -78,7 +78,7 @@ fn default_state_round_trips() {
     );
     assert_eq!(keys(&v["lod"]), sorted(&["play_level", "pause_full_resolution"]));
 
-    // Defaults the design states (§12.1).
+    // Defaults the design states.
     assert_eq!(v["layers"]["isochrones"], json!(false));
     assert_eq!(v["layers"]["surface"], json!(true));
     assert_eq!(v["display"]["kind"], json!("mag"));
@@ -91,7 +91,7 @@ fn default_state_round_trips() {
     assert_eq!(v["time"]["speed"], json!(1.0));
     assert_eq!(v["time"]["direction"], json!(1));
 
-    // Missing fields take defaults; unknown fields are refused (§12.5).
+    // Missing fields take defaults; unknown fields are refused.
     let partial: ViewState = serde_json::from_value(json!({"time": {"frame": 3}})).unwrap();
     assert_eq!(partial.time.frame, 3);
     assert_eq!(partial.layers, Layers::default());
@@ -138,7 +138,7 @@ fn state_parts_have_design_shapes() {
     assert_eq!(back, state);
 }
 
-/// The `Command` JSON examples of §13.2, verbatim.
+/// The `Command` JSON examples, verbatim.
 #[test]
 fn command_examples_parse() {
     let examples = [
@@ -146,7 +146,7 @@ fn command_examples_parse() {
         r#"{"op": "add_slice", "spec": {"depth": {"depth_km": 4.0}}, "label": "4 km"}"#,
         r#"{"op": "move_slice", "id": 2, "to": {"position_km": 18.0}}"#,
         r#"{"op": "set_layers", "layers": {"isochrones": true, "surface": false}}"#,
-        r#"{"op": "set_display", "display": {"kind": "peak_mag", "vmax": 0.05, "scale": "asinh"}}"#,
+        r#"{"op": "set_display", "display": {"kind": "peak_mag", "vmax": 0.05, "scale": "linear"}}"#,
         r#"{"op": "set_camera", "camera": {"yaw_deg": 200, "pitch_deg": 30}}"#,
     ];
     let parsed: Vec<Command> = examples.iter().map(|e| serde_json::from_str(e).unwrap()).collect();
@@ -172,7 +172,7 @@ fn command_examples_parse() {
             display: DisplayPatch {
                 kind: Some(DisplayKind::PeakMag),
                 vmax: Some(Some(0.05)),
-                scale: Some(Some(Scale::Asinh)),
+                scale: Some(Some(Scale::Linear)),
                 ..Default::default()
             }
         }
@@ -230,21 +230,21 @@ fn origins_errors_and_requests() {
         serde_json::to_value(Origin::Api { client: "claude".into() }).unwrap(),
         json!({"api": {"client": "claude"}})
     );
-    // §13.3 error body.
+    // error body.
     let body = ApiErrorBody { error: ApiError::new(ErrorCode::NotFound, "no slice 9") };
     assert_eq!(
         serde_json::to_value(&body).unwrap(),
         json!({"error": {"code": "not_found", "message": "no slice 9"}})
     );
     assert_eq!(ErrorCode::Invalid.http_status(), 422);
-    // §13.2 POST /commands body with defaults.
+    // POST /commands body with defaults.
     let req: CommandsRequest = serde_json::from_str(
         r#"{"commands": [{"op": "pause"}], "if_revision": 41, "wait": "ready"}"#,
     )
     .unwrap();
     assert_eq!(req.wait, WaitMode::Ready);
     assert_eq!(req.timeout_ms, 30_000);
-    // §13.5 screenshot body.
+    // screenshot body.
     let s: ScreenshotRequest = serde_json::from_str(
         r#"{"width": 1600, "height": 1000, "camera": null, "time_s": null,
             "overlays": {"colour_bar": true, "compass": true, "time": true, "labels": true},

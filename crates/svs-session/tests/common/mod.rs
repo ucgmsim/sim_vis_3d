@@ -16,7 +16,7 @@ pub(crate) const DT: f64 = 0.25;
 
 /// A small analytic-like scene: h = 200 m, origin 0, (ni, nj, nk) = (41, 36, 21), so world
 /// Y ∈ [0, 8] km, X ∈ [0, 7] km, depth ∈ [0, 4] km; 40 frames at t_n = 0.25 (n + 1) s
-/// (no t = 0 frame, as in §5.2); 3 pyramid levels; a rupture with one segment and the
+/// (no t = 0 frame); 3 pyramid levels; a rupture with one segment and the
 /// hypocentre at world (3.1, 4.3, −2.5) km (half-way between nodes on X and Y).
 pub(crate) fn scene() -> SceneInfo {
     let shape = [41usize, 36, 21];
@@ -125,7 +125,7 @@ pub(crate) fn ok(scene: &SceneInfo, s: &Snapshot, commands: Vec<Command>) -> (Sn
     run(scene, s, commands).unwrap_or_else(|e| panic!("refused: {e:?}"))
 }
 
-/// Invariants every reachable state keeps (§18.3).
+/// Invariants every reachable state keeps.
 pub(crate) fn check_invariants(scene: &SceneInfo, s: &ViewState) {
     let shape = scene.grid.shape;
     for (&[lo, hi], &n) in s.block.cuts.iter().zip(&shape) {

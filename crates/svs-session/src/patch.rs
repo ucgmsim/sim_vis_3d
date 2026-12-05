@@ -1,6 +1,6 @@
 //! Serde helper for "absent = unchanged, null = reset to default" patch fields.
 //!
-//! §12.2's patches (`DisplayPatch` etc.) change "only the given fields", but several
+//! patches (`DisplayPatch` etc.) change "only the given fields", but several
 //! `DisplayState` fields are `Option` where `None` means "the store default". A patch field
 //! of type `Option<Option<T>>` with this helper distinguishes the two: a missing key is
 //! `None` (unchanged), `null` is `Some(None)` (back to the default), a value is

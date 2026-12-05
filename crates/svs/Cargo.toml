@@ -1,6 +1,6 @@
 [package]
 name = "svs"
-description = "The sim-vis-3d viewer: svs view | serve | ctl | check-store (DESIGN.md §10.1)."
+description = "The sim-vis-3d viewer: svs view | serve | ctl | check-store."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

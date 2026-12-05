@@ -7,8 +7,7 @@ Commands:
 - ``context``: add or refresh a store's geographic context in place
   (`sim_vis_3d.context`);
 - ``verify``: check a store against the schema and its chunk tables;
-- ``schema``: write ``schema/svs-format.json``, or ``--check`` it;
-- ``golden``: write the golden vectors, or ``--check`` them.
+- ``schema``: write ``schema/svs-format.json``, or ``--check`` it.
 
 Every command exits 0 on success and non-zero on failure (2 for bad input).
 """
@@ -231,7 +230,6 @@ def info(
                 "time_stride": layout.time_stride,
                 "time_aggregate": layout.time_aggregate,
             },
-            "fields": list(fmt.FIELDS),
             "volume_finest_level": view.volume_finest_level,
             "volume_spacing_m": meta.grid.h_m
             * layout.factors[view.volume_finest_level][0],
@@ -297,7 +295,6 @@ def info(
         f" ({frames['first_s']} .. {frames['last_s']} s), stride {frames['time_stride']},"
         f" aggregate {frames['time_aggregate']}"
     )
-    typer.echo(f"fields   {', '.join(record['fields'])}")
     typer.echo(
         f"volume   from level {record['volume_finest_level']}"
         f" ({record['volume_spacing_m']:g} m), surface {record['surface_spacing_m']:g} m"
@@ -377,21 +374,3 @@ def schema(
         return
     store_schema.write(target)
     typer.echo(str(target))
-
-
-@app.command()
-def golden(
-    check: Annotated[bool, typer.Option(help="Check instead of writing.")] = False,
-    out: Annotated[
-        Path | None, typer.Option(help="Directory of the golden files.")
-    ] = None,
-) -> None:
-    """Write the golden test vectors, or check they are up to date."""
-    from sim_vis_3d import golden as golden_vectors
-
-    args = ["--out", str(out or golden_vectors.DEFAULT_OUT)] + (
-        ["--check"] if check else []
-    )
-    code = golden_vectors.main(args)
-    if code:
-        raise typer.Exit(code)

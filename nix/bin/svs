@@ -1,5 +1,5 @@
 #!/bin/sh
-# `svs` in the dev shell: target/release/svs through the runtime wrapper (DESIGN.md §11.2).
+# `svs` in the dev shell: target/release/svs through the runtime wrapper.
 # A script rather than a shell function, so `nix develop --command svs ...` finds it too.
 root=${SVS_ROOT:?not in the sim-vis-3d dev shell (nix develop)}
 [ -x "$root/target/release/svs" ] || { echo "svs: $root/target/release/svs not built; run: cargo build --release -p svs" >&2; exit 127; }

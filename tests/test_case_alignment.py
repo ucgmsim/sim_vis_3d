@@ -130,7 +130,7 @@ def test_codes_against_the_ssi(
     store: ViewStore, real_store: RealStore, frame: int
 ) -> None:
     """The store's magnitude codes are within one code step of the .ssi's."""
-    path = fmt.GRIDS_VOLUME.format(grid=0, level=0, field="mag")
+    path = fmt.GRIDS_VOLUME.format(grid=0, level=0)
     slab = store.level0_layers()
     with SsiFile(real_store.ssi) as ssi:
         surface = _ssi_codes(ssi, frame, store, k=slice(0, 1))[..., 0]

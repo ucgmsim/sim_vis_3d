@@ -1,4 +1,4 @@
-// Screen-space markers (§15.1 step 7). WP-TOPO2: depth-tested at the marker's point,
+// Screen-space markers (step 7). WP-TOPO2: depth-tested at the marker's point,
 // pulled towards the eye by its radius so a marker on a surface wins; drawn twice — the
 // normal style where in front (LessEqual) and an "occluded" style where behind (Greater:
 // a dimmed checkerboard fill inside a full-colour outline) so hidden markers stay findable.

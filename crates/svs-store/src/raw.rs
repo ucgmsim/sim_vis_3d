@@ -1,4 +1,4 @@
-//! The hot path of [`crate::Hdf5Store`] (§24.4, §27.2–3): a coded dataset's chunk table,
+//! The hot path of [`crate::Hdf5Store`]: a coded dataset's chunk table,
 //! loaded once at open, and region reads that touch only the chunks intersecting the
 //! region, read straight from the memory-mapped file and decoded on rayon. No libhdf5 here.
 
@@ -88,7 +88,7 @@ pub(crate) struct Coded {
     pub grid: [usize; 3],
     /// Byte pipeline.
     pub codec: Codec,
-    /// Bin-index-to-code table of a `code_step` > 1 (§34); `None` for step 1.
+    /// Bin-index-to-code table of a `code_step` > 1; `None` for step 1.
     pub code_table: Option<Box<[u8; 256]>>,
     /// Companding of the codes.
     pub companding: Companding,

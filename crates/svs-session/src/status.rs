@@ -1,4 +1,4 @@
-//! Observed residency state (DESIGN.md §12.3), published by the engine as `Arc<Status>`.
+//! Observed residency state, published by the engine as `Arc<Status>`.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,7 @@ pub struct Status {
     pub gpu: GpuInfo,
     /// The 3D view in window physical pixels (x, y, w, h); `None` headless.
     pub gui_view_rect: Option<[f32; 4]>,
-    /// Instrumentation of the last presented frame (§27.7).
+    /// Instrumentation of the last presented frame.
     #[serde(default)]
     pub frame_stats: FrameStats,
 }
@@ -98,7 +98,7 @@ pub struct MemoryStatus {
     pub vram_budget: u64,
 }
 
-/// Background preload (§16.2 level R).
+/// Background preload (level R).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PreloadStatus {
     /// Preload level; `None` when nothing is preloaded.
@@ -120,7 +120,7 @@ pub struct GpuInfo {
     pub driver: String,
 }
 
-/// What the last presented frame cost (§27.7). Decode figures are the work done for
+/// What the last presented frame cost. Decode figures are the work done for
 /// that frame's planes, whenever it happened (decode-ahead included).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct FrameStats {
@@ -146,7 +146,7 @@ pub struct FrameStats {
     pub levels: Vec<PlaneLevel>,
 }
 
-/// The level a drawn plane was selected at (§27.4).
+/// The level a drawn plane was selected at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaneLevel {
     /// `face:{i_lo,i_hi,j_lo,j_hi,top,bottom}`, `slice:{id}` or `volume`.

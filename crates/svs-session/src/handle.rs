@@ -1,4 +1,4 @@
-//! [`SessionHandle`]: the only way the GUI and the server reach the session (DESIGN.md §10.4).
+//! [`SessionHandle`]: the only way the GUI and the server reach the session.
 
 use crate::command::{Applied, CommandBatch, Origin};
 use crate::error::CommandError;
@@ -28,7 +28,7 @@ pub trait SessionHandle: Send + Sync {
     fn moment_rate(&self) -> Option<Arc<MomentRate>>;
 }
 
-/// The moment-rate curve (`GET /moment-rate`, §13.2):
+/// The moment-rate curve (`GET /moment-rate`):
 /// `{"time_s", "rate_nm_s", "m0_nm", "units": "N m/s"}`. Time may be negative.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MomentRate {

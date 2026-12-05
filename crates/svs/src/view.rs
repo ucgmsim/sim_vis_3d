@@ -5,7 +5,7 @@
 //! Behaviour:
 //! - Device: eframe creates it (wgpu backend, Vulkan forced unless `WGPU_BACKEND`, the
 //!   adapter's limits requested as the engine does) and the engine is started on that
-//!   device from the creation context (`GpuContext::from_parts`, the §10.2 fallback): the
+//!   device from the creation context (`GpuContext::from_parts`, the fallback): the
 //!   window then shows the engine's colour target as a native egui texture, with no copy.
 //! - The engine ticks on its own driver thread (16 ms), so playback and API waits work
 //!   while the window is hidden; a waker task repaints the window only when the session's

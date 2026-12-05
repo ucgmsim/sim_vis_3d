@@ -1,4 +1,4 @@
-//! The window's UI (DESIGN.md §17, revised by §26, §27, §30): side panel, 3D-view
+//! The window's UI: side panel, 3D-view
 //! interaction, the moment-rate plot and the time bar. Talks to the session only through
 //! [`SessionHandle`]; keeps only ephemeral UI state (hover, drag, selection), never a
 //! second copy of `ViewState`. Every user action becomes a session [`Command`], submitted
@@ -10,7 +10,7 @@
 //! `tests/headless.rs`).
 //!
 //! Interaction:
-//! - Mouse (§17.2): left-drag on a face moves that cut, on a
+//! - Mouse: left-drag on a face moves that cut, on a
 //!   free slice moves the slice, elsewhere orbits; right- or middle-drag (or Shift + left
 //!   on the background) pans; wheel zooms about the point under the pointer; click (no
 //!   drag) selects a clicked slice and names a clicked town or station; double-click on a
@@ -68,7 +68,7 @@ pub struct GuiOptions {
     pub title: String,
     /// The store's LUTs (overlay colour bars).
     pub luts: Luts,
-    /// Envelope badge etc. (§30.2).
+    /// Envelope badge etc.
     pub extras: OverlayExtras,
 }
 
@@ -271,7 +271,7 @@ impl Gui {
     }
 
     // -----------------------------------------------------------------------------------
-    // keyboard (§17.2)
+    // keyboard
     // -----------------------------------------------------------------------------------
 
     fn keyboard(&mut self, ctx: &egui::Context, snap: &Snapshot) {
@@ -678,7 +678,7 @@ impl Gui {
 pub(crate) enum CameraPreset {
     /// The initial camera.
     Default,
-    /// Straight down, map north up (§17.2).
+    /// Straight down, map north up.
     Map,
     /// Horizontal, looking along grid north (from the south).
     AlongNorth,

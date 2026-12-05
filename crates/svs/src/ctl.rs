@@ -1,4 +1,4 @@
-//! `svs ctl`: one HTTP call per verb (§14.1), via ureq; finds the session through the
+//! `svs ctl`: one HTTP call per verb, via ureq; finds the session through the
 //! newest live discovery file unless `--url`/`--token` (or `--discovery FILE`) are given.
 //! Exit codes: 0 ok; 1 API error (the server's error JSON on stderr); 2 no running
 //! session found.

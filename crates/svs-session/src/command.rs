@@ -1,7 +1,7 @@
-//! Commands, batches and the pure reducer (DESIGN.md §12.2).
+//! Commands, batches and the pure reducer.
 //!
-//! JSON: `{"op": "move_slice", "id": 2, "to": {"position_km": 18.0}}` (§13.2). Unknown ops
-//! and unknown fields are refused (`400 bad_request`, §13.3).
+//! JSON: `{"op": "move_slice", "id": 2, "to": {"position_km": 18.0}}`. Unknown ops
+//! and unknown fields are refused (`400 bad_request`).
 
 use crate::error::{CommandError, ErrorCode};
 use crate::state::{CutAxis, CutSide, LodPolicy, SliceLayer, Snapshot, ViewState};
@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use svs_core::DisplayKind;
 use svs_core::{Projection, Scale, SceneInfo};
 
-/// One change to the session. Applied only through [`reduce`] (§12.2).
+/// One change to the session. Applied only through [`reduce`].
 //
 // `remote = "Self"` makes the derives inherent functions, wrapped by the trait impls
 // below: serde's internally tagged enums ignore unknown keys beside a *unit* variant's
-// tag (`{"op": "play", "x": 1}` parsed as `play`), and §13.3 wants every unknown field
+// tag (`{"op": "play", "x": 1}` parsed as `play`), and wants every unknown field
 // refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self", tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -49,7 +49,7 @@ pub enum Command {
         /// Whether playback wraps.
         looping: bool,
     },
-    /// Set the playback direction (the GUI time bar's direction control, §17.1).
+    /// Set the playback direction (the GUI time bar's direction control).
     SetDirection {
         /// +1 forward, −1 backward; anything else is `422 invalid`.
         direction: i8,
@@ -122,7 +122,7 @@ pub enum Command {
         /// The policy.
         lod: LodPolicy,
     },
-    /// Move one block face inwards or back (§27.8). `to` as for axis slices: a user
+    /// Move one block face inwards or back. `to` as for axis slices: a user
     /// position (km; depth for `depth`, world Y for `east_west`, world X for
     /// `north_south`), a delta, a level-0 index or a delta in nodes. Clamps to the grid and
     /// so that `lo ≤ hi`, with a note.
@@ -136,7 +136,7 @@ pub enum Command {
     },
     /// Restore the uncut block.
     ResetCuts,
-    /// Replace the whole state (validated against the scene; indices clamp, §12.5).
+    /// Replace the whole state (validated against the scene; indices clamp).
     LoadView {
         /// The state (boxed: clippy `large_enum_variant`).
         view: Box<ViewState>,
@@ -229,7 +229,7 @@ impl Command {
     }
 }
 
-/// Where to add a slice, in user positions (§13.1).
+/// Where to add a slice, in user positions.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SliceSpec {
@@ -250,7 +250,7 @@ pub enum SliceSpec {
     },
 }
 
-/// A slice move (§12.2). `PositionKm` is depth for a depth slice, world Y for E–W, world
+/// A slice move. `PositionKm` is depth for a depth slice, world Y for E–W, world
 /// X for N–S.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -343,7 +343,7 @@ pub struct DisplayPatch {
 }
 
 /// Partial [`svs_core::Camera`]: only present fields change. Also the screenshot
-/// request's camera override (§13.5), merged onto the session camera.
+/// request's camera override, merged onto the session camera.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 #[allow(missing_docs)]
@@ -404,7 +404,7 @@ pub enum StateField {
     Block,
 }
 
-/// A note about an accepted batch: a clamp, a snap, a `LoadView` adjustment (§12.2, §12.5).
+/// A note about an accepted batch: a clamp, a snap, a `LoadView` adjustment.
 /// It names the command it came from by its index in the batch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
@@ -428,7 +428,7 @@ pub enum Effect {
     Changed(StateField),
 }
 
-/// Ids created by a batch (`created` of `POST /commands`, §13.2).
+/// Ids created by a batch (`created` of `POST /commands`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Created {
     /// New slice ids, in command order.
@@ -450,7 +450,7 @@ pub struct Applied {
     pub changed: Vec<StateField>,
 }
 
-/// Applies a batch to a state: pure (no clock, I/O or GPU), all-or-nothing (§12.2).
+/// Applies a batch to a state: pure (no clock, I/O or GPU), all-or-nothing.
 ///
 /// Out-of-range positions clamp and are reported as notes; unknown ids and invalid values
 /// are errors. `if_revision` is checked by the host, which knows the revision (or by
@@ -467,13 +467,13 @@ pub fn reduce(
     crate::reduce::reduce(scene, state, batch)
 }
 
-/// [`reduce`] plus the revision rules of §12.2, on a snapshot: checks `if_revision`
+/// [`reduce`] plus the revision rules, on a snapshot: checks `if_revision`
 /// (`409 conflict`, detail `{"revision": current}`), and on success returns the next
 /// snapshot (revision + 1, `last_origin = origin`) and the [`Applied`] report. What
 /// `SessionHandle::submit` does under its lock, minus publishing.
 ///
 /// An empty batch is accepted and still makes a new revision (every accepted batch
-/// does, §12.2), so an agent can use `{"commands": []}` with `wait=ready` as a barrier.
+/// does), so an agent can use `{"commands": []}` with `wait=ready` as a barrier.
 pub fn apply(
     scene: &SceneInfo,
     snapshot: &Snapshot,

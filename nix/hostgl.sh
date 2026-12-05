@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Host NVIDIA driver for Nix's vulkan-loader on a non-NixOS host (DESIGN.md §11.2).
+# Host NVIDIA driver for Nix's vulkan-loader on a non-NixOS host.
 #
 # Sourced by the default dev shell's hook (needs SVS_RUNTIME_LD_PATH and SVS_LAVAPIPE_ICD).
 # Nix's vulkan-loader cannot see Arch's ICD, and the host's libraries must not be put on

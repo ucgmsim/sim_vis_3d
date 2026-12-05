@@ -42,7 +42,7 @@ pub(crate) struct Call {
 /// Wraps a store, recording every data call and optionally blocking them until opened.
 pub(crate) struct Counting {
     pub inner: SyntheticStore,
-    /// The inner store's meta, or a copy with a coarser `volume_finest_level` (§31).
+    /// The inner store's meta, or a copy with a coarser `volume_finest_level`.
     meta: StoreMeta,
     pub calls: Mutex<Vec<Call>>,
     gate: Mutex<bool>,
@@ -77,7 +77,7 @@ impl Counting {
         Self::new(SyntheticStore::new(SyntheticParams { nt, ..Default::default() }))
     }
 
-    /// The analytic store with no volume (nor peak, nor Vs) below level `n` (§31): such
+    /// The analytic store with no volume (nor peak, nor Vs) below level `n`: such
     /// reads fail as `Absent`, as `Hdf5Store`'s do, and are recorded like the others.
     pub(crate) fn with_volume_finest_level(n: u8) -> Arc<Self> {
         let inner = SyntheticStore::analytic();

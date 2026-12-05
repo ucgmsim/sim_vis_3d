@@ -1,6 +1,5 @@
-//! The rupture products of a store as plain arrays (DESIGN.md §4.2 `/rupture`, §6).
+//! The rupture products of a store as plain arrays (DESIGN.md §4.5).
 //!
-//! §10.4 names `RuptureData` (returned by `SceneStore::rupture`) without defining it.
 //! It lives here so svs-store fills it and svs-render draws and picks it without svs-render
 //! depending on the store crate. Field names follow the store's dataset names.
 
@@ -59,7 +58,7 @@ impl RuptureSegment {
     }
 
     /// Slip so far of `cell` at time `t_s`, interpolated linearly between slip frames
-    /// and held at the history's last frame (§6, §15.5).
+    /// and held at the history's last frame (§6).
     ///
     /// Before the first slip time (and for NaN `t_s`) the first row is returned (0 m
     /// in a store, whose history starts at t = 0); with no slip frames, 0. The shader

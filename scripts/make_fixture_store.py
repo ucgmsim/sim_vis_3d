@@ -175,14 +175,14 @@ def _points(view: ViewStore, frame: int) -> list[dict[str, object]]:
     """Points of every coded and Vs-code dataset, surfaces included."""
     points: list[dict[str, object]] = []
     for level in range(view.layout.levels):
-        path = fmt.SURFACE.format(level=level, field="mag")
+        path = fmt.SURFACE.format(level=level)
         _, ni, nj = view._dataset(path)[0].shape
         points += [
             _point(view, path, frame, (ni // 3, nj // 2)),
             _point(view, path, 5, (0, 0)),
         ]
-    ni, nj = view._dataset(fmt.SURFACE_PEAK.format(field="mag"))[0].shape
-    points.append(_point(view, fmt.SURFACE_PEAK.format(field="mag"), None, (7, nj - 6)))
+    ni, nj = view._dataset(fmt.SURFACE_PEAK)[0].shape
+    points.append(_point(view, fmt.SURFACE_PEAK, None, (7, nj - 6)))
     with h5py.File(view.path, "r") as file:
         material = (
             [fmt.MATERIAL_VS_SURFACE_CODE]
@@ -240,15 +240,13 @@ def _slab_points(view: ViewStore, frame: int) -> list[dict[str, object]]:
                 "level0_nk": meta.level0_nk,
                 "level0_last": _point(
                     view,
-                    fmt.GRIDS_VOLUME.format(grid=meta.position, level=0, field="mag"),
+                    fmt.GRIDS_VOLUME.format(grid=meta.position, level=0),
                     frame,
                     (i, j, meta.level0_nk - 1),
                 ),
                 "finest_below": _point(
                     view,
-                    fmt.GRIDS_VOLUME.format(
-                        grid=meta.position, level=level, field="mag"
-                    ),
+                    fmt.GRIDS_VOLUME.format(grid=meta.position, level=level),
                     frame,
                     (i // f[0], j // f[1], meta.level0_nk // f[2]),
                 ),
@@ -268,8 +266,8 @@ def _interface_points(view: ViewStore, frame: int) -> list[dict[str, object]]:
         ju = round((y - upper.origin_m[1]) / upper.h_m)
         lu, ll = upper.volume_finest_level, lower.volume_finest_level
         fu, fl = upper.layout.factors[lu], lower.layout.factors[ll]
-        up = fmt.GRIDS_VOLUME.format(grid=upper.position, level=lu, field="mag")
-        low = fmt.GRIDS_VOLUME.format(grid=lower.position, level=ll, field="mag")
+        up = fmt.GRIDS_VOLUME.format(grid=upper.position, level=lu)
+        low = fmt.GRIDS_VOLUME.format(grid=lower.position, level=ll)
         last = view.level_shape(lu, upper.position)[2] - 1
         interface.append(
             {
@@ -399,7 +397,7 @@ def generate(directory: Path, name: str) -> dict[str, object]:
     context = _synthetic_context(store) if name == SINGLE else None
     with ViewStore(store) as view, h5py.File(store, "r") as file:
         frame = int(np.argmax(view.frame_max()))
-        vol = file[fmt.GRIDS_VOLUME.format(grid=0, level=1, field="mag")]
+        vol = file[fmt.GRIDS_VOLUME.format(grid=0, level=1)]
         return {
             "store": store.name,
             "generator": "scripts/make_fixture_store.py",

@@ -1,4 +1,4 @@
-//! Chunk codecs of the raw read path (§4.3.2 as revised by §23.3, §26, §29, §34): every
+//! Chunk codecs of the raw read path: every
 //! coded dataset names its byte pipeline in its `codec` attribute, a `+`-separated list of
 //! predictor stages ending in `zstd`, parsed the same way as `format.parse_codec`:
 //!

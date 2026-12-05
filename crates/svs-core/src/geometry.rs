@@ -1,18 +1,11 @@
-//! World frame, node grids, plane images and indices: the Rust port of `geometry.py`
-//! (DESIGN.md §3). `geometry.py`'s module docstring is normative; this port matches the
-//! golden vectors (`testdata/golden/geometry.json`) bit for bit (§18.1).
+//! World frame, node grids, plane poses and indices (DESIGN.md §3).
 //!
 //! Frames: SW4 (x along azimuth, y along azimuth + 90°, z down, metres from the corner);
-//! world (X = y/1000, Y = x/1000, Z = −z/1000, km; X grid east, Y grid north, Z up).
-//!
-//! Exactness rules followed here (from `geometry.py`'s "Conventions a port ... must
-//! reproduce exactly"): every formula is evaluated in f64 in the order Python writes it,
-//! never with fused multiply-adds (Rust never contracts `a * b + c` on its own, and this
-//! module never calls `mul_add`); indices round with `floor(u + 0.5)` (half up), not
-//! `round()` or `round_ties_even()`.
+//! world (X = y/1000, Y = x/1000, Z = −z/1000, km; X grid east, Y grid north, Z up), as
+//! `geometry.py` places context and rupture. Indices round with `floor(u + 0.5)` (half
+//! up).
 
 use crate::CoreError;
-use crate::fmath;
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +60,7 @@ impl Axis {
         match self {
             Axis::Z => [0.0, 0.0, 0.0, 1.0],
             Axis::X => {
-                let h = fmath::sqrt(0.5);
+                let h = 0.5f64.sqrt();
                 [h, 0.0, 0.0, h]
             }
             Axis::Y => [0.5, 0.5, 0.5, 0.5],
@@ -100,8 +93,6 @@ impl SliceKind {
 
 /// World positions (km, Z up) to SW4 positions (m, z down): `(1000 Y, 1000 X, −1000 Z)`.
 ///
-/// Each component is the selected world coordinate times 1000 (Python's matrix product
-/// adds exact zeros, which differs only for non-finite inputs in the other components).
 pub fn world_km_to_sw4(xyz_km: [f64; 3]) -> [f64; 3] {
     [xyz_km[1] * M_PER_KM, xyz_km[0] * M_PER_KM, -xyz_km[2] * M_PER_KM]
 }
@@ -112,7 +103,7 @@ fn round_clamp(u: f64, extent: usize) -> Result<usize, CoreError> {
     if !u.is_finite() {
         return Err(CoreError::NonFinite("plane position"));
     }
-    let r = fmath::floor(u + 0.5);
+    let r = (u + 0.5).floor();
     let last = extent.saturating_sub(1);
     if r <= 0.0 {
         Ok(0)
@@ -132,13 +123,13 @@ fn check_index(value: usize, extent: usize, what: &str) -> Result<(), CoreError>
     }
 }
 
-/// An axis stops halving once it would drop below this many nodes (§27.1).
+/// An axis stops halving once it would drop below this many nodes.
 pub const PYRAMID_MIN_NODES: usize = 16;
 /// The coarsest level is the first whose whole volume has at most this many values
-/// (§27.1).
+///.
 pub(crate) const PYRAMID_MAX_COARSE_VALUES: usize = 2_000_000;
 
-/// Cumulative per-axis factors of every level of the §27.1 pyramid, level 0 (`[1, 1, 1]`)
+/// Cumulative per-axis factors of every level of the pyramid, level 0 (`[1, 1, 1]`)
 /// first: each level halves every axis whose halved count `ceil(n/2)` stays at least
 /// [`PYRAMID_MIN_NODES`]; the last level is the first with at most
 /// [`PYRAMID_MAX_COARSE_VALUES`] values (or the first that no axis can halve). For a
@@ -176,7 +167,7 @@ pub fn pyramid_factors_with(
 
 /// A node grid (`geometry.NodeGrid`): spacing, origin and shape in SW4 metres.
 ///
-/// The spacing is per axis, because the §27.1 pyramid stops halving an axis below
+/// The spacing is per axis, because pyramid stops halving an axis below
 /// [`PYRAMID_MIN_NODES`] nodes, so a level's factors may differ per axis. Level 0 has
 /// equal entries.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -195,7 +186,7 @@ impl NodeGrid {
         NodeGrid { h_m: [h_m; 3], origin_m, shape }
     }
 
-    /// The grid of a level with cumulative factors `factors` (§27.1): per
+    /// The grid of a level with cumulative factors `factors`: per
     /// axis, h' = h·f, n' = ceil(n/f), origin + (f − 1)·h/2. The 2× pyramid of §3 is the
     /// special case `[2^L; 3]`; composes like it (`g.level_grid(a).level_grid(b) ==
     /// g.level_grid(a·b)`, exactly for power-of-two factors).
@@ -203,7 +194,6 @@ impl NodeGrid {
         let mut g = *self;
         for (a, f) in factors.into_iter().enumerate() {
             let f = f.max(1);
-            // Python: (factor - 1) * h / 2, an int times a float, then halved.
             g.origin_m[a] = self.origin_m[a] + f64::from(f - 1) * self.h_m[a] / 2.0;
             g.h_m[a] = self.h_m[a] * f64::from(f);
             g.shape[a] = self.shape[a].div_ceil(f as usize);
@@ -213,7 +203,7 @@ impl NodeGrid {
 
     /// World position (km) of node (i, j, k), evaluated in f64:
     /// `((y0 + j h_j), (x0 + i h_i), −(z0 + k h_k)) / 1000`. Not range-checked (indices
-    /// past the grid extrapolate linearly, as in Python).
+    /// past the grid extrapolate linearly).
     pub fn node_world_km(&self, node: [usize; 3]) -> DVec3 {
         self.node_world_km_f64([node[0] as f64, node[1] as f64, node[2] as f64])
     }
@@ -227,61 +217,6 @@ impl NodeGrid {
             (x0 + ijk[0] * hi) / M_PER_KM,
             -(z0 + ijk[2] * hk) / M_PER_KM,
         )
-    }
-
-    /// Image shape (rows, cols) of an axis plane of this grid (§3 table): `(ni, nj)` for
-    /// `Z`, `(nk, nj)` for `X`, `(nk, ni)` for `Y`.
-    /// For a coarser level, call it on [`Self::level_grid`].
-    pub fn plane_shape(&self, axis: Axis) -> (usize, usize) {
-        let [ni, nj, nk] = self.shape;
-        match axis {
-            Axis::Z => (ni, nj),
-            Axis::X => (nk, nj),
-            Axis::Y => (nk, ni),
-        }
-    }
-
-    /// Node (i, j, k) at `image[row, col]` of the plane `axis` = `index` (§3 table):
-    /// `(row, col, index)` for `Z`, `(index, col, nk − 1 − row)` for `X`,
-    /// `(col, index, nk − 1 − row)` for `Y`.
-    ///
-    /// Errors with [`CoreError::OutOfRange`] (Python's `IndexError`) if `index`, `row` or
-    /// `col` is out of range.
-    pub fn pixel_to_node(
-        &self,
-        axis: Axis,
-        index: usize,
-        row: usize,
-        col: usize,
-    ) -> Result<[usize; 3], CoreError> {
-        let shape = self.shape;
-        let (height, width) = self.plane_shape(axis);
-        check_index(index, shape[axis.index()], "plane index")?;
-        check_index(row, height, "row")?;
-        check_index(col, width, "column")?;
-        let nk = shape[2];
-        Ok(match axis {
-            Axis::Z => [row, col, index],
-            Axis::X => [index, col, nk - 1 - row],
-            Axis::Y => [col, index, nk - 1 - row],
-        })
-    }
-
-    /// (row, col) of a node in the image of the plane normal to `axis` through it; the
-    /// plane's index is `node[axis.index()]`.
-    ///
-    /// Errors with [`CoreError::OutOfRange`] if the node is outside the grid.
-    pub fn node_to_pixel(&self, axis: Axis, node: [usize; 3]) -> Result<(usize, usize), CoreError> {
-        let [ni, nj, nk] = self.shape;
-        let [i, j, k] = node;
-        check_index(i, ni, "i")?;
-        check_index(j, nj, "j")?;
-        check_index(k, nk, "k")?;
-        Ok(match axis {
-            Axis::Z => (i, j),
-            Axis::X => (nk - 1 - k, j),
-            Axis::Y => (nk - 1 - k, i),
-        })
     }
 
     /// Index of the plane of normal `axis` nearest to a world position:
@@ -315,14 +250,14 @@ impl NodeGrid {
 
     /// User-facing position of a plane (§3): depth (km, positive down) for `Z`, world Y
     /// for `X` (grid-north offset), world X for `Y` (grid-east offset), all
-    /// `(c0 + index·h) / 1000`. Not range-checked (Python raises `IndexError`; callers
-    /// here hold clamped indices).
+    /// `(c0 + index·h) / 1000`. Not range-checked (callers hold clamped
+    /// indices).
     pub fn user_position_km(&self, axis: Axis, index: usize) -> f64 {
         let n = axis.index();
         (self.origin_m[n] + index as f64 * self.h_m[n]) / M_PER_KM
     }
 
-    /// [`Self::user_position_km`], checked like Python: [`CoreError::OutOfRange`] unless
+    /// [`Self::user_position_km`], checked: [`CoreError::OutOfRange`] unless
     /// `index < n` along `axis`.
     pub fn try_user_position_km(&self, axis: Axis, index: usize) -> Result<f64, CoreError> {
         check_index(index, self.shape[axis.index()], "plane index")?;
@@ -335,12 +270,17 @@ impl NodeGrid {
         self.index_along(kind.axis(), position_km * M_PER_KM)
     }
 
-    /// Pose of the plane image of `axis` = `index` (§3 table). Not range-checked (Python
-    /// raises `IndexError`): an out-of-range index gives the pose of the extrapolated
+    /// Pose of the plane image of `axis` = `index` (§3 table). Not range-checked: an
+    /// out-of-range index gives the pose of the extrapolated
     /// plane.
     pub fn plane_pose(&self, axis: Axis, index: usize) -> PlanePose {
         let g = *self;
-        let (height, width) = self.plane_shape(axis);
+        let [ni, nj, nk] = g.shape;
+        let (height, width) = match axis {
+            Axis::Z => (ni, nj),
+            Axis::X => (nk, nj),
+            Axis::Y => (nk, ni),
+        };
         let last_k = g.shape[2] - 1;
         let node = match axis {
             Axis::Z => [0, 0, index],
@@ -390,8 +330,7 @@ pub struct Sw4Georef {
 }
 
 impl Sw4Georef {
-    /// sin and cos of `radians(azimuth_deg)` = `azimuth_deg · (π / 180)` (Python's
-    /// `math.radians`; Rust's `to_radians` is the same product).
+    /// sin and cos of the azimuth.
     pub fn sin_cos_az(&self) -> (f64, f64) {
         sin_cos_deg(self.azimuth_deg)
     }
@@ -408,7 +347,7 @@ impl Sw4Georef {
 /// sin and cos of `deg · (π / 180)`.
 pub(crate) fn sin_cos_deg(deg: f64) -> (f64, f64) {
     let az = deg * (core::f64::consts::PI / 180.0);
-    (fmath::sin(az), fmath::cos(az))
+    az.sin_cos()
 }
 
 /// Where a plane image sits in the world (`geometry.PlanePose`).
@@ -497,6 +436,48 @@ mod tests {
                 assert!((q * local - DVec3::from_array(world)).length() < 1e-15);
             }
         }
+    }
+
+    #[test]
+    fn node_positions_and_plane_indices() {
+        let g = grid();
+        assert_eq!(g.node_world_km([0, 0, 0]).to_array(), [6.0, 6.0, -0.0]);
+        assert_eq!(g.node_world_km([1, 2, 3]).to_array(), [6.4, 6.2, -0.6]);
+        // Level 1: origin moves by h/2 on every axis.
+        let l1 = g.level_grid([2; 3]);
+        assert_eq!(l1.node_world_km([0, 0, 0]).to_array(), [6.1, 6.1, -0.1]);
+        // World Y = 6.2 km is SW4 x = 6200 m: i = 1 at level 0; halfway rounds up.
+        assert_eq!(g.plane_index(Axis::X, [0.0, 6.2, 0.0]), Ok(1));
+        assert_eq!(g.plane_index(Axis::X, [0.0, 6.3, 0.0]), Ok(2));
+        assert_eq!(g.plane_index(Axis::Z, [0.0, 0.0, -1.0]), Ok(5));
+        assert_eq!(g.plane_index(Axis::Y, [1e9, 0.0, 0.0]), Ok(35));
+        assert!(g.plane_index(Axis::Y, [f64::NAN, 0.0, 0.0]).is_err());
+        assert_eq!(g.fractional_index(Axis::Y, [6.5, 0.0, 0.0]), 2.5);
+        // User positions and their inverse.
+        assert_eq!(g.user_position_km(Axis::Z, 5), 1.0);
+        assert_eq!(g.user_position_km(Axis::X, 1), 6.2);
+        assert_eq!(g.index_from_user(SliceKind::Depth, 1.0), Ok(5));
+        assert_eq!(g.index_from_user(SliceKind::Ns, 6.4), Ok(2));
+        assert_eq!(g.try_user_position_km(Axis::Z, 19), Ok(3.8));
+        assert!(g.try_user_position_km(Axis::Z, 20).is_err());
+    }
+
+    #[test]
+    fn plane_poses() {
+        let g = grid();
+        let z = g.plane_pose(Axis::Z, 2);
+        assert_eq!(z.size, [36, 40]);
+        assert_eq!(z.origin_km.to_array(), [6.0, 6.0, -0.4]);
+        assert_eq!(z.corner_km.to_array(), [5.9, 5.9, -0.4]);
+        assert_eq!(z.normal, DVec3::Z);
+        // East-west section: rows run up from k = nk - 1, normal -Y.
+        let x = g.plane_pose(Axis::X, 1);
+        assert_eq!(x.size, [36, 20]);
+        assert_eq!(x.origin_km.to_array(), [6.0, 6.2, -3.8]);
+        assert_eq!(x.normal, DVec3::NEG_Y);
+        let y = g.plane_pose(Axis::Y, 0);
+        assert_eq!(y.size, [40, 20]);
+        assert_eq!(y.normal, DVec3::X);
     }
 
     #[test]

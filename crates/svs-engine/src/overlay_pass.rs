@@ -1,4 +1,4 @@
-//! Overlays rasterised offscreen with egui-wgpu (§15.1 pass 8): `svs_render::overlay::paint`
+//! Overlays rasterised offscreen with egui-wgpu (pass 8): `svs_render::overlay::paint`
 //! into an egui pass, tessellated and drawn over the scene target.
 
 use svs_core::SceneInfo;

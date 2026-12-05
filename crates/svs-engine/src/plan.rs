@@ -1,4 +1,4 @@
-//! What a view needs from the store (DESIGN.md §27.3–§27.8): the visible planes (block
+//! What a view needs from the store: the visible planes (block
 //! faces and free slices, culled), each at its level, and the store requests that follow.
 //! Pure: no store, clock or GPU.
 
@@ -33,7 +33,7 @@ pub enum Source {
     Static(StaticField),
 }
 
-/// A store request: (plane, level, frame) (§27.5), of one grid.
+/// A store request: (plane, level, frame), of one grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DataKey {
     /// The grid (0 for the top grid and single-grid stores).
@@ -71,7 +71,7 @@ pub struct PlannedPlane {
     pub clip: Option<[[f64; 3]; 2]>,
     /// Whether this is the top face drawn from the surface dataset.
     pub surface: bool,
-    /// Selected level (§27.4).
+    /// Selected level.
     pub level: u8,
     /// The texture it needs; `None` = sampled from the coarsest volume, which is resident
     /// anyway (oblique slices, and axis planes whose level is the coarsest).
@@ -100,7 +100,7 @@ impl PlannedPlane {
 pub struct Plan {
     /// Visible planes (pieces), faces first.
     pub planes: Vec<PlannedPlane>,
-    /// The coarsest level of grid 0 (whole volume always resident, §27.3).
+    /// The coarsest level of grid 0 (whole volume always resident).
     pub coarse: u8,
     /// Static fields a layer needs (at the coarsest level).
     pub statics: Vec<StaticField>,
@@ -138,7 +138,7 @@ impl Plan {
         out
     }
 
-    /// Each plane one level coarser (§27.4 decode budget), within what its part allows.
+    /// Each plane one level coarser (decode budget), within what its part allows.
     pub(crate) fn coarsened(&self, scene: &SceneInfo) -> Plan {
         let mut p = self.clone();
         let grids = scene.grid_list();
@@ -318,15 +318,15 @@ fn pieces(
     out
 }
 
-/// The plan of a view at a viewport (physical px): visible faces of the cut block (§27.8)
-/// and visible free slices, culled to the frustum (§27.6) and not hidden inside the block,
-/// each at the §27.4 level. Hidden slices (`visible: false`) are skipped. Every
+/// The plan of a view at a viewport (physical px): visible faces of the cut block
+/// and visible free slices, culled to the frustum and not hidden inside the block,
+/// each at its selected level. Hidden slices (`visible: false`) are skipped. Every
 /// plane is split into one piece per part of the scene it crosses.
 pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
     let grid = &scene.grid;
     let levels = &scene.levels;
     let coarse = levels.len().saturating_sub(1) as u8;
-    // §31: volume planes never go finer than the finest stored volume level; only the
+    // volume planes never go finer than the finest stored volume level; only the
     // top face's surface dataset starts at level 0. A slab part allows level 0.
     let finest = scene.volume_finest_level.min(coarse);
     let multi_part = scene.parts().len() > 1;

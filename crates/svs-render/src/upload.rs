@@ -1,16 +1,16 @@
-//! Texture uploads and the world-to-texture mapping (DESIGN.md §15.2, revised by §24, §27).
+//! Texture uploads and the world-to-texture mapping.
 //!
 //! Every wavefield, plane, surface and static texture is a 3D texture in the store's
 //! `[i][j][k]` order (k fastest): width nk, height nj, depth ni, so a `TexFrame`'s buffer
 //! uploads with no transpose. A plane (at any pyramid level) is the same with its normal's
 //! extent 1.
 //!
-//! §15.2 makes L0 planes 2D textures. They are 3D textures of extent 1 along the
+//! makes L0 planes 2D textures. They are 3D textures of extent 1 along the
 //! normal here, so planes, the surface frame and volumes share one upload path, one
 //! affine formula and one shader path (linear filtering across an extent of 1 with
 //! clamp-to-edge returns the single texel). Memory and bandwidth are identical.
 //!
-//! The data arrive as svs-core's [`TexBuf`] (§24.1). Wavefield textures are `R8Unorm` companded
+//! The data arrive as svs-core's [`TexBuf`]. Wavefield textures are `R8Unorm` companded
 //! codes ([`TexBuf::Codes`]) with their [`Companding`]; static fields may be f16.
 
 use crate::{ResidentPlane, ResidentStatic, ResidentVolume, WAVE_FORMAT_F16, WAVE_FORMAT_U8};
@@ -227,7 +227,7 @@ pub fn layout_affine(t: &wgpu::Texture, m: [[f64; 4]; 3]) -> [[f64; 4]; 3] {
     if t.usage().contains(IJ_MARKER) { [m[1], m[2], m[0]] } else { m }
 }
 
-/// The §15.2 affine for a node block with node (0, 0, 0) at SW4 `origin_m`, spacing `h_m`
+/// The affine for a node block with node (0, 0, 0) at SW4 `origin_m`, spacing `h_m`
 /// per axis and `dims` nodes: rows (u ↔ k, v ↔ j, w ↔ i), each `[a_X, a_Y, a_Z, b]` with
 /// coordinate = a · (X, Y, Z) + b for world km. Evaluated in f64; node centres fall on
 /// texel centres.
@@ -246,7 +246,7 @@ pub fn tex_from_world(origin_m: [f64; 3], h_m: [f64; 3], dims: [usize; 3]) -> [[
 }
 
 /// The affine of a level's whole volume; `level_grid` is `grid.level_grid(factors)`
-/// (§27.1: origin + (f − 1)·h/2, spacing f·h per axis).
+/// ( origin + (f − 1)·h/2, spacing f·h per axis).
 pub fn level_affine(level_grid: &NodeGrid, dims: [usize; 3]) -> [[f64; 4]; 3] {
     tex_from_world(level_grid.origin_m, level_grid.h_m, dims)
 }
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn node_centres_are_texel_centres_at_every_level() {
         let grid = grid();
-        // The 2× pyramid and an anisotropic level (§27.1 stops an axis below 16 nodes).
+        // The 2× pyramid and an anisotropic level (stops an axis below 16 nodes).
         for factors in [[1, 1, 1], [2, 2, 2], [4, 4, 4], [2, 2, 1], [4, 4, 2]] {
             let g = grid.level_grid(factors);
             let m = level_affine(&g, g.shape);

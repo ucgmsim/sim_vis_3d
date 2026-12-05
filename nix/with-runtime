@@ -1,3 +1,3 @@
 #!/bin/sh
-# Run a command with the dev shell's runtime library path (DESIGN.md §11.2): Rust processes only, never the whole shell.
+# Run a command with the dev shell's runtime library path: Rust processes only, never the whole shell.
 LD_LIBRARY_PATH="${SVS_RUNTIME_LD_PATH:?not in the sim-vis-3d dev shell (nix develop)}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$@"

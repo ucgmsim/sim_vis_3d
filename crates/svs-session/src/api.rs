@@ -1,4 +1,4 @@
-//! Request and response bodies of the agent API (DESIGN.md §13.2), shared by the server
+//! Request and response bodies of the agent API, shared by the server
 //! and `svs ctl`.
 
 use crate::command::CameraPatch;
@@ -11,7 +11,7 @@ use svs_core::{DisplayDefaults, RuptureSummary};
 
 /// API path prefix.
 pub const API_PREFIX: &str = "/api/v1";
-/// Default listen address (§13).
+/// Default listen address.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
 /// Default `timeout_ms` of waits and screenshots.
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -68,7 +68,7 @@ pub struct HealthResponse {
     pub gpu: Option<GpuInfo>,
 }
 
-/// `GET /info`: store summary (§13.2).
+/// `GET /info`: store summary.
 ///
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InfoResponse {
@@ -80,14 +80,14 @@ pub struct InfoResponse {
     pub grid: GridInfo,
     /// Pyramid levels.
     pub levels: Vec<LevelSummary>,
-    /// §31: the finest level with a volume (planes, peak, Vs); the surface pyramid starts
+    /// the finest level with a volume (planes, peak, Vs); the surface pyramid starts
     /// at level 0.
     #[serde(default)]
     pub volume_finest_level: u8,
-    /// §31: the volume's finest spacing (m).
+    /// the volume's finest spacing (m).
     #[serde(default)]
     pub volume_spacing_m: f64,
-    /// §31: the surface's finest spacing (m), the level-0 grid's.
+    /// the surface's finest spacing (m), the level-0 grid's.
     #[serde(default)]
     pub surface_spacing_m: f64,
     /// Frame times.
@@ -107,13 +107,13 @@ pub struct InfoResponse {
     /// The schema's `layout` object.
     pub layout: serde_json::Value,
     /// Whether each stored frame is a window maximum (`layout.time_aggregate = "max"`, the
-    /// `small` preset, §30.2) rather than an instantaneous frame.
+    /// `small` preset) rather than an instantaneous frame.
     #[serde(default)]
     pub envelope: bool,
     /// Source frames per stored frame (root `time_stride`).
     #[serde(default)]
     pub time_stride: u32,
-    /// `"none"` or `"max"` (root `time_aggregate`, §30.2).
+    /// `"none"` or `"max"` (root `time_aggregate`).
     #[serde(default)]
     pub time_aggregate: String,
     /// The relief of a curvilinear store (absent on a flat store).
@@ -122,7 +122,7 @@ pub struct InfoResponse {
     /// Geographic context counts and attribution (absent without `/context`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<svs_core::ContextSummary>,
-    /// Every grid, top first (one for a single-grid store; DESIGN.md §32). For a
+    /// Every grid, top first (one for a single-grid store). For a
     /// multi-grid store `grid` above is the stacked scene grid (the top grid laterally,
     /// every grid's layers as scene layers k).
     #[serde(default)]
@@ -210,7 +210,7 @@ pub struct GridInfo {
 pub struct LevelSummary {
     /// Level number.
     pub level: u8,
-    /// Cumulative per-axis factors from level 0 (§27.1).
+    /// Cumulative per-axis factors from level 0.
     pub factors: [u32; 3],
     /// (ni_L, nj_L, nk_L).
     pub shape: [u32; 3],
@@ -227,7 +227,7 @@ pub struct FramesInfo {
     pub dt_s: f64,
 }
 
-/// `GET /state`: the state plus `revision` and `status` (§13.2).
+/// `GET /state`: the state plus `revision` and `status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StateResponse {
     /// The state.
@@ -321,7 +321,7 @@ pub struct MomentRateQuery {
 // screenshots
 // ---------------------------------------------------------------------------------------
 
-/// Screenshot overlays (§13.5).
+/// Screenshot overlays.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 #[allow(missing_docs)]
@@ -338,7 +338,7 @@ impl Default for Overlays {
     }
 }
 
-/// `POST /screenshot` body (§13.5). Overrides never touch the session.
+/// `POST /screenshot` body. Overrides never touch the session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ScreenshotRequest {
@@ -387,7 +387,7 @@ pub struct ScreenshotMeta {
 }
 
 // ---------------------------------------------------------------------------------------
-// discovery (§13.7)
+// discovery
 // ---------------------------------------------------------------------------------------
 
 /// `$XDG_RUNTIME_DIR/sim-vis-3d/session-<pid>.json` (mode 0600), read by `svs ctl` to find a running session.

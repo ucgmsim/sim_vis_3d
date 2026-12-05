@@ -1,9 +1,9 @@
 //! [`SceneInfo`]: what the session, renderer and GUI know about the open store
-//! (DESIGN.md §10.3: "grid, levels, frame times, display defaults").
+//! ("grid, levels, frame times, display defaults").
 //!
 //! The design names `SceneInfo` without fields. It holds exactly what the pure reducer
 //! needs (index clamping, time snapping, initial state, defaults, fingerprint matching for
-//! `LoadView`) plus what `GET /info` reports (§13.2). The engine builds it once from the
+//! `LoadView`) plus what `GET /info` reports. The engine builds it once from the
 //! store (`svs_store::scene_info`). All types here serialise, so `/info` can embed them.
 
 use crate::DisplayKind;
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 pub struct SceneInfo {
     /// Store path as opened.
     pub store_path: String,
-    /// Identity of the store's data, for saved views (§12.5).
+    /// Identity of the store's data, for saved views.
     pub fingerprint: StoreFingerprint,
     /// Root attribute `format_version`.
     pub format_version: u32,
@@ -24,10 +24,10 @@ pub struct SceneInfo {
     pub grid: NodeGrid,
     /// Georeference (azimuth for ENU, compass).
     pub georef: Sw4Georef,
-    /// Every wavefield pyramid level (§27.1), level 0 first. The surface pyramid has the
+    /// Every wavefield pyramid level, level 0 first. The surface pyramid has the
     /// same levels with factors `[fi, fj, 1]` and shapes `[ni_L, nj_L, 1]`.
     pub levels: Vec<LevelInfo>,
-    /// §31: the finest level with a volume; planes and statics are never requested
+    /// the finest level with a volume; planes and statics are never requested
     /// finer (the top face's surface dataset still starts at level 0).
     #[serde(default)]
     pub volume_finest_level: u8,
@@ -59,7 +59,7 @@ pub struct SceneInfo {
     /// Counts and attribution of the context, for `/info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_summary: Option<crate::context::ContextSummary>,
-    /// The grids, top first (DESIGN.md §32; [`crate::stack`]). For a multi-grid
+    /// The grids, top first ([`crate::stack`]). For a multi-grid
     /// store `grid` is the stacked scene grid ([`crate::stack::scene_grid`]) and `levels`
     /// describe grid 0. Empty means one grid described by `grid`, `levels` and
     /// `volume_finest_level` without a slab ([`SceneInfo::grid_list`]).
@@ -101,14 +101,14 @@ impl SceneInfo {
         self.frame_times_s.len()
     }
 
-    /// §31: the finest volume spacing (m, along i), coarser than the grid's when the
+    /// the finest volume spacing (m, along i), coarser than the grid's when the
     /// volume starts above level 0.
     pub fn volume_spacing_m(&self) -> f64 {
         let l = usize::from(self.volume_finest_level).min(self.levels.len().saturating_sub(1));
         self.levels.get(l).map_or(self.grid.h_m[0], |l| l.h_m[0])
     }
 
-    /// §31: the stored resolutions, e.g. `"volume 400 m, surface 200 m"` (or
+    /// the stored resolutions, e.g. `"volume 400 m, surface 200 m"` (or
     /// `"volume and surface 200 m"` when equal), for the status line.
     pub fn resolution_note(&self) -> String {
         let (v, s) = (self.volume_spacing_m(), self.grid.h_m[0]);
@@ -148,7 +148,7 @@ impl SceneInfo {
     }
 }
 
-/// One wavefield pyramid level (§27.1).
+/// One wavefield pyramid level.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LevelInfo {
     /// Level number L.
@@ -168,7 +168,7 @@ impl LevelInfo {
         LevelInfo { level, factors, shape: g.shape, h_m: g.h_m }
     }
 
-    /// Every level of `grid`'s §27.1 pyramid.
+    /// Every level of `grid`'s pyramid.
     pub fn pyramid(grid: &NodeGrid) -> Vec<LevelInfo> {
         crate::geometry::pyramid_factors(grid.shape)
             .into_iter()
@@ -187,7 +187,7 @@ pub struct DisplayDefaults {
     pub surface_vmax: BTreeMap<DisplayKind, f64>,
 }
 
-/// Identity of a store's data (§12.5). Matching uses (`ssi_header_sha256`, `shape`,
+/// Identity of a store's data. Matching uses (`ssi_header_sha256`, `shape`,
 /// `h_m`, `nt`); `path` and `format_version` are informational.
 ///
 /// Defined here (re-exported by svs-session) because `SceneInfo` carries the open
@@ -210,7 +210,7 @@ pub struct StoreFingerprint {
 }
 
 impl StoreFingerprint {
-    /// Whether two fingerprints name the same data (§12.5).
+    /// Whether two fingerprints name the same data.
     pub fn matches(&self, other: &StoreFingerprint) -> bool {
         self.ssi_header_sha256 == other.ssi_header_sha256
             && self.shape == other.shape
@@ -219,7 +219,7 @@ impl StoreFingerprint {
     }
 }
 
-/// Rupture summary for `/info`, `/rupture` and the reducer (§13.2).
+/// Rupture summary for `/info`, `/rupture` and the reducer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuptureSummary {
     /// Segments in fields-file order.
@@ -249,7 +249,7 @@ pub struct SegmentSummary {
     pub cell_grid_shape: [u32; 2],
 }
 
-/// Seismic moment with the generator's and SW4's rigidity (`m0_nm` of §13.2).
+/// Seismic moment with the generator's and SW4's rigidity (`m0_nm`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MomentPair {
     /// Generator rigidity (N m).

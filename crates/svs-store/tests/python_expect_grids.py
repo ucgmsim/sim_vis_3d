@@ -1,4 +1,4 @@
-"""Multi-grid expectations for svs-store's `Hdf5Store` tests (DESIGN.md §32).
+"""Multi-grid expectations for svs-store's `Hdf5Store` tests.
 
 Run by `tests/multigrid.rs` as ``uv run python python_expect_grids.py STORE OUT.json FRAME``.
 Writes, for every grid of a store: its level shapes (``[0, 0, 0]`` where a level
@@ -48,7 +48,7 @@ def main() -> None:
                 continue
             shape = vs.level_shape(level, n)
             grid["levels"].append(list(shape))
-            path = fmt.GRIDS_VOLUME.format(grid=n, level=level, field="mag")
+            path = fmt.GRIDS_VOLUME.format(grid=n, level=level)
             for axis in range(3):
                 for index in sorted({0, shape[axis] // 2, shape[axis] - 1}):
                     box = [slice(None)] * 3
@@ -62,7 +62,7 @@ def main() -> None:
                             "codes": np.asarray(codes).ravel().tolist(),
                         }
                     )
-        peak = fmt.GRIDS_PEAK.format(grid=n, field="mag")
+        peak = fmt.GRIDS_PEAK.format(grid=n)
         grid["peak_codes"] = (
             np.asarray(vs.codes(peak, (slice(None),) * 3)).ravel().tolist()
         )

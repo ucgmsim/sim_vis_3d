@@ -1,4 +1,4 @@
-//! Pure parts of §27: visible block faces per camera octant and in map view, cuts clipping
+//! Pure parts of visible block faces per camera octant and in map view, cuts clipping
 //! faces, hidden free slices, frustum culling and the level-selection table.
 
 use glam::DVec3;
@@ -128,7 +128,7 @@ fn free_slices_inside_the_block_are_hidden() {
     assert!(!slice_hidden_by_block(&g, &side, &c, &Orientation::EastWest { i: 30 }));
 }
 
-/// Levels with factors that stop halving k at 16 nodes (§27.1): 200 m grid of 400 × 400 × 32.
+/// Levels with factors that stop halving k at 16 nodes: 200 m grid of 400 × 400 × 32.
 fn levels() -> (NodeGrid, Vec<LevelInfo>) {
     let g = NodeGrid::isotropic(200.0, [0.0; 3], [400, 400, 32]);
     let f = [[1, 1, 1], [2, 2, 2], [4, 4, 2], [8, 8, 2]];

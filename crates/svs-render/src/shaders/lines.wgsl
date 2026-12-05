@@ -1,4 +1,4 @@
-// Line lists (§15.1 steps 5–6): isochrones, domain box, slice outlines. Pulled towards the
+// Line lists (steps 5–6): isochrones, domain box, slice outlines. Pulled towards the
 // camera by `frame.params.w` in NDC depth so lines lying on a slice's edge win the depth
 // test (Vulkan's depth bias does not apply to line primitives).
 

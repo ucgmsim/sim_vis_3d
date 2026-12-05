@@ -1,4 +1,4 @@
-//! The decode worker pool (DESIGN.md §27.5): std threads calling the store off the render
+//! The decode worker pool: std threads calling the store off the render
 //! thread, fed by one priority-ordered queue that the planner replaces on every plan.
 //! Requests no longer wanted are removed from the queue before a worker sees them (they
 //! never reach the store); results of requests that became unwanted while running are

@@ -184,11 +184,6 @@
       "doc": "Dataset ``(nt, ni_L, nj_L)`` u1, coded: the field on the free surface (k = 0) at pyramid level L, the 2D block mean with the level's (fi, fj).",
       "dtype": "|u1",
       "fields": {
-        "field": {
-          "enum": "fields",
-          "kind": "enum",
-          "required": "all"
-        },
         "level": {
           "kind": "range",
           "start": 0,
@@ -217,7 +212,7 @@
           "symbol": "nj_L"
         }
       ],
-      "template": "/surface{level}/{field}",
+      "template": "/surface{level}/mag",
       "units": "m/s",
       "when": "always"
     },
@@ -345,13 +340,7 @@
       "constant": "SURFACE_PEAK",
       "doc": "Dataset ``(ni, nj)`` u1, coded: the same on the free surface.",
       "dtype": "|u1",
-      "fields": {
-        "field": {
-          "enum": "fields",
-          "kind": "enum",
-          "required": "all"
-        }
-      },
+      "fields": {},
       "shape": [
         "ni",
         "nj"
@@ -368,7 +357,7 @@
           "symbol": "nj"
         }
       ],
-      "template": "/peak/surface_{field}",
+      "template": "/peak/surface_mag",
       "units": "m/s",
       "when": "always"
     },
@@ -736,11 +725,6 @@
       "doc": "Dataset ``(nt, ni_L, nj_L, nkv_L)`` u1, coded: one grid's field at pyramid level L, for the grid's levels ``volume_finest_level <= L < levels`` at full depth, and level 0 over its slab layers k < level0_nk when the group has `ATTR_LEVEL0_NK`. With time_aggregate ``max`` frame n is the per-node maximum over its window of SW4 frames, taken on the ``.ssi``'s nodes before the decimation and the pyramid.",
       "dtype": "|u1",
       "fields": {
-        "field": {
-          "enum": "fields",
-          "kind": "enum",
-          "required": "all"
-        },
         "grid": {
           "kind": "range",
           "start": 0,
@@ -782,7 +766,7 @@
           "symbol": "nkv_gL"
         }
       ],
-      "template": "/grids/{grid}/vol{level}/{field}",
+      "template": "/grids/{grid}/vol{level}/mag",
       "units": "m/s",
       "when": "always"
     },
@@ -911,11 +895,6 @@
       "doc": "Dataset ``(ni_gN, nj_gN, nk_gN)`` u1, coded: per-node maximum over all SW4 frames of the field at the grid's volume_finest_level N, the block mean of the level-0 peaks with level N's factors.",
       "dtype": "|u1",
       "fields": {
-        "field": {
-          "enum": "fields",
-          "kind": "enum",
-          "required": "all"
-        },
         "grid": {
           "kind": "range",
           "start": 0,
@@ -944,7 +923,7 @@
           "symbol": "nk_gN"
         }
       ],
-      "template": "/grids/{grid}/peak/{field}",
+      "template": "/grids/{grid}/peak/mag",
       "units": "m/s",
       "when": "always"
     },
@@ -1073,11 +1052,6 @@
       "doc": "Dataset ``(ni_g, nj_g, nk_slab_g)`` u1, coded, for a grid whose group has `ATTR_LEVEL0_NK`: the level-0 per-node peaks of the slab layers (factors (1, 1, 1)); `GRIDS_PEAK` keeps the whole grid at level N.",
       "dtype": "|u1",
       "fields": {
-        "field": {
-          "enum": "fields",
-          "kind": "enum",
-          "required": "all"
-        },
         "grid": {
           "kind": "range",
           "start": 0,
@@ -1107,7 +1081,7 @@
           "symbol": "nk_slab_g"
         }
       ],
-      "template": "/grids/{grid}/peak/{field}_level0",
+      "template": "/grids/{grid}/peak/mag_level0",
       "units": "m/s",
       "when": "always"
     },
@@ -2607,9 +2581,6 @@
       "prefilter",
       "spectrum"
     ],
-    "fields": [
-      "mag"
-    ],
     "lut_names": [
       "magnitude",
       "vs",
@@ -3194,7 +3165,7 @@
     "no_unexpected_datasets": "Every dataset in the file is an instance of a template of datasets, or a chunk table.",
     "pyramid_levels": "levels equals the number of levels pyramid.rule gives the root shape with the layout's pyramid_max_values; level factors follow the same rule.",
     "segments_match": "/rupture/isochrones has the same members as /rupture/segments.",
-    "slab": "A grid's level0_nk is at most its nk and only present with volume_finest_level > 0; its vol0, level-0 Vs codes and peak/{field}_level0 then have level0_nk layers (checked through nkv_gL and nk_slab_g).",
+    "slab": "A grid's level0_nk is at most its nk and only present with volume_finest_level > 0; its vol0, level-0 Vs codes and peak/mag_level0 then have level0_nk layers (checked through nkv_gL and nk_slab_g).",
     "source_spacing": "h_m equals source_h_m x source_factors[0] (relative tolerance 1e-9); every source factor is a power of two.",
     "triangle_indices": "Each segment's triangles index vertices below 4 Nc.",
     "volume_finest_level": "0 <= volume_finest_level < levels; a grid's vol{L}/mag and material/vol{L}/vs_code exist for volume_finest_level <= L < levels (and level 0 over a slab) only, and its peak/mag has that level's extents and factors."

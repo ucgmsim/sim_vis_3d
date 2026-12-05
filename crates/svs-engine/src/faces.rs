@@ -1,4 +1,4 @@
-//! The block view's visible faces (DESIGN.md §27.8): which of the six faces of the cut
+//! The block view's visible faces: which of the six faces of the cut
 //! block point at the camera, their quads, and whether a free slice is hidden inside it.
 //!
 //! World axes (§3): X east = j, Y north = i, Z up = −k. All positions are true world km;
@@ -191,7 +191,7 @@ fn face_corners(face: Face, lo: DVec3, hi: DVec3) -> [DVec3; 4] {
 }
 
 /// Whether a free slice lies entirely inside the closed block, so the opaque faces hide it
-/// from a camera outside (§27.8: never requested).
+/// from a camera outside (never requested).
 pub fn slice_hidden_by_block(
     grid: &NodeGrid,
     block: &BlockState,

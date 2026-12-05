@@ -1,7 +1,7 @@
-//! The session host (DESIGN.md §10.2, §12.2, §16, revised by §27): one [`Engine`] per
+//! The session host: one [`Engine`] per
 //! process owns the authoritative snapshot (`Mutex<Snapshot>` + `tokio::sync::watch`),
-//! turns it into store requests (block faces and free slices at their levels, §27.3–§27.8),
-//! decodes them on a worker pool off the render thread with decode-ahead (§27.5), uploads
+//! turns it into store requests (block faces and free slices at their levels),
+//! decodes them on a worker pool off the render thread with decode-ahead, uploads
 //! what is resident and renders offscreen ([`Engine::tick`]), and renders screenshots with
 //! overlays ([`Engine::screenshot_rgba`]). Implements [`SessionHandle`] for the GUI and the
 //! server.
@@ -15,14 +15,14 @@
 //! - Requests are keyed by data identity ([`DataKey`]: source, level, frame), so a face and
 //!   a free slice on the same plane share one decode and one texture.
 //! - A plane whose selected level is the coarsest is drawn from the coarsest volume (always
-//!   resident, §27.3) instead of requesting the same data again as a plane.
+//!   resident) instead of requesting the same data again as a plane.
 //! - Presentation: a frame is presented when every request of it is resident ("complete");
 //!   `ready_revision` advances only then. While the time does not change (camera moves,
 //!   slice drags, cuts), an incomplete frame is presented as soon as its coarsest volume is
-//!   resident, with missing planes sampled from that volume (§27.3 "something to show at
+//!   resident, with missing planes sampled from that volume ( "something to show at
 //!   once"); after a time change the last presented frame stays until the new one is
-//!   complete (§27.5). Playback advances only to complete frames, so it slows rather than
-//!   skips (§12.2).
+//!   complete. Playback advances only to complete frames, so it slows rather than
+//!   skips.
 //! - Statics (Vs, peak) are requested at the coarsest level, only when a layer needs them.
 //! - Decode-ahead keeps up to [`MAX_AHEAD`] frames in the play direction, fewer if the
 //!   ring cap ([`EngineOptions::ring_bytes`]) is reached; anything not wanted by the current
@@ -67,16 +67,16 @@ use svs_session::{
 use svs_store::{SceneStore, StaticField};
 use tokio::sync::{oneshot, watch};
 
-/// Default decode-ahead ring cap (§27.5): 1 GiB.
+/// Default decode-ahead ring cap: 1 GiB.
 pub const DEFAULT_RING_BYTES: u64 = 1 << 30;
 /// Default offscreen viewport of [`Engine::tick`] (physical px).
 pub(crate) const DEFAULT_VIEWPORT: [u32; 2] = [1920, 1080];
 /// Most frames decoded ahead while playing (the ring cap may allow fewer).
 pub(crate) const MAX_AHEAD: usize = 64;
 /// A change of camera, slices, cuts or layers within this long counts as dragging
-/// (§27.4 "while playing or dragging").
+/// ("while playing or dragging").
 pub(crate) const INTERACTION_HOLD: Duration = Duration::from_millis(200);
-/// The decode budget is this fraction of the playback period (§16.2's 0.7).
+/// The decode budget is this fraction of the playback period ('s 0.7).
 pub(crate) const BUDGET_FRACTION: f64 = 0.7;
 /// Decode cost assumed before the first measurement (s per value).
 pub(crate) const DEFAULT_SECONDS_PER_VALUE: f64 = 10e-9;
@@ -95,7 +95,7 @@ pub enum EngineError {
     View(String),
 }
 
-/// Memory and thread budgets (§16.1).
+/// Memory and thread budgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budgets {
     /// RAM for decoded frames, planes and series (bytes); default min(12 GB, 40% of RAM).
@@ -107,7 +107,7 @@ pub struct Budgets {
 }
 
 impl Budgets {
-    /// The §16.1 defaults for this machine.
+    /// The defaults for this machine.
     pub fn detect() -> Self {
         let total = std::fs::read_to_string("/proc/meminfo")
             .ok()
@@ -134,7 +134,7 @@ pub struct EngineOptions {
     /// Initial view (`--state VIEW.json`); `None` = `ViewState::initial`.
     pub initial_view: Option<ViewState>,
     /// Decode-ahead ring cap (bytes of decoded data held for future frames and the
-    /// current one), §27.5.
+    /// current one),.
     pub ring_bytes: u64,
     /// Offscreen viewport of [`Engine::tick`] (physical px); levels are selected for it.
     pub viewport: [u32; 2],
@@ -181,7 +181,7 @@ pub struct StartTimings {
 /// Exactly what a draw was given, so a test (or a GUI) can redraw it with svs-render.
 #[derive(Debug, Clone)]
 pub struct DrawRecord {
-    /// The state passed to the renderer (block faces as synthetic slices, §27.8).
+    /// The state passed to the renderer (block faces as synthetic slices).
     pub state: ViewState,
     /// Camera.
     pub camera: Camera,
@@ -1121,7 +1121,7 @@ impl Engine {
     }
 
     /// One frame of the render thread: absorbs finished decodes, plans the current
-    /// snapshot at the viewport (§27.3–§27.8), re-queues requests (stale ones dropped),
+    /// snapshot at the viewport, re-queues requests (stale ones dropped),
     /// advances playback through `Advance` commands when the next frame is resident and
     /// its period has elapsed, and — when the current frame is resident, or its coarsest
     /// volume is and the time has not changed — uploads and renders it offscreen. Never
@@ -1231,7 +1231,7 @@ impl Engine {
         lock(&self.inner.core).last_record.clone()
     }
 
-    /// Renders a screenshot on a worker thread (§13.5); overrides never touch the session.
+    /// Renders a screenshot on a worker thread; overrides never touch the session.
     /// `wait: none` waits like `ready` (planes are always drawn at their level),
     /// `background`, `msaa` and `resolution` are not yet honoured.
     pub fn screenshot(

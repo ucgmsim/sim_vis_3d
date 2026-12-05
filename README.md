@@ -107,7 +107,7 @@ These use the default code step 3; add `--code-step 1` for lossless codes.
 ## Repository layout
 
 - `src/sim_vis_3d/`: converter (`cli.py`; `store/format.py` is the format contract);
-  `schema/svs-format.json` is generated from it; `testdata/` holds golden vectors and fixtures.
+  `schema/svs-format.json` is generated from it; `testdata/stores/` holds the fixture stores.
 - `crates/`: `svs` (CLI), `svs-store` (reader), `svs-engine` (residency, levels of detail),
   `svs-render`, `svs-gui`, `svs-server` (HTTP API), `svs-session`, `svs-core`, `svs-schema`.
 - `data/context/`: towns, stations, coast, lakes, rivers, roads, NZCVM basin outlines.
@@ -119,7 +119,7 @@ These use the default code step 3; add `--code-step 1` for lossless codes.
 ```sh
 uv run pytest                                    # heavy real-case tests: scripts/heavy uv run pytest
 SVS_EXPECT_ADAPTER=NVIDIA RUST_TEST_THREADS=2 nix develop --command cargo test --workspace
-nix develop '.#ci' --command scripts/ci.sh       # schema, golden, fixtures, fmt, clippy, tests
+nix develop '.#ci' --command scripts/ci.sh       # schema, fixtures, fmt, clippy, tests
 ```
 
 `SVS_EXPECT_ADAPTER` fails the GPU tests unless the adapter name contains the substring (no

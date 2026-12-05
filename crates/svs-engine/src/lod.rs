@@ -1,4 +1,4 @@
-//! Level selection per plane (DESIGN.md §27.4) and frustum culling (§27.6): pure
+//! Level selection per plane and frustum culling: pure
 //! functions of the camera, the viewport, the plane and the pyramid.
 
 use glam::{DMat4, DVec3, DVec4};
@@ -35,7 +35,7 @@ pub fn clip_to_frustum(camera: &Camera, viewport: [u32; 2], world_km: &[DVec3]) 
 }
 
 /// The size of one screen pixel (km, exaggerated frame) at the plane's nearest visible
-/// point; `None` if no part of the plane is in the view (culled, §27.6).
+/// point; `None` if no part of the plane is in the view (culled).
 ///
 /// Perspective: the nearest visible point is the clipped polygon's vertex of least view
 /// depth (w), where a pixel spans 2·w·tan(fov/2)/H. Orthographic: height/H everywhere.
@@ -54,7 +54,7 @@ pub fn pixel_km_at_nearest(camera: &Camera, viewport: [u32; 2], world_km: &[DVec
     })
 }
 
-/// §27.4: the coarsest level with at least one texel per screen pixel at the plane's
+/// the coarsest level with at least one texel per screen pixel at the plane's
 /// nearest visible point — every in-plane spacing of the level (vertical spacing times the
 /// exaggeration) is at most one pixel — or level 0 if none is that fine. `None` when the
 /// plane is outside the view. `axis` is the plane's normal.
@@ -83,7 +83,7 @@ pub fn level_for_pixel(px_km: f64, exaggeration: f64, axis: Axis, levels: &[Leve
     levels.iter().rev().find(|l| fits(l)).map_or(0, |l| l.level)
 }
 
-/// One level coarser, bounded by the coarsest level (§27.4, while playing or dragging over
+/// One level coarser, bounded by the coarsest level (while playing or dragging over
 /// the decode budget).
 pub fn coarser(level: u8, n_levels: usize) -> u8 {
     (level + 1).min(n_levels.saturating_sub(1) as u8)

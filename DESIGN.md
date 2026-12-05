@@ -30,7 +30,7 @@ and the store must replay on a laptop.
 
 | Path | What |
 |---|---|
-| `src/sim_vis_3d/cli.py` | `sim-vis-3d prepare | info | verify | context | schema | golden` |
+| `src/sim_vis_3d/cli.py` | `sim-vis-3d prepare | info | verify | context | schema` |
 | `src/sim_vis_3d/store/format.py` | the store contract: paths, attributes, dtypes, units, companding, codecs |
 | `src/sim_vis_3d/store/schema.py` | `format.py` → `schema/svs-format.json`, and the store validator |
 | `src/sim_vis_3d/store/layout.py` | pyramid, chunk rules, predictor stages, chunk tables |
@@ -39,9 +39,9 @@ and the store must replay on a laptop.
 | `src/sim_vis_3d/sw4/` | SW4 readers: input file, `.ssi`, volimages, the replicated prefilter |
 | `src/sim_vis_3d/rupture.py` | rupture products from a `rupture_generator` fields file |
 | `src/sim_vis_3d/context.py` | towns, stations, coast, lakes, rivers, roads, basins in world km |
-| `src/sim_vis_3d/geometry.py`, `colour.py`, `golden.py` | world frame and planes, normalisers and LUTs, golden vectors for Rust |
+| `src/sim_vis_3d/geometry.py`, `colour.py` | world frame and georeference, the stored colour tables |
 | `crates/` | `svs` (CLI), `svs-store` (reader), `svs-engine` (residency, level of detail, playback), `svs-render` (wgpu), `svs-gui` (egui), `svs-server` (HTTP), `svs-session` (state and reducer), `svs-core` (geometry, camera, colour), `svs-schema` (constants from the schema JSON) |
-| `schema/`, `testdata/golden/`, `testdata/stores/` | generated contract, golden vectors, the two fixture stores |
+| `schema/`, `testdata/stores/` | generated contract, the two fixture stores |
 | `data/context/` | bundled context tables (built by `scripts/build_context_data.py`) |
 | `sw4_case/` | the three SW4 test cases (local, rch, rch-allgrids with its parent stack) |
 | `scripts/` | `ci.sh`, `heavy`, fixture and scale-store generators, `gui-smoke.sh`, `drop_page_cache.py` |
@@ -54,7 +54,7 @@ metres. The world frame is right-handed in km: `X = y/1000`, `Y = x/1000`, `Z = 
 so points below the free surface have negative Z (root attribute `world_frame`).
 
 - A pyramid level L node n sits at level-0 index `f n + (f − 1)/2` for the level's
-  cumulative factor f per axis; `NodeGrid.level(L)` gives its spacing and origin.
+  cumulative factor f per axis; Rust's `NodeGrid::level_grid` gives its spacing and origin.
 - Slice planes: a depth slice is `image[i, j]`; an east–west section has node
   `(i, j = col, k = nk − 1 − row)` and a north–south section `(i = col, j, k = nk − 1 − row)`,
   so up is up. A position maps to an index by `floor(u + 0.5)` (round half up), clamped.
@@ -64,8 +64,6 @@ so points below the free surface have negative Z (root attribute `world_frame`).
 - Curvilinear grids are stored in index space with the nominal spacing. Each carries a
   separable fit `z(i, j, k) = d(k) − (e(i, j) − ē) w(k)` (e the elevation of its top layer),
   exact to under 1 mm on the real cases; the viewer rebuilds every node's depth from it.
-
-The Rust port is checked against Python bit for bit by `testdata/golden/geometry.json`.
 
 ## 4. The display store
 
@@ -122,7 +120,7 @@ the maximum. The floor is `max(vref·10⁻⁴, the .ssi's ZFP tolerance)` (recor
 `decades`, a float ≤ 4), so no bytes go on SW4's own compression noise. One companding is
 shared by every coded dataset. `vref` and `vclip` come from a range pass over every 8th time
 block (every block of a run under 32 blocks); values above `vclip` become 255 and the
-report counts them. Golden vectors: `testdata/golden/companding.json`.
+report counts them.
 
 ### 4.4 Chunks, codecs and code step
 
@@ -179,8 +177,7 @@ volimages and the fields file.
   `--workers` (default `SLURM_CPUS_PER_TASK`), `--memory-gb`, `--overwrite`.
 - `info` prints grids, frames, levels, companding and bytes per group; `verify` runs the
   validator and checks every chunk-table row; `context STORE [--no-basins]` adds or
-  refreshes the context in place; `schema` and `golden` write or `--check` the generated
-  files.
+  refreshes the context in place; `schema` writes or `--check`s the generated schema.
 
 ## 6. The viewer
 
@@ -241,12 +238,12 @@ on every route but `/health`, and a discovery file under `$XDG_RUNTIME_DIR/sim-v
   checked exactly against `format.compand` of the analytic magnitude; schema corruptions;
   the real local case (`tests/test_case_alignment.py`, under `scripts/heavy`): codes within
   one code of the `.ssi`, frame times, onsets equal SW4's TINIT, M0 within 2 % of SW4's log.
-- **Contract files**: `sim-vis-3d schema --check`, `sim-vis-3d golden --check` and
-  `scripts/make_fixture_store.py --check` regenerate and compare. The two fixtures,
+- **Contract files**: `sim-vis-3d schema --check` and `scripts/make_fixture_store.py
+  --check` regenerate and compare. The two fixtures,
   `fake_single` (one grid, rupture, context) and `fake_multigrid` (three grids, curvilinear
   top), have sidecars of decoded codes at points in every dataset, both sides of slab
   boundaries and interfaces, chunk-table rows, the depth map, context and moment rate.
-- **Rust** (`cargo test --workspace`): the golden vectors, the fixtures against their
+- **Rust** (`cargo test --workspace`): unit tests, the fixtures against their
   sidecars, the reducer, the API on a headless server, golden screenshots on lavapipe.
 - `scripts/ci.sh` (in `nix develop '.#ci'`) runs the contract checks, `cargo fmt --check`,
   clippy with `-D warnings` and the Rust tests. `scripts/gui-smoke.sh` drives `svs view

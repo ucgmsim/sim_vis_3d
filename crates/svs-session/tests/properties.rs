@@ -1,4 +1,4 @@
-//! Property-style tests over random command sequences (DESIGN.md §18.3), with a seeded
+//! Property-style tests over random command sequences, with a seeded
 //! generator (`proptest` is not in the workspace lock): the reducer never panics, keeps the
 //! invariants (indices in range, ids unique and never reused, revision monotone, state
 //! serialisable), leaves the state alone when it refuses a batch, and applying a batch
@@ -101,9 +101,9 @@ fn random_command(r: &mut Rng, scene: &SceneInfo, other: &SceneInfo, s: &ViewSta
         17 => Command::SetDisplay {
             display: DisplayPatch {
                 kind: r.chance(0.5).then(|| r.pick(DisplayKind::ALL)),
-                scale: r.chance(0.4).then(|| {
-                    r.chance(0.8).then(|| r.pick(&[Scale::Linear, Scale::Log, Scale::Asinh]))
-                }),
+                scale: r
+                    .chance(0.4)
+                    .then(|| r.chance(0.8).then(|| r.pick(&[Scale::Linear, Scale::Log]))),
                 vmax: r.chance(0.4).then(|| r.chance(0.8).then(|| r.float(-0.1, 1.0))),
                 decades: r.chance(0.2).then(|| r.chance(0.8).then(|| r.float(-1.0, 4.0))),
                 ..Default::default()

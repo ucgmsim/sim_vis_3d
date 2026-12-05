@@ -6,7 +6,7 @@ of ``/grids/0/vol{L}/mag`` on all three axes (first, middle, last index and both
 chunk boundary) as predictor-undone codes in ``[i][j][k]`` slab order (`ViewStore.codes`),
 the surface frames, peak planes, Vs planes (float16 bits) when the store has
 material, and the rupture products (`ViewStore.rupture`). Levels below the store's
-``volume_finest_level`` (DESIGN.md §31) have no volume: shape ``[0, 0, 0]``, no planes.
+``volume_finest_level`` have no volume: shape ``[0, 0, 0]``, no planes.
 """
 
 import json
@@ -45,7 +45,7 @@ def main() -> None:
     result["decoded"] = []
     first = vs.volume_finest_level
     result["volume_finest_level"] = first
-    # DESIGN.md §32.3: a slab store also has level 0 for its leading layers.
+    # a slab store also has level 0 for its leading layers.
     slab_nk = vs.level0_layers() if first > 0 else 0
     result["slab_nk"] = slab_nk
     for level in range(vs.layout.levels):
@@ -57,7 +57,7 @@ def main() -> None:
         if level < first and not (level == 0 and slab_nk):
             result["levels"].append([0, 0, 0])
             continue
-        path = fmt.GRIDS_VOLUME.format(grid=0, level=level, field="mag")
+        path = fmt.GRIDS_VOLUME.format(grid=0, level=level)
         shape = vs.level_shape(level)
         result["levels"].append(list(shape))
         chunks = vs._dataset(path)[0].chunks[1:]
@@ -89,7 +89,7 @@ def main() -> None:
                 }
             )
 
-    peak = fmt.GRIDS_PEAK.format(grid=0, field="mag")
+    peak = fmt.GRIDS_PEAK.format(grid=0)
     result["peak_planes"] = []
     result["peak_level"] = first
     for axis in range(3):

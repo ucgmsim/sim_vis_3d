@@ -1,7 +1,7 @@
-//! The reducer's body (DESIGN.md §12.2); [`crate::reduce`] and [`crate::apply`] are the
+//! The reducer's body; [`crate::reduce`] and [`crate::apply`] are the
 //! public entry points.
 //!
-//! Rules (§12.2):
+//! Rules:
 //! - **positions clamp** (slice positions and indices, times, frame steps, camera pitch) and the clamp is reported as a [`Note`];
 //! - **values are refused** with `422 invalid` (vmax ≤ 0, speed outside 0.05..=8, opacity outside [0, 1], non-finite numbers, frame ≥ nt, level ≥
 //!   number of levels);
@@ -73,7 +73,7 @@ pub(crate) fn reduce(
     for (i, cmd) in batch.commands.iter().enumerate() {
         let mut cx = Cx { scene, i, effects: &mut effects };
         step(&mut cx, &mut s, cmd)?;
-        // §12.1: time_s is derived; kept in sync after every command.
+        // time_s is derived; kept in sync after every command.
         s.time.time_s = geom::frame_time(scene, s.time.frame);
     }
     s.time.time_s = geom::frame_time(scene, s.time.frame);
@@ -559,7 +559,7 @@ pub(crate) fn view_camera(scene: &SceneInfo, current: &Camera, view: ViewPreset)
     c
 }
 
-/// §12.1's initial camera: framing the domain from the south-west at pitch 35°.
+/// initial camera: framing the domain from the south-west at pitch 35°.
 pub(crate) fn initial_camera(scene: &SceneInfo) -> Camera {
     let mut c = Camera {
         yaw_deg: DEFAULT_YAW_DEG,
@@ -573,7 +573,7 @@ pub(crate) fn initial_camera(scene: &SceneInfo) -> Camera {
 }
 
 // ---------------------------------------------------------------------------------------
-// load view (§12.5)
+// load view
 // ---------------------------------------------------------------------------------------
 
 /// Validates a whole state for this scene: values out of range are refused, indices clamp
@@ -636,7 +636,7 @@ fn load_view(
 }
 
 // ---------------------------------------------------------------------------------------
-// block view (§27.8)
+// block view
 // ---------------------------------------------------------------------------------------
 
 fn set_cut(

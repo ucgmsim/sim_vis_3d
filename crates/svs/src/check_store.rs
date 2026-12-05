@@ -1,4 +1,4 @@
-//! `svs check-store STORE [--deep]` (§18.2): runs `Hdf5Store::check` and prints each
+//! `svs check-store STORE [--deep]`: runs `Hdf5Store::check` and prints each
 //! problem; exit 0 when there are none.
 
 use std::path::Path;

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use svs_core::{Axis, stack};
-use svs_schema::{Field, paths};
+use svs_schema::paths;
 use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError, TexBuf, TexFrame};
 
 fn root() -> PathBuf {
@@ -117,31 +117,31 @@ enum Target {
 }
 
 fn resolve(ds: &str, grids: u32) -> Target {
-    if ds == paths::surface_peak(Field::Mag) {
+    if ds == paths::surface_peak() {
         return Target::SurfacePeak;
     }
     if ds == paths::material_vs_surface_code() {
         return Target::SurfaceVs;
     }
     for l in 0..4u32 {
-        if ds == paths::surface(l, Field::Mag) {
+        if ds == paths::surface(l) {
             return Target::Surface(l as u8);
         }
     }
     for g in 0..grids {
         let gu = g as u8;
         for l in 0..4u32 {
-            if ds == paths::grids_volume(g, l, Field::Mag) {
+            if ds == paths::grids_volume(g, l) {
                 return Target::Volume(gu, l as u8);
             }
             if ds == paths::grids_material_vs_code(g, l) {
                 return Target::Vs(gu, l as u8);
             }
         }
-        if ds == paths::grids_peak(g, Field::Mag) {
+        if ds == paths::grids_peak(g) {
             return Target::Peak(gu);
         }
-        if ds == paths::grids_peak_level0(g, Field::Mag) {
+        if ds == paths::grids_peak_level0(g) {
             return Target::PeakLevel0(gu);
         }
     }
@@ -302,7 +302,7 @@ fn sidecar_matches(name: &str) {
     }
     // A point in every grid.
     for g in 0..n as u32 {
-        let v = paths::grids_volume(g, 0, Field::Mag);
+        let v = paths::grids_volume(g, 0);
         assert!(points.iter().any(|p| p["dataset"] == v.as_str()), "no point in grid {g}");
     }
     for s in exp["slab_points"].as_array().unwrap() {
@@ -359,6 +359,8 @@ fn single_meta() {
     assert!(m.stats.contains_key(&svs_schema::keys::stats("mag", "p99.9")));
     assert!(m.vs_range_m_s.is_some() && m.vp_max_m_s.is_some());
     assert!(!m.display.vmax.is_empty());
+    // The converter's colour tables equal the viewer's built-in copy.
+    assert_eq!(m.luts, svs_core::Luts::reference());
     assert_eq!((m.time_stride, m.time_aggregate.as_str()), (1, "none"));
     let info = svs_store::scene_info(&store);
     assert_eq!(info.fingerprint.ssi_header_sha256, m.ssi_header_sha256);
@@ -509,7 +511,7 @@ fn compare_with_python(store: &Hdf5Store, py: &Value) {
 }
 
 /// Physical values of `read_plane` equal Python `ViewStore.read` (f32), which checks the
-/// store's (possibly non-integer, §30.3) `decades`.
+/// store's (possibly non-integer) `decades`.
 fn compare_decoded(store: &Hdf5Store, py: &Value) {
     let Some(entries) = py["decoded"].as_array() else { return };
     assert!(!entries.is_empty());
@@ -600,7 +602,7 @@ fn rch_store_equals_python_reader() {
     assert_eq!((m.time_stride, m.time_aggregate.as_str()), (1, "none"));
     let py = python(&path, "150", "rch");
     let decades = py["decades"].as_f64().unwrap();
-    assert!(decades.fract() != 0.0, "RCH decades {decades} should be non-integer (§30.3)");
+    assert!(decades.fract() != 0.0, "RCH decades {decades} should be non-integer ");
     assert!(!py["material"].is_null(), "the RCH store has material");
     assert!(m.vs_range_m_s.is_some());
     compare_with_python(&store, &py);
@@ -628,7 +630,7 @@ fn culling(store: &Hdf5Store) {
             if shape == [0; 3] {
                 continue;
             }
-            let vpath = paths::grids_volume(n as u32, level.into(), Field::Mag);
+            let vpath = paths::grids_volume(n as u32, level.into());
             let (grid, chunk) = store.chunk_layout_of(&vpath).unwrap();
             for axis in [Axis::X, Axis::Y, Axis::Z] {
                 let a = axis.index();
@@ -668,7 +670,7 @@ fn culling(store: &Hdf5Store) {
     for level in 0..store.meta().levels.len() as u8 {
         store.take_chunk_log();
         store.read_surface(4, level).unwrap();
-        let s = paths::surface(level.into(), Field::Mag);
+        let s = paths::surface(level.into());
         assert!(store.take_chunk_log().iter().all(|(p, _, _)| *p == s));
     }
     store.log_chunks(false);
@@ -678,7 +680,7 @@ fn culling(store: &Hdf5Store) {
 fn culling_local() {
     let Some(path) = scratch("local.svs.h5") else { return };
     let store = Hdf5Store::open(&path).unwrap();
-    let v = paths::grids_volume(0, 0, Field::Mag);
+    let v = paths::grids_volume(0, 0);
     assert_eq!(store.chunk_layout_of(&v).unwrap().0, [3, 3, 3]);
     culling(&store);
 }
@@ -732,10 +734,7 @@ fn corrupt_truncated() {
 #[test]
 fn corrupt_missing_chunk_table() {
     let p = copy_fixture("notable");
-    hdf5::File::open_rw(&p)
-        .unwrap()
-        .unlink(&table_path(&paths::grids_volume(0, 1, Field::Mag)))
-        .unwrap();
+    hdf5::File::open_rw(&p).unwrap().unlink(&table_path(&paths::grids_volume(0, 1))).unwrap();
     let e = open_err(&p);
     assert!(matches!(&e, StoreError::Invalid(m) if m.contains("missing chunk table")), "{e}");
 }
@@ -747,7 +746,7 @@ fn corrupt_missing_chunk_table() {
 fn corrupt_row_out_of_bounds() {
     let p = copy_fixture("oob");
     let len = std::fs::metadata(&p).unwrap().len();
-    let vol0 = paths::grids_volume(0, 0, Field::Mag);
+    let vol0 = paths::grids_volume(0, 0);
     {
         let f = hdf5::File::open_rw(&p).unwrap();
         let ds = f.dataset(&table_path(&vol0)).unwrap();
@@ -775,7 +774,7 @@ fn mapped_chunk_tables_match_hdf5() {
     let p = fixture("fake_single");
     let store = Hdf5Store::open(&p).unwrap();
     let f = hdf5::File::open(&p).unwrap();
-    for ds_path in [paths::grids_volume(0, 0, Field::Mag), paths::grids_volume(0, 1, Field::Mag)] {
+    for ds_path in [paths::grids_volume(0, 0), paths::grids_volume(0, 1)] {
         let ds = f.dataset(&table_path(&ds_path)).unwrap();
         let (frames, cpf) = (ds.shape()[0], ds.shape()[1]);
         let t = ds.read_raw::<u64>().unwrap();
@@ -795,7 +794,7 @@ fn corrupt_unknown_codec() {
     let p = copy_fixture("codec");
     {
         let f = hdf5::File::open_rw(&p).unwrap();
-        let ds = f.dataset(&paths::grids_volume(0, 0, Field::Mag)).unwrap();
+        let ds = f.dataset(&paths::grids_volume(0, 0)).unwrap();
         ds.delete_attr("codec").unwrap();
         let v: hdf5::types::VarLenUnicode = "lz4".parse().unwrap();
         ds.new_attr::<hdf5::types::VarLenUnicode>()
@@ -808,13 +807,13 @@ fn corrupt_unknown_codec() {
     assert!(matches!(&e, StoreError::Invalid(m) if m.contains("unknown codec")), "{e}");
 }
 
-/// §34: a misspelt stage, a k difference on a surface and a bad or missing code step are
+/// a misspelt stage, a k difference on a surface and a bad or missing code step are
 /// typed errors.
 #[test]
 fn corrupt_codec_stage_predictor_and_step() {
     let set_str = |p: &Path, name: &str, value: &str| {
         let f = hdf5::File::open_rw(p).unwrap();
-        let ds = f.dataset(&paths::grids_volume(0, 1, Field::Mag)).unwrap();
+        let ds = f.dataset(&paths::grids_volume(0, 1)).unwrap();
         ds.delete_attr(name).unwrap();
         let v: hdf5::types::VarLenUnicode = value.parse().unwrap();
         ds.new_attr::<hdf5::types::VarLenUnicode>().create(name).unwrap().write_scalar(&v).unwrap();
@@ -826,7 +825,7 @@ fn corrupt_codec_stage_predictor_and_step() {
     let p = copy_fixture("kdiff2d");
     {
         let f = hdf5::File::open_rw(&p).unwrap();
-        let ds = f.dataset(&paths::surface(0, Field::Mag)).unwrap();
+        let ds = f.dataset(&paths::surface(0)).unwrap();
         ds.delete_attr("codec").unwrap();
         let v: hdf5::types::VarLenUnicode = "kdiff+zstd".parse().unwrap();
         ds.new_attr::<hdf5::types::VarLenUnicode>()
@@ -840,7 +839,7 @@ fn corrupt_codec_stage_predictor_and_step() {
     let p = copy_fixture("step");
     {
         let f = hdf5::File::open_rw(&p).unwrap();
-        let ds = f.dataset(&paths::grids_volume(0, 1, Field::Mag)).unwrap();
+        let ds = f.dataset(&paths::grids_volume(0, 1)).unwrap();
         let _ = ds.delete_attr("code_step");
         ds.new_attr::<i64>().create("code_step").unwrap().write_scalar(&4i64).unwrap();
     }
@@ -849,10 +848,7 @@ fn corrupt_codec_stage_predictor_and_step() {
     let p = copy_fixture("nostep");
     {
         let f = hdf5::File::open_rw(&p).unwrap();
-        f.dataset(&paths::grids_volume(0, 1, Field::Mag))
-            .unwrap()
-            .delete_attr("code_step")
-            .unwrap();
+        f.dataset(&paths::grids_volume(0, 1)).unwrap().delete_attr("code_step").unwrap();
     }
     let e = open_err(&p);
     assert!(matches!(&e, StoreError::Invalid(m) if m.contains("code_step")), "{e}");
@@ -863,7 +859,7 @@ fn corrupt_wrong_dtype() {
     let p = copy_fixture("dtype");
     {
         let f = hdf5::File::open_rw(&p).unwrap();
-        let path = table_path(&paths::surface(0, Field::Mag));
+        let path = table_path(&paths::surface(0));
         let shape = f.dataset(&path).unwrap().shape();
         f.unlink(&path).unwrap();
         let ds = f.new_dataset::<f64>().shape(shape.clone()).create(path.as_str()).unwrap();
@@ -888,10 +884,8 @@ fn corrupt_format_version() {
 #[test]
 fn corrupt_chunk_bytes() {
     let p = copy_fixture("bytes");
-    let [offset, size] = Hdf5Store::open(&p)
-        .unwrap()
-        .chunk_table_row(&paths::grids_volume(0, 0, Field::Mag), 5, 0)
-        .unwrap();
+    let [offset, size] =
+        Hdf5Store::open(&p).unwrap().chunk_table_row(&paths::grids_volume(0, 0), 5, 0).unwrap();
     {
         use std::io::{Seek, SeekFrom, Write};
         let mut f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();

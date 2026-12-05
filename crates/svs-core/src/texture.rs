@@ -1,14 +1,14 @@
-//! GPU-ready buffers shared by the store, the engine and the renderer (DESIGN.md §24.1).
+//! GPU-ready buffers shared by the store, the engine and the renderer.
 //!
 //! Moved here from svs-store so svs-render can take them without depending on the
-//! store (§10.3); svs-store re-exports them.
+//! store; svs-store re-exports them.
 
 use crate::companding::Companding;
 
 /// GPU-ready data of one scalar field, tagged by texture format.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TexBuf {
-    /// Companded wavefield codes (§23.2, §26.1) → `R8Unorm`; physical value by
+    /// Companded wavefield codes → `R8Unorm`; physical value by
     /// [`Companding::decode`].
     Codes {
         /// One code per node.

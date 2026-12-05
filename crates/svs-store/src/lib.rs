@@ -1,9 +1,9 @@
-//! Scene-store access (DESIGN.md §4, §10.4, revised by §23–§27): the [`SceneStore`]
+//! Scene-store access (DESIGN.md §4): the [`SceneStore`]
 //! trait, GPU-ready buffers ([`TexBuf`], [`TexFrame`], defined in svs-core and re-exported
 //! here), the analytic [`SyntheticStore`] and the HDF5 reader [`Hdf5Store`].
 //!
 //! Every path and attribute name comes from `svs_schema` (no `"/..."` literals here; a
-//! test enforces it, §4.4).
+//! test enforces it).
 
 use svs_core::colour::Luts;
 use svs_core::{
@@ -69,11 +69,11 @@ pub enum StoreError {
 /// Result of store access.
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 
-/// Read access to a scene store (§10.4 as revised by §24, §26, §27). Implementations:
+/// Read access to a scene store. Implementations:
 /// [`SyntheticStore`], [`Hdf5Store`]; tests may add fakes.
 ///
-/// One wavefield field, `mag` (§26.1), served as companded codes ([`TexBuf::Codes`]);
-/// levels are the §27.1 pyramid (level `L` of `meta().levels`). No time series (§26.2).
+/// One wavefield field, `mag`, served as companded codes ([`TexBuf::Codes`]);
+/// levels are pyramid (level `L` of `meta().levels`). No time series.
 pub trait SceneStore: Send + Sync {
     /// Grid, georef, frames, levels, stats, display, LUTs.
     fn meta(&self) -> &StoreMeta;
@@ -184,17 +184,17 @@ pub fn crop_frame(t: &TexFrame, axis: Axis, crop: Crop) -> TexFrame {
 /// A static (time-independent) field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StaticField {
-    /// `peak/mag` (§23.5, §26.1), companded codes.
+    /// `peak/mag`, companded codes.
     PeakMag,
-    /// Vs at level `L`, f16, decoded from the Vs codes (§31), which start at
+    /// Vs at level `L`, f16, decoded from the Vs codes, which start at
     /// `volume_finest_level`.
     Vs,
-    /// `/material/surface_vs_code` (§31.2), level-0 Vs on the free surface at full
+    /// `/material/surface_vs_code`, level-0 Vs on the free surface at full
     /// resolution, f16 `[ni, nj, 1]` whatever level is asked; grid 0 only.
     SurfaceVs,
 }
 
-/// Decode cost of one frame of a level (§16.2).
+/// Decode cost of one frame of a level.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CostEstimate {
     /// Values per frame.
@@ -205,9 +205,9 @@ pub struct CostEstimate {
     pub seconds_per_frame: Option<f64>,
 }
 
-/// Everything about a store except its arrays (the Rust `api.StoreMeta`, §4.6).
+/// Everything about a store except its arrays (the Rust `api.StoreMeta`).
 ///
-/// §10.4's comment lists "grid, georef, frames, levels, stats, display, luts"; the
+/// comment lists "grid, georef, frames, levels, stats, display, luts"; the
 /// identity, material and layout fields are added for `SceneInfo`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoreMeta {
@@ -223,10 +223,10 @@ pub struct StoreMeta {
     pub georef: Sw4Georef,
     /// `/time/frame_s`.
     pub frame_times_s: Vec<f64>,
-    /// Every pyramid level (§27.1), level 0 first, with its cumulative factors. The
+    /// Every pyramid level, level 0 first, with its cumulative factors. The
     /// surface pyramid has the same levels with `nk = 1`.
     pub levels: Vec<LevelInfo>,
-    /// §31: grid 0's finest level with a volume (`vol{L}/mag`, the peak and Vs exist for
+    /// grid 0's finest level with a volume (`vol{L}/mag`, the peak and Vs exist for
     /// `L >= volume_finest_level`); the surface pyramid always starts at level 0.
     pub volume_finest_level: u8,
     /// Whether the top grid is curvilinear.
@@ -248,14 +248,14 @@ pub struct StoreMeta {
     /// Root `time_stride`: source frames per stored frame.
     pub time_stride: u32,
     /// Root `time_aggregate`: `"none"` (instantaneous frames) or `"max"` (each frame the
-    /// window maximum, §30.2).
+    /// window maximum).
     pub time_aggregate: String,
-    /// Every `/grids/{n}`, top first (DESIGN.md §32); at least one.
+    /// Every `/grids/{n}`, top first; at least one.
     pub grids: Vec<svs_core::GridInfo>,
 }
 
 /// The session's view of a store (built once by the engine), with the store fingerprint
-/// (`ssi_header_sha256`, level-0 shape, h, nt; §12.5).
+/// (`ssi_header_sha256`, level-0 shape, h, nt).
 pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
     let m = store.meta();
     let rupture = store.rupture().filter(|r| !r.segments.is_empty()).map(|r| {
@@ -325,7 +325,7 @@ pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
     }
 }
 
-/// §31 Vs code of `vs` (m/s) between `lo` (code 0) and `hi` (code 255), as
+/// Vs code of `vs` (m/s) between `lo` (code 0) and `hi` (code 255), as
 /// `format.vs_encode`: 255 log steps, clamped.
 pub fn vs_encode(vs: f64, lo: f64, hi: f64) -> u8 {
     let span = (hi.log10() - lo.log10()).max(1e-12);
@@ -334,7 +334,7 @@ pub fn vs_encode(vs: f64, lo: f64, hi: f64) -> u8 {
     (x * 255.0).round_ties_even() as u8
 }
 
-/// §31: the 256 Vs values (m/s) of the codes between `lo` and `hi`, as `format.vs_decode`
+/// the 256 Vs values (m/s) of the codes between `lo` and `hi`, as `format.vs_decode`
 /// in f64, rounded to f32 then f16 (what the Python reader's float32 values cast to
 /// float16 give), for decoding a Vs code dataset to the f16 the renderer takes.
 pub fn vs_decode_lut(lo: f64, hi: f64) -> Vec<half::f16> {

@@ -1,4 +1,4 @@
-//! Table-driven reducer tests (DESIGN.md §18.3): each command's success, its clamping
+//! Table-driven reducer tests: each command's success, its clamping
 //! notes and each of its errors; batches, revisions, ids, time snapping.
 
 mod common;
@@ -546,14 +546,14 @@ fn cases() -> Vec<Case> {
             vec![disp(DisplayPatch {
                 kind: Some(DisplayKind::PeakMag),
                 vmax: Some(Some(0.05)),
-                scale: Some(Some(Scale::Asinh)),
+                scale: Some(Some(Scale::Linear)),
                 ..Default::default()
             })],
             yes(|s, _| {
                 let d = &s.state.display;
                 assert_eq!(
                     (d.kind, d.vmax, d.scale),
-                    (DisplayKind::PeakMag, Some(0.05), Some(Scale::Asinh))
+                    (DisplayKind::PeakMag, Some(0.05), Some(Scale::Linear))
                 );
                 assert_eq!(d.decades, None);
             }),
@@ -583,7 +583,7 @@ fn cases() -> Vec<Case> {
             vec![disp(DisplayPatch { decades: Some(Some(-1.0)), ..Default::default() })],
             no(Invalid),
         ),
-        // Every kind is unsigned (§26.3), so a log scale is always accepted and is kept
+        // Every kind is unsigned, so a log scale is always accepted and is kept
         // when the kind changes.
         case(
             "set_display log on peak_mag",
@@ -847,7 +847,7 @@ fn table() {
             }
         }
     }
-    // Every op of §12.2 has at least one case.
+    // Every op of has at least one case.
     for op in [
         "set_time",
         "set_frame",
@@ -883,7 +883,7 @@ fn table() {
 #[test]
 fn initial_state() {
     let scene = scene();
-    // §27.8: the uncut block, no free slices.
+    // the uncut block, no free slices.
     let b = ViewState::initial(&scene);
     check_invariants(&scene, &b);
     assert!(b.slices.is_empty());

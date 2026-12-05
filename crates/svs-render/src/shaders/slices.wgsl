@@ -1,6 +1,6 @@
-// Slices and the free surface (§15.1 steps 2–3, §15.3): a quad per slice; each fragment
+// Slices and the free surface (steps 2–3): a quad per slice; each fragment
 // maps its world position to a texture coordinate, samples the `mag` codes (linear, clamp
-// to edge), decodes them to m/s by the inverse companding, normalises (§7, f32) and looks
+// to edge), decodes them to m/s by the inverse companding, normalises (f32) and looks
 // the colour up in the LUT. Fragments outside the clip box are discarded.
 
 struct Slice {
@@ -161,33 +161,25 @@ fn vs_slice(@builtin(vertex_index) vi: u32) -> VOut {
     return o;
 }
 
-// §7 normaliser in f32: s in [0, 1] (the caller has rejected non-finite v). Unsigned
-// only (§26.3).
+// The normaliser in f32: s in [0, 1] (the caller has rejected non-finite v). Unsigned
+// only.
 fn normalise(v: f32, n: vec4<f32>) -> f32 {
     var s: f32;
     switch disp.mode.y {
         case 0u: { s = v * n.x; }
-        case 1u: {
+        default: {
             if v <= 0.0 {
                 s = 0.0;
             } else {
                 s = 1.0 + log2(v * n.x) * n.w;
             }
         }
-        default: { s = asinh_f(v * n.y) * n.z; }
     }
     return clamp(s, 0.0, 1.0);
 }
 
-// asinh without the cancellation of log(x + sqrt(x² + 1)) at negative x.
-fn asinh_f(x: f32) -> f32 {
-    let a = abs(x);
-    let r = log(a + sqrt(a * a + 1.0));
-    return select(r, -r, x < 0.0);
-}
-
 // Wave colour and blend weight s; weight −1 = masked. A node of code 0 ("below the
-// floor", §24.2) draws the floor colour, the LUT's s = 0 entry, with weight 0.
+// floor") draws the floor colour, the LUT's s = 0 entry, with weight 0.
 fn wave_colour(p: vec3<f32>) -> vec4<f32> {
     let floor_colour = vec4<f32>(lut_rgb(disp.mode.w, 0.0), 0.0);
     var v: f32;

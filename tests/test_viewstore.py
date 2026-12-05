@@ -22,8 +22,8 @@ from sim_vis_3d.store import viewstore as vs
 from sim_vis_3d.store.api import Quantity
 from sim_vis_3d.store.viewstore import ViewStore
 
-VOL0 = fmt.GRIDS_VOLUME.format(grid=0, level=0, field="mag")
-VOL1 = fmt.GRIDS_VOLUME.format(grid=0, level=1, field="mag")
+VOL0 = fmt.GRIDS_VOLUME.format(grid=0, level=0)
+VOL1 = fmt.GRIDS_VOLUME.format(grid=0, level=1)
 
 
 @pytest.fixture(scope="module")
@@ -201,7 +201,7 @@ def test_corrupt_chunk_table_is_reported(store_path: Path, tmp_path: Path) -> No
     """A wrong offset or a wrong-shaped table is reported."""
     copy = tmp_path / "c.svs.h5"
     copy.write_bytes(store_path.read_bytes())
-    surface = fmt.SURFACE.format(level=0, field="mag")
+    surface = fmt.SURFACE.format(level=0)
     with h5py.File(copy, "r+") as handle:
         table = handle[fmt.CHUNK_TABLE_PREFIX + VOL1]
         values = table[()]

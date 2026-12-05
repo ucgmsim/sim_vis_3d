@@ -1,6 +1,6 @@
 [package]
 name = "svs-store"
-description = "SceneStore trait, SyntheticStore and the HDF5 scene-store reader (DESIGN.md §4, §10.4)."
+description = "SceneStore trait, SyntheticStore and the HDF5 scene-store reader (DESIGN.md §4)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

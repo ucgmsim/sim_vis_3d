@@ -41,7 +41,7 @@ Format version 3, one layout for every store:
   ``track_order=True``.
 
 Path templates use `str.format` fields in braces: ``{level}`` (pyramid level,
-decimal), ``{field}`` (one of `FIELDS`), ``{measure}``, ``{statistic}``,
+decimal), ``{measure}``, ``{statistic}``,
 ``{kind}``, ``{name}``, ``{segment}``, ``{grid}`` and ``{line_kind}``.
 """
 
@@ -133,10 +133,6 @@ value it used in its `ATTR_LAYOUT` (``pyramid_max_values``)."""
 # Companding
 # ==========================================================================
 
-FIELDS: Final = ("mag",)
-"""Stored wavefield fields: the full vector velocity magnitude
-``mag = sqrt(vx² + vy² + vz²)`` only. No component, horizontal-only or
-vertical-only field is stored anywhere in a store (every grid, every level)."""
 
 DECADES: Final = 4
 """Most decades of the log companding below vref (the floor is never below
@@ -616,11 +612,11 @@ frame of its window, min((n + 1) x time_stride, nt_ssi) x dump_interval x
 solver_dt_s ((n + 1) x frame interval for stride 1; only the last window may
 be partial). There is no t = 0 frame."""
 
-SURFACE: Final = "/surface{level}/{field}"
+SURFACE: Final = "/surface{level}/mag"
 """Dataset ``(nt, ni_L, nj_L)`` u1, coded: the field on the free surface
 (k = 0) at pyramid level L, the 2D block mean with the level's (fi, fj)."""
 
-SURFACE_PEAK: Final = "/peak/surface_{field}"
+SURFACE_PEAK: Final = "/peak/surface_mag"
 """Dataset ``(ni, nj)`` u1, coded: the same on the free surface."""
 
 STATS: Final = "/stats"
@@ -631,8 +627,10 @@ FRAME_MAX: Final = "/stats/frame_max"
 """Dataset ``(nt,)`` f32, m/s: per stored frame, the maximum over level-0
 nodes of the field."""
 
-STATS_MEASURES: Final = FIELDS
-"""Measures with statistics: the per-node peaks of each field."""
+STATS_MEASURES: Final = ("mag",)
+"""Measures with statistics: the per-node peaks of the stored field, the
+velocity magnitude ``mag = sqrt(vx² + vy² + vz²)`` (the only field a store
+holds)."""
 
 STATS_STATISTICS: Final = ("p50", "p99", "p99.9", "max")
 """Statistics over nodes of each measure's per-node peaks."""
@@ -739,7 +737,7 @@ Stored node (i, j, k) of a grid's level 0 sits at SW4 (x, y, z) =
 ``origin_m + (i, j, k) h_m`` (z nominal for a curvilinear grid; level L node n
 at level-0 index ``f n + (f - 1) / 2``)."""
 
-GRIDS_VOLUME: Final = "/grids/{grid}/vol{level}/{field}"
+GRIDS_VOLUME: Final = "/grids/{grid}/vol{level}/mag"
 """Dataset ``(nt, ni_L, nj_L, nkv_L)`` u1, coded: one grid's field at pyramid
 level L, for the grid's levels ``volume_finest_level <= L < levels`` at full
 depth, and level 0 over its slab layers k < level0_nk when the group has
@@ -747,12 +745,12 @@ depth, and level 0 over its slab layers k < level0_nk when the group has
 over its window of SW4 frames, taken on the ``.ssi``'s nodes before the
 decimation and the pyramid."""
 
-GRIDS_PEAK_LEVEL0: Final = "/grids/{grid}/peak/{field}_level0"
+GRIDS_PEAK_LEVEL0: Final = "/grids/{grid}/peak/mag_level0"
 """Dataset ``(ni_g, nj_g, nk_slab_g)`` u1, coded, for a grid whose group has
 `ATTR_LEVEL0_NK`: the level-0 per-node peaks of the slab layers (factors
 (1, 1, 1)); `GRIDS_PEAK` keeps the whole grid at level N."""
 
-GRIDS_PEAK: Final = "/grids/{grid}/peak/{field}"
+GRIDS_PEAK: Final = "/grids/{grid}/peak/mag"
 """Dataset ``(ni_gN, nj_gN, nk_gN)`` u1, coded: per-node maximum over all SW4
 frames of the field at the grid's volume_finest_level N, the block mean of
 the level-0 peaks with level N's factors."""

@@ -1,13 +1,12 @@
-//! [`Hdf5Store`]: the native reader of format-3 `*.svs.h5` stores (§4.3.2 as revised by
-//! §23, §24.4, §26, §27, §29, §32): every grid under `/grids/{n}`, a single-grid store
-//! being `grid_count == 1`. libhdf5 (hdf5-metno) reads attributes and the small static
+//! [`Hdf5Store`]: the native reader of format-3 `*.svs.h5` stores: every grid under
+//! `/grids/{n}`, a single-grid store being `grid_count == 1`. libhdf5 (hdf5-metno) reads attributes and the small static
 //! datasets (time, LUTs, material, rupture, chunk tables) at open; coded wavefield chunks
 //! never go through libhdf5's filter pipeline: the file is memory-mapped read-only and
 //! [`crate::raw`] reads, zstd-decodes and assembles only the chunks a request intersects,
 //! on rayon.
 //!
-//! Every dataset path comes from `svs_schema::paths` (or is derived from its templates);
-//! attribute names are in [`names`], checked against the schema by a test.
+//! Every dataset path comes from `svs_schema::paths` (or is derived from its templates),
+//! every attribute name from `svs_schema::attrs`.
 
 use crate::codec::Codec;
 use crate::raw::{ChunkId, Coded, Counters, IoStats};
@@ -18,110 +17,11 @@ use crate::{
 use hdf5::types::{IntSize, TypeDescriptor, VarLenAscii, VarLenUnicode};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::OnceLock;
 use svs_core::{
     Axis, DisplayDefaults, DisplayKind, Isochrones, LevelInfo, Lut, LutName, Luts, NodeGrid,
     RuptureData, RuptureSegment, Sw4Georef,
 };
-use svs_schema::{Field, keys, paths};
-
-/// Attribute names and enumerated attribute values used by the reader. Each is checked
-/// against `svs_schema` by `names_are_in_schema`.
-pub(crate) mod names {
-    pub(crate) const FORMAT_VERSION: &str = "format_version";
-    pub(crate) const SSI_HEADER_SHA256: &str = "ssi_header_sha256";
-    pub(crate) const H_M: &str = "h_m";
-    pub(crate) const ORIGIN_M: &str = "origin_m";
-    pub(crate) const SHAPE: &str = "shape";
-    pub(crate) const LEVELS: &str = "levels";
-    pub(crate) const AZIMUTH_DEG: &str = "azimuth_deg";
-    pub(crate) const LON_LAT_ORIGIN: &str = "lon_lat_origin";
-    pub(crate) const PROJECTION: &str = "projection";
-    pub(crate) const CURVILINEAR: &str = "curvilinear";
-    pub(crate) const F_MAX_HZ: &str = "f_max_hz";
-    pub(crate) const VOLUME_FINEST_LEVEL: &str = "volume_finest_level";
-    #[cfg(test)]
-    pub(crate) const ROOT: [&str; 11] = [
-        FORMAT_VERSION,
-        SSI_HEADER_SHA256,
-        H_M,
-        ORIGIN_M,
-        SHAPE,
-        LEVELS,
-        AZIMUTH_DEG,
-        LON_LAT_ORIGIN,
-        PROJECTION,
-        CURVILINEAR,
-        F_MAX_HZ,
-    ];
-
-    pub(crate) const CODEC: &str = "codec";
-    pub(crate) const COMPANDING: &str = "companding";
-    pub(crate) const VREF: &str = "vref";
-    pub(crate) const VCLIP: &str = "vclip";
-    pub(crate) const DECADES: &str = "decades";
-    pub(crate) const BITS: &str = "bits";
-    /// §34: code quantisation step of a coded dataset.
-    pub(crate) const CODE_STEP: &str = "code_step";
-    pub(crate) const FACTORS: &str = "factors";
-    #[cfg(test)]
-    pub(crate) const CODED: [&str; 8] =
-        [CODEC, COMPANDING, VREF, VCLIP, DECADES, BITS, CODE_STEP, FACTORS];
-
-    /// The one companding (`format.COMPANDING_LOG`).
-    pub(crate) const COMPANDING_LOG: &str = "log";
-
-    pub(crate) const P1: &str = "p1";
-    pub(crate) const P99: &str = "p99";
-    pub(crate) const MAX: &str = "max";
-    pub(crate) const MIN: &str = "min";
-    /// Attribute of the Vs code datasets (§31): Vp's maximum (m/s).
-    pub(crate) const VP_MAX: &str = "vp_max";
-
-    pub(crate) const CRS_WKT: &str = "crs_wkt";
-    pub(crate) const HYPOCENTRE_WORLD_KM: &str = "hypocentre_world_km";
-    pub(crate) const HYPOCENTRE_SEGMENT: &str = "hypocentre_segment";
-    pub(crate) const M0_GENERATOR_NM: &str = "m0_generator_nm";
-    pub(crate) const M0_SW4_NM: &str = "m0_sw4_nm";
-    pub(crate) const PULSE_DT_S: &str = "pulse_dt_s";
-    pub(crate) const SLIP_MAX_M: &str = "slip_max_m";
-    #[cfg(test)]
-    pub(crate) const RUPTURE: [&str; 7] = [
-        CRS_WKT,
-        HYPOCENTRE_WORLD_KM,
-        HYPOCENTRE_SEGMENT,
-        M0_GENERATOR_NM,
-        M0_SW4_NM,
-        PULSE_DT_S,
-        SLIP_MAX_M,
-    ];
-}
-
-/// The schema's `layout` JSON, one field by key path (compact generated JSON, so a key
-/// search suffices; svs-store does not depend on serde_json).
-fn layout_field(path: &[&str]) -> Option<&'static str> {
-    let mut rest = svs_schema::LAYOUT_JSON;
-    for key in path {
-        let pat = format!("\"{key}\":");
-        rest = &rest[rest.find(&pat)? + pat.len()..];
-    }
-    let rest = rest.trim_start();
-    Some(match rest.strip_prefix('"') {
-        Some(s) => &s[..s.find('"')?],
-        None => &rest[..rest.find([',', '}', ']'])?],
-    })
-}
-
-/// Prefix of chunk tables (`/index`).
-fn chunk_table_prefix() -> &'static str {
-    static P: OnceLock<&'static str> = OnceLock::new();
-    P.get_or_init(|| layout_field(&["chunk_table", "prefix"]).unwrap_or_default())
-}
-
-/// HDF5 filter id of zstd (32015).
-fn zstd_filter_id() -> Option<i32> {
-    layout_field(&["codecs", "zstd", "filter_id"])?.parse().ok()
-}
+use svs_schema::{attrs, keys, layout, paths};
 
 /// The parent group of a path template (`/rupture/slip_time_s` → `/rupture`).
 fn parent(template: &str) -> &str {
@@ -298,29 +198,29 @@ fn load_coded(
         return Err(invalid(format!("{path}: empty shape {shape:?} or chunks {chunk:?}")));
     }
     let filters: Vec<i32> = ds.filters().iter().map(|f| f.id()).collect();
-    if filters.len() != 1 || Some(filters[0]) != zstd_filter_id() {
+    if filters.len() != 1 || filters[0] != layout::ZSTD_FILTER_ID {
         return Err(invalid(format!(
-            "{path}: filter pipeline {filters:?}, expected the single zstd filter {:?}",
-            zstd_filter_id()
+            "{path}: filter pipeline {filters:?}, expected the single zstd filter {}",
+            layout::ZSTD_FILTER_ID
         )));
     }
-    let codec = Codec::parse(&attr_str(&ds, path, names::CODEC)?)
+    let codec = Codec::parse(&attr_str(&ds, path, attrs::CODEC)?)
         .map_err(|e| invalid(format!("{path}: {e}")))?;
     if codec.needs_k() && shape.len() == t + 2 {
         return Err(invalid(format!("{path}: codec {codec:?} on a 2-D dataset")));
     }
-    let step = attr_i64(&ds, path, names::CODE_STEP)?;
+    let step = attr_i64(&ds, path, attrs::CODE_STEP)?;
     let code_table = crate::codec::code_table(step).map_err(|e| invalid(format!("{path}: {e}")))?;
-    let comp = attr_str(&ds, path, names::COMPANDING)?;
-    if comp != names::COMPANDING_LOG {
+    let comp = attr_str(&ds, path, attrs::COMPANDING)?;
+    if comp != layout::COMPANDING_KIND {
         return Err(invalid(format!("{path}: companding {comp:?}, expected log")));
     }
-    let decades = attr_f64(&ds, path, names::DECADES)?;
-    let bits = u32::try_from(attr_i64(&ds, path, names::BITS)?)
+    let decades = attr_f64(&ds, path, attrs::DECADES)?;
+    let bits = u32::try_from(attr_i64(&ds, path, attrs::BITS)?)
         .map_err(|_| invalid(format!("{path}: bad bits")))?;
     let companding = Companding::new(
-        attr_f64(&ds, path, names::VREF)?,
-        attr_f64(&ds, path, names::VCLIP)?,
+        attr_f64(&ds, path, attrs::VREF)?,
+        attr_f64(&ds, path, attrs::VCLIP)?,
         decades,
         bits,
     )
@@ -330,7 +230,7 @@ fn load_coded(
     }
 
     let table_t0 = std::time::Instant::now();
-    let tpath = format!("{}{path}", chunk_table_prefix());
+    let tpath = format!("{}{path}", layout::CHUNK_TABLE_PREFIX);
     let tds = file
         .dataset(&tpath)
         .map_err(|_| invalid(format!("{path}: missing chunk table {tpath}")))?;
@@ -374,7 +274,7 @@ fn load_coded(
     Ok(coded)
 }
 
-/// One grid's coded datasets, `/grids/{n}/…` (DESIGN.md §32).
+/// One grid's coded datasets, `/grids/{n}/…`.
 struct GridData {
     /// `n` of `/grids/{n}`.
     group: u32,
@@ -391,7 +291,7 @@ struct GridData {
 
 impl GridData {
     fn volume_path(&self, level: u32) -> String {
-        paths::grids_volume(self.group, level, Field::Mag)
+        paths::grids_volume(self.group, level)
     }
 
     fn vs_code_path(&self, level: u32) -> String {
@@ -401,15 +301,6 @@ impl GridData {
     fn finest(&self) -> u8 {
         self.info.volume_finest_level
     }
-}
-
-/// Attribute names of the multi-grid layout (§32), checked against the schema.
-pub(crate) mod grid_names {
-    pub(crate) const GRID_COUNT: &str = "grid_count";
-    pub(crate) const LEVEL0_NK: &str = "level0_nk";
-    pub(crate) const DEPTH_TOP_M: &str = "depth_top_m";
-    pub(crate) const DEPTH_BOTTOM_M: &str = "depth_bottom_m";
-    pub(crate) const Z_FIRST_M: &str = "z_first_m";
 }
 
 /// Whether `loc` has attribute `name`.
@@ -430,7 +321,7 @@ struct GridSpec {
     surface_ij: Option<Vec<[u32; 2]>>,
 }
 
-/// Loads one grid's coded datasets and describes it (§31, §32.3).
+/// Loads one grid's coded datasets and describes it.
 fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Result<GridData> {
     let GridSpec { group, grid, n_levels, finest, level0_nk, curvilinear, .. } = spec;
     let mut gd = GridData {
@@ -438,20 +329,20 @@ fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Res
         info: svs_core::GridInfo::single(grid, Vec::new(), finest as u8, level0_nk, None, false),
         vol: Vec::new(),
         // Placeholder replaced below (Coded has no Default).
-        peak: load_coded(file, &paths::grids_peak(group, Field::Mag), false, 1, file_len)?,
+        peak: load_coded(file, &paths::grids_peak(group), false, 1, file_len)?,
         peak0: None,
         costs: Vec::new(),
     };
     let factors_of = |path: &str| -> Result<[u32; 3]> {
         let ds = dataset(file, path)?;
-        let f = attr_f64s::<3>(&ds, path, names::FACTORS)?;
+        let f = attr_f64s::<3>(&ds, path, attrs::FACTORS)?;
         if f.iter().any(|&x| !(x >= 1.0 && x.fract() == 0.0)) {
             return Err(invalid(format!("{path}: bad factors {f:?}")));
         }
         Ok(f.map(|x| x as u32))
     };
-    // Below the finest volume level an axis halves at every level until it stops
-    // (§27.1): f_L = min(2^L, f_N) (fi, fj from the surface pyramid for grid 0).
+    // Below the finest volume level an axis halves at every level until it stops:
+    // f_L = min(2^L, f_N) (fi, fj from the surface pyramid for grid 0).
     let f_finest = factors_of(&gd.volume_path(finest))?;
     let mut levels = Vec::new();
     for l in 0..n_levels {
@@ -488,7 +379,7 @@ fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Res
     }
     let nkv0 = gd.vol[0].as_ref().map_or(0, |v| v.shape[2]);
     if finest > 0 && nkv0 > 0 {
-        let p0 = paths::grids_peak_level0(group, Field::Mag);
+        let p0 = paths::grids_peak_level0(group);
         gd.peak0 = Some(load_coded(file, &p0, false, 1, file_len)?);
     }
     let nk = grid.shape[2];
@@ -514,7 +405,7 @@ fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Res
     if curvilinear && group > 0 {
         info.layer_weight = Some(read_1d::<f32>(file, &paths::grids_layer_weight(group))?);
         // The grid's own e (its first stored layer's elevation), against which its w
-        // was fitted (DESIGN.md §32.5).
+        // was fitted.
         let e = paths::grids_surface_elevation_m(group);
         let (values, shape) = read_all::<f32>(file, &e)?;
         if shape != [grid.shape[0], grid.shape[1]] {
@@ -594,8 +485,8 @@ fn read_context(file: &hdf5::File) -> Result<Option<std::sync::Arc<svs_core::Con
     }
     let group = file.group(group_path).map_err(h5e(group_path))?;
     let mut ctx = svs_core::Context {
-        sources_json: attr_str(&group, group_path, "sources")?,
-        attribution: attr_str(&group, group_path, "attribution")?,
+        sources_json: attr_str(&group, group_path, attrs::CONTEXT_SOURCES)?,
+        attribution: attr_str(&group, group_path, attrs::CONTEXT_ATTRIBUTION)?,
         ..Default::default()
     };
     let names = |offsets: String, utf8: String, n: usize| -> Result<Vec<String>> {
@@ -644,39 +535,39 @@ impl Hdf5Store {
         let file = hdf5::File::open(path).map_err(h5e(&shown))?;
         let owner = shown.as_str();
 
-        let found = attr_i64(&file, owner, names::FORMAT_VERSION)?;
+        let found = attr_i64(&file, owner, attrs::FORMAT_VERSION)?;
         let accepted = svs_schema::FORMAT_VERSIONS;
         let found = u32::try_from(found).unwrap_or(u32::MAX);
         if !accepted.contains(&found) {
             return Err(StoreError::UnsupportedVersion { found, accepted });
         }
 
-        let h_m = attr_f64(&file, owner, names::H_M)?;
-        let origin_m = attr_f64s::<3>(&file, owner, names::ORIGIN_M)?;
-        let shape_f = attr_f64s::<3>(&file, owner, names::SHAPE)?;
+        let h_m = attr_f64(&file, owner, attrs::H_M)?;
+        let origin_m = attr_f64s::<3>(&file, owner, attrs::ORIGIN_M)?;
+        let shape_f = attr_f64s::<3>(&file, owner, attrs::SHAPE)?;
         let bad_h = h_m.is_nan() || h_m <= 0.0;
         if shape_f.iter().any(|&n| !(n >= 1.0 && n.fract() == 0.0)) || bad_h {
             return Err(invalid(format!("{owner}: bad shape {shape_f:?} or h_m {h_m}")));
         }
         let grid = NodeGrid::isotropic(h_m, origin_m, shape_f.map(|n| n as usize));
         let georef = Sw4Georef {
-            azimuth_deg: attr_f64(&file, owner, names::AZIMUTH_DEG)?,
-            lon_lat_origin: attr_f64s::<2>(&file, owner, names::LON_LAT_ORIGIN)?,
-            projection: attr_str(&file, owner, names::PROJECTION)?,
+            azimuth_deg: attr_f64(&file, owner, attrs::AZIMUTH_DEG)?,
+            lon_lat_origin: attr_f64s::<2>(&file, owner, attrs::LON_LAT_ORIGIN)?,
+            projection: attr_str(&file, owner, attrs::PROJECTION)?,
         };
         let frame_times_s = read_1d::<f64>(&file, &paths::time_frame_s())?;
         let nt = frame_times_s.len();
         if nt == 0 {
             return Err(invalid(format!("{owner}: no frames")));
         }
-        let n_levels = attr_i64(&file, owner, names::LEVELS)?;
+        let n_levels = attr_i64(&file, owner, attrs::LEVELS)?;
         if !(1..=32).contains(&n_levels) {
             return Err(invalid(format!("{owner}: levels = {n_levels}")));
         }
 
-        // §31: the volume (and its peak and Vs) may start at a coarser level than the
+        // the volume (and its peak and Vs) may start at a coarser level than the
         // surface pyramid, which always starts at level 0.
-        let finest = attr_i64(&file, owner, names::VOLUME_FINEST_LEVEL)?;
+        let finest = attr_i64(&file, owner, attrs::VOLUME_FINEST_LEVEL)?;
         if !(0..n_levels).contains(&finest) {
             return Err(invalid(format!(
                 "{owner}: volume_finest_level = {finest} (levels = {n_levels})"
@@ -686,10 +577,10 @@ impl Hdf5Store {
         let mut surface = Vec::new();
         let mut surface_ij = Vec::new();
         for l in 0..n_levels as u32 {
-            let spath = paths::surface(l, Field::Mag);
+            let spath = paths::surface(l);
             let s = load_coded(&file, &spath, true, nt, file_len)?;
             let ds = dataset(&file, &spath)?;
-            let f = attr_f64s::<3>(&ds, &spath, names::FACTORS)?;
+            let f = attr_f64s::<3>(&ds, &spath, attrs::FACTORS)?;
             let [fi, fj] = [f[0] as u32, f[1] as u32];
             let shape = [grid.shape[0].div_ceil(fi as usize), grid.shape[1].div_ceil(fj as usize)];
             if s.shape != [shape[0], shape[1], 1] {
@@ -698,17 +589,17 @@ impl Hdf5Store {
             surface.push(s);
             surface_ij.push([fi, fj]);
         }
-        let surface_peak = load_coded(&file, &paths::surface_peak(Field::Mag), false, 1, file_len)?;
+        let surface_peak = load_coded(&file, &paths::surface_peak(), false, 1, file_len)?;
         if surface_peak.shape != [grid.shape[0], grid.shape[1], 1] {
             return Err(invalid(format!("surface peak shape {:?}", surface_peak.shape)));
         }
 
         // Every `/grids/{n}` group; grid 0's description is also the root's.
-        let grid_count = attr_i64(&file, owner, grid_names::GRID_COUNT)?;
+        let grid_count = attr_i64(&file, owner, attrs::GRID_COUNT)?;
         if !(1..=255).contains(&grid_count) {
             return Err(invalid(format!("{owner}: grid_count = {grid_count}")));
         }
-        let curvilinear = attr_bool(&file, owner, names::CURVILINEAR)?;
+        let curvilinear = attr_bool(&file, owner, attrs::CURVILINEAR)?;
         let mut grids = Vec::new();
         let mut k_offset = 0;
         for n in 0..grid_count as u32 {
@@ -716,23 +607,23 @@ impl Hdf5Store {
                 parent(parent(paths::GRIDS_VOLUME.template)).replace("{grid}", &n.to_string());
             let g = file.group(&gpath).map_err(|_| invalid(format!("missing {gpath}")))?;
             let o = gpath.as_str();
-            let h = attr_f64(&g, o, names::H_M)?;
-            let shape = attr_f64s::<3>(&g, o, names::SHAPE)?;
+            let h = attr_f64(&g, o, attrs::H_M)?;
+            let shape = attr_f64s::<3>(&g, o, attrs::SHAPE)?;
             if h.is_nan() || h <= 0.0 || shape.iter().any(|&v| !(v >= 1.0 && v.fract() == 0.0)) {
                 return Err(invalid(format!("{o}: bad shape {shape:?} or h_m {h}")));
             }
             let ggrid = NodeGrid::isotropic(
                 h,
-                attr_f64s::<3>(&g, o, names::ORIGIN_M)?,
+                attr_f64s::<3>(&g, o, attrs::ORIGIN_M)?,
                 shape.map(|v| v as usize),
             );
-            let gl = attr_i64(&g, o, names::LEVELS)?;
-            let gf = attr_i64(&g, o, names::VOLUME_FINEST_LEVEL)?;
+            let gl = attr_i64(&g, o, attrs::LEVELS)?;
+            let gf = attr_i64(&g, o, attrs::VOLUME_FINEST_LEVEL)?;
             if !(1..=32).contains(&gl) || !(0..gl).contains(&gf) {
                 return Err(invalid(format!("{o}: levels {gl}, volume_finest_level {gf}")));
             }
-            let slab = if has_attr(&g, grid_names::LEVEL0_NK) {
-                attr_i64(&g, o, grid_names::LEVEL0_NK)?.max(0) as usize
+            let slab = if has_attr(&g, attrs::LEVEL0_NK) {
+                attr_i64(&g, o, attrs::LEVEL0_NK)?.max(0) as usize
             } else {
                 0
             };
@@ -742,16 +633,16 @@ impl Hdf5Store {
                 n_levels: gl as u32,
                 finest: gf as u32,
                 level0_nk: slab,
-                curvilinear: attr_bool(&g, o, names::CURVILINEAR)?,
+                curvilinear: attr_bool(&g, o, attrs::CURVILINEAR)?,
                 depth_top_bottom: [
-                    attr_f64(&g, o, grid_names::DEPTH_TOP_M)?,
-                    attr_f64(&g, o, grid_names::DEPTH_BOTTOM_M)?,
+                    attr_f64(&g, o, attrs::DEPTH_TOP_M)?,
+                    attr_f64(&g, o, attrs::DEPTH_BOTTOM_M)?,
                 ],
                 surface_ij: (n == 0).then(|| surface_ij.clone()),
             };
             let mut gd = load_grid(&file, spec, nt, file_len)?;
-            if !gd.info.curvilinear && has_attr(&g, grid_names::Z_FIRST_M) {
-                let z0 = attr_f64(&g, o, grid_names::Z_FIRST_M)?;
+            if !gd.info.curvilinear && has_attr(&g, attrs::Z_FIRST_M) {
+                let z0 = attr_f64(&g, o, attrs::Z_FIRST_M)?;
                 gd.info.layer_depth_m = (0..ggrid.shape[2]).map(|k| z0 + k as f64 * h).collect();
             }
             gd.info.k_offset = k_offset;
@@ -802,15 +693,15 @@ impl Hdf5Store {
             slip: lut(LutName::Slip)?,
         };
 
-        // Material attributes (optional): the Vs codes' (§31).
+        // Material attributes (optional): the Vs codes'.
         let code_path = paths::material_vs_surface_code();
         let (vs_range_m_s, vp_max_m_s) = if exists(&file, &code_path) {
             let ds = dataset(&file, &code_path)?;
-            let vp_max = attr_f64(&ds, &code_path, names::VP_MAX)?;
+            let vp_max = attr_f64(&ds, &code_path, attrs::VP_MAX)?;
             (
                 Some([
-                    attr_f64(&ds, &code_path, names::P1)?,
-                    attr_f64(&ds, &code_path, names::P99)?,
+                    attr_f64(&ds, &code_path, attrs::P1)?,
+                    attr_f64(&ds, &code_path, attrs::P99)?,
                 ]),
                 vp_max.is_finite().then_some(vp_max),
             )
@@ -821,23 +712,23 @@ impl Hdf5Store {
         let meta = StoreMeta {
             path: shown.clone(),
             format_version: found,
-            ssi_header_sha256: attr_str(&file, owner, names::SSI_HEADER_SHA256)?,
+            ssi_header_sha256: attr_str(&file, owner, attrs::SSI_HEADER_SHA256)?,
             grid,
             georef,
             frame_times_s,
             levels,
             volume_finest_level: finest as u8,
             curvilinear,
-            f_max_hz: attr_f64(&file, owner, names::F_MAX_HZ)?,
+            f_max_hz: attr_f64(&file, owner, attrs::F_MAX_HZ)?,
             stats,
             display,
             luts,
             vs_range_m_s,
             vp_max_m_s,
-            layout_json: attr_str(&file, owner, "layout")?,
-            time_stride: u32::try_from(attr_i64(&file, owner, "time_stride")?)
+            layout_json: attr_str(&file, owner, attrs::LAYOUT)?,
+            time_stride: u32::try_from(attr_i64(&file, owner, attrs::TIME_STRIDE)?)
                 .map_err(|_| invalid(format!("{owner}: bad time_stride")))?,
-            time_aggregate: attr_str(&file, owner, "time_aggregate")?,
+            time_aggregate: attr_str(&file, owner, attrs::TIME_AGGREGATE)?,
             grids: grids.iter().map(|g| g.info.clone()).collect(),
         };
         let raw = std::fs::File::open(path).map_err(io)?;
@@ -1054,7 +945,7 @@ impl Hdf5Store {
         }
     }
 
-    /// Grid `g`'s `vol{level}/mag`; `Absent` below `volume_finest_level` (§31) except a
+    /// Grid `g`'s `vol{level}/mag`; `Absent` below `volume_finest_level` except a
     /// slab's level 0.
     fn volume_of<'a>(&self, g: &'a GridData, level: u8) -> Result<&'a Coded> {
         let l = usize::from(level);
@@ -1093,7 +984,7 @@ impl Hdf5Store {
         self.check_frame(frame)?;
         let a = axis.index();
         if index >= v.shape[a] {
-            // §32.3: a depth plane below a slab has no level 0; never a coarser level.
+            // a depth plane below a slab has no level 0; never a coarser level.
             if level == 0 && axis == Axis::Z && index < g.info.grid.shape[2] {
                 return Err(StoreError::Absent(format!(
                     "level 0 of grid {} at k = {index} (the slab stops at k = {})",
@@ -1189,11 +1080,11 @@ impl Hdf5Store {
 }
 
 impl Hdf5Store {
-    /// A Vs code dataset (§31) decoded to f16 Vs (m/s): `format.vs_decode` in f64, rounded
+    /// A Vs code dataset decoded to f16 Vs (m/s): `format.vs_decode` in f64, rounded
     /// to f32 then f16 (as the Python reader's float32 values cast to float16).
     fn vs_codes(&self, path: &str) -> Result<(Vec<half::f16>, [usize; 3])> {
         let ds = dataset(&self.file, path)?;
-        let (lo, hi) = (attr_f64(&ds, path, names::MIN)?, attr_f64(&ds, path, names::MAX)?);
+        let (lo, hi) = (attr_f64(&ds, path, attrs::MIN)?, attr_f64(&ds, path, attrs::MAX)?);
         if !(lo > 0.0 && hi >= lo) {
             return Err(invalid(format!("{path}: Vs code range [{lo}, {hi}]")));
         }
@@ -1218,7 +1109,7 @@ impl Hdf5Store {
     }
 }
 
-/// A whole 2-D or 3-D u8 zstd dataset without a chunk table (the Vs codes, §31): libhdf5's
+/// A whole 2-D or 3-D u8 zstd dataset without a chunk table (the Vs codes): libhdf5's
 /// chunk index gives each chunk's address and size, the bytes come from the map and are
 /// zstd-decoded here (libhdf5 has no zstd filter in this build). Returns the values and
 /// the shape padded to 3-D with trailing 1s.
@@ -1229,10 +1120,10 @@ fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, 
         return Err(invalid(format!("{path}: shape {shape:?} / chunks {chunk:?}")));
     }
     let filters: Vec<i32> = ds.filters().iter().map(|f| f.id()).collect();
-    if filters.len() != 1 || Some(filters[0]) != zstd_filter_id() {
+    if filters.len() != 1 || filters[0] != layout::ZSTD_FILTER_ID {
         return Err(invalid(format!("{path}: filter pipeline {filters:?}, expected zstd")));
     }
-    let codec = Codec::parse(&attr_str(ds, path, names::CODEC)?)
+    let codec = Codec::parse(&attr_str(ds, path, attrs::CODEC)?)
         .map_err(|e| invalid(format!("{path}: {e}")))?;
     if codec.needs_k() && shape.len() == 2 {
         return Err(invalid(format!("{path}: codec {codec:?} on a 2-D dataset")));
@@ -1406,13 +1297,13 @@ fn read_rupture(file: &hdf5::File) -> Result<Option<RuptureData>> {
     Ok(Some(RuptureData {
         segments,
         slip_time_s: read_1d::<f64>(file, &paths::rupture_slip_time_s())?,
-        slip_max_m: attr_f64(&g, group_path, names::SLIP_MAX_M)?,
-        hypocentre_km: attr_f64s::<3>(&g, group_path, names::HYPOCENTRE_WORLD_KM)?,
-        hypocentre_segment: attr_str(&g, group_path, names::HYPOCENTRE_SEGMENT)?,
-        m0_generator_nm: attr_f64(&g, group_path, names::M0_GENERATOR_NM)?,
-        m0_sw4_nm: attr_f64(&g, group_path, names::M0_SW4_NM)?,
-        pulse_dt_s: attr_f64(&g, group_path, names::PULSE_DT_S)?,
-        crs_wkt: attr_str(&g, group_path, names::CRS_WKT)?,
+        slip_max_m: attr_f64(&g, group_path, attrs::SLIP_MAX_M)?,
+        hypocentre_km: attr_f64s::<3>(&g, group_path, attrs::HYPOCENTRE_WORLD_KM)?,
+        hypocentre_segment: attr_str(&g, group_path, attrs::HYPOCENTRE_SEGMENT)?,
+        m0_generator_nm: attr_f64(&g, group_path, attrs::M0_GENERATOR_NM)?,
+        m0_sw4_nm: attr_f64(&g, group_path, attrs::M0_SW4_NM)?,
+        pulse_dt_s: attr_f64(&g, group_path, attrs::PULSE_DT_S)?,
+        crs_wkt: attr_str(&g, group_path, attrs::CRS_WKT)?,
         moment_time_s: read_1d::<f64>(file, &paths::moment_rate_time_s())?,
         moment_rate,
     }))
@@ -1533,53 +1424,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_are_in_schema() {
-        let root: Vec<&str> = svs_schema::ROOT_ATTRS.iter().map(|a| a.name).collect();
-        for n in names::ROOT {
-            assert!(root.contains(&n), "{n} not a root attribute");
-        }
-        let volume = svs_schema::DATASETS.iter().find(|d| d.constant == "GRIDS_VOLUME").unwrap();
-        for n in names::CODED {
-            assert!(volume.attrs.contains(&n), "{n} not a coded attribute");
-        }
-        let material =
-            svs_schema::DATASETS.iter().find(|d| d.constant == "MATERIAL_VS_SURFACE_CODE").unwrap();
-        for n in [names::P1, names::P99, names::MIN, names::MAX, names::VP_MAX, names::CODEC] {
-            assert!(material.attrs.contains(&n), "{n} not a material attribute");
-        }
-        assert_eq!(svs_schema::enums::CODE_STEPS, &["1", "3"]);
-        let rupture = parent(paths::RUPTURE_SLIP_TIME_S.template);
-        let (_, attrs) = svs_schema::GROUP_ATTRS.iter().find(|(g, _)| *g == rupture).unwrap();
-        for n in names::RUPTURE {
-            assert!(attrs.iter().any(|a| a.name == n), "{n} not a rupture attribute");
-        }
-        assert!(
-            svs_schema::GROUP_ATTRS.iter().any(|(g, _)| *g == parent(paths::FRAME_MAX.template))
-        );
-        assert!(
-            svs_schema::GROUP_ATTRS.iter().any(|(g, _)| *g == parent(parent(paths::LUT.template)))
-        );
-        // The codec attribute values, the chunk-table layout and the zstd filter id.
-        assert_eq!(layout_field(&["codec_stages", "entropy"]), Some(crate::codec::ENTROPY));
-        assert!(chunk_table_prefix().starts_with('/') && chunk_table_prefix().len() > 1);
-        assert_eq!(layout_field(&["chunk_table", "dtype"]), Some("<u8"));
-        assert_eq!(zstd_filter_id(), Some(32015));
-        // The multi-grid attributes.
-        let grids = parent(parent(paths::GRIDS_VOLUME.template));
-        let (_, attrs) = svs_schema::GROUP_ATTRS.iter().find(|(g, _)| *g == grids).unwrap();
-        for n in [
-            grid_names::LEVEL0_NK,
-            grid_names::DEPTH_TOP_M,
-            grid_names::DEPTH_BOTTOM_M,
-            grid_names::Z_FIRST_M,
-        ] {
-            assert!(attrs.iter().any(|a| a.name == n), "{n} not a grid attribute");
-        }
+    fn codec_entropy_is_the_schemas() {
+        assert_eq!(layout::ENTROPY, crate::codec::ENTROPY);
     }
 
     #[test]
     fn no_path_literals_in_sources() {
-        // §4.4: no hand-written dataset paths in this crate's sources.
+        // No hand-written dataset paths in this crate's sources.
         for (name, src) in [
             ("lib.rs", include_str!("lib.rs")),
             ("h5.rs", include_str!("h5.rs")),

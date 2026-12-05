@@ -1,6 +1,6 @@
 [package]
 name = "svs-server"
-description = "The agent HTTP/JSON API of svs: routes, auth, discovery (DESIGN.md §13)."
+description = "The agent HTTP/JSON API of svs: routes, auth, discovery."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

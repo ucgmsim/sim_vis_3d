@@ -2,7 +2,7 @@
 //! top grid, rebuilt from the store's `/grid/surface_elevation_m`, `/grid/layer_depth_m`
 //! and `/grid/layer_weight`.
 //!
-//! The store keeps a curvilinear run in index space (§23.8). The viewer draws every point
+//! The store keeps a curvilinear run in index space. The viewer draws every point
 //! of that index space displaced to its SW4 depth by the separable model
 //!
 //! ```text
@@ -20,7 +20,7 @@
 //! A world point (km, Z up, exaggeration undone) maps through fractional level-0 indices
 //! (i from Y, j from X, k from −Z): k is clamped to the grid for the displacement, so
 //! anything above layer 0 (the cell box's top half-cell) or below the last layer moves
-//! with that layer. Display only (§23): no exactness is claimed beyond the model.
+//! with that layer. Display only: no exactness is claimed beyond the model.
 
 use crate::geometry::NodeGrid;
 use glam::DVec3;

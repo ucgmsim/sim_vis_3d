@@ -1,4 +1,4 @@
-//! 8-bit log companding of the stored wavefield (DESIGN.md §23.2, §26.1;
+//! 8-bit log companding of the stored wavefield (;
 //! `benchmarks/compression/RESULTS.md` §0.1, the `hmag` formula applied to `mag`).
 //!
 //! With D decades, b bits, reference `vref` (p99.9 of the per-node peaks) and `vclip`
@@ -16,9 +16,9 @@
 use crate::CoreError;
 use serde::{Deserialize, Serialize};
 
-/// Decades below `vref` that the codes resolve (§23.2: D = 4).
+/// Decades below `vref` that the codes resolve (D = 4).
 pub(crate) const DEFAULT_COMPANDING_DECADES: f64 = 4.0;
-/// Bits per code (§23.2: b = 8).
+/// Bits per code (b = 8).
 pub(crate) const DEFAULT_COMPANDING_BITS: u32 = 8;
 
 /// A log companding descriptor, one per stored dataset (the attributes `vref`, `vclip`,
@@ -43,7 +43,7 @@ impl Companding {
         Ok(c)
     }
 
-    /// D = 4, b = 8 (§23.2).
+    /// D = 4, b = 8.
     pub fn standard(vref: f64, vclip: f64) -> Result<Self, CoreError> {
         Self::new(vref, vclip, DEFAULT_COMPANDING_DECADES, DEFAULT_COMPANDING_BITS)
     }
@@ -147,6 +147,27 @@ mod tests {
         assert!(Companding::standard(0.0, 1.0).is_err());
         assert!(Companding::standard(1.0, 0.5).is_err());
         assert!(Companding::new(0.1, 1.0, 4.0, 9).is_err());
+    }
+
+    #[test]
+    fn values_and_round_trip() {
+        // vref 0.1, vclip 1, D = 4: the floor is 1e-5 and the span 5 decades over 254 steps.
+        let c = Companding::standard(0.1, 1.0).unwrap();
+        assert!((c.floor() - 1e-5).abs() < 1e-15);
+        assert_eq!(c.encode(1e-4), 1 + (254.0f64 / 5.0).round() as u8); // one decade up
+        assert_eq!(c.encode(0.1), 1 + (254.0f64 * 4.0 / 5.0).round() as u8);
+        assert!((c.decode(c.encode(0.1)) / 0.1 - 1.0).abs() < 0.03);
+        // decode(encode(v)) is within half a code step (in log10) of v, above the floor.
+        let half_step = c.span() / c.steps() / 2.0;
+        for n in 0..1000 {
+            let v = 10f64.powf(-4.9 + 4.9 * f64::from(n) / 999.0);
+            let back = c.decode_f64(c.encode_f64(v));
+            assert!((back / v).log10().abs() <= half_step * (1.0 + 1e-9), "{v}");
+        }
+        // A fractional decades (the noise-aware floor).
+        let f = Companding::new(0.01525, 0.1374, 2.99975, 8).unwrap();
+        assert!((f.decode(1) as f64 / (0.01525 * 10f64.powf(-2.99975)) - 1.0).abs() < 1e-6);
+        assert_eq!(f.encode(0.1374), 255);
     }
 
     #[test]

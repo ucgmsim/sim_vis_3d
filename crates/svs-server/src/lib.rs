@@ -1,4 +1,4 @@
-//! The agent API (DESIGN.md §13) on axum: routes under `/api/v1`, bearer-token auth,
+//! The agent API on axum: routes under `/api/v1`, bearer-token auth,
 //! Host/Origin checks, the discovery file.
 //!
 //! Routes: `GET /health` (no token), `GET /info`, `GET /state`, `POST /commands`,
@@ -43,7 +43,7 @@ pub enum ServerError {
     Config(String),
 }
 
-/// Where the token comes from (§13.7).
+/// Where the token comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TokenMode {
     /// A fresh 128-bit token per run.
@@ -229,7 +229,7 @@ fn err(code: ErrorCode, msg: impl Into<String>) -> ApiFail {
     ApiFail(ApiError::new(code, msg))
 }
 
-/// §13.7: refuse a foreign `Host` or `Origin` (DNS rebinding, browsers).
+/// refuse a foreign `Host` or `Origin` (DNS rebinding, browsers).
 async fn host_origin(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
@@ -488,7 +488,7 @@ async fn moment_rate(
 // discovery
 // ---------------------------------------------------------------------------------------
 
-/// Discovery file helpers (§13.7).
+/// Discovery file helpers.
 pub mod discovery {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;

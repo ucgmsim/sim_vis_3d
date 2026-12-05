@@ -294,7 +294,7 @@ class ViewStore:
             stats={k: float(v) for k, v in file[fmt.STATS].attrs.items()},
             display={k: float(v) for k, v in file[fmt.DISPLAY].attrs.items()},
         )
-        peak_attrs = file[fmt.SURFACE_PEAK.format(field="mag")].attrs
+        peak_attrs = file[fmt.SURFACE_PEAK].attrs
         self.vref = float(peak_attrs[fmt.ATTR_VREF])
         """Companding vref (m/s), the same on every coded dataset."""
         self.vclip = float(peak_attrs[fmt.ATTR_VCLIP])
@@ -519,24 +519,19 @@ class ViewStore:
         list[str]
             Their paths.
         """
-        paths = [
-            fmt.SURFACE.format(level=level, field="mag")
-            for level in range(self.layout.levels)
-        ]
+        paths = [fmt.SURFACE.format(level=level) for level in range(self.layout.levels)]
         for meta in self.grids:
             levels = range(meta.volume_finest_level, meta.layout.levels)
             if meta.level0_nk and meta.volume_finest_level:
                 levels = [0, *levels]
             paths += [
-                fmt.GRIDS_VOLUME.format(grid=meta.position, level=level, field="mag")
+                fmt.GRIDS_VOLUME.format(grid=meta.position, level=level)
                 for level in levels
             ]
-            paths.append(fmt.GRIDS_PEAK.format(grid=meta.position, field="mag"))
+            paths.append(fmt.GRIDS_PEAK.format(grid=meta.position))
             if meta.level0_nk:
-                paths.append(
-                    fmt.GRIDS_PEAK_LEVEL0.format(grid=meta.position, field="mag")
-                )
-        return [*paths, fmt.SURFACE_PEAK.format(field="mag")]
+                paths.append(fmt.GRIDS_PEAK_LEVEL0.format(grid=meta.position))
+        return [*paths, fmt.SURFACE_PEAK]
 
     # --- codes -------------------------------------------------------------------
 
@@ -614,7 +609,7 @@ class ViewStore:
             ``(ni_L, nj_L, nkv_L)``.
         """
         return self.codes(
-            self._path(fmt.GRIDS_VOLUME, grid, level=level, field="mag"),
+            self._path(fmt.GRIDS_VOLUME, grid, level=level),
             (frame, *[slice(None)] * 3),
         )
 
@@ -634,7 +629,7 @@ class ViewStore:
             ``(nf, ni_L, nj_L)``.
         """
         return self.codes(
-            fmt.SURFACE.format(level=level, field="mag"),
+            fmt.SURFACE.format(level=level),
             (frames, slice(None), slice(None)),
         )
 
@@ -682,7 +677,7 @@ class ViewStore:
             ``(nf, rows, cols)`` (m/s), each image as `_orient`.
         """
         return self._plane(
-            self._path(fmt.GRIDS_VOLUME, grid, level=level, field="mag"),
+            self._path(fmt.GRIDS_VOLUME, grid, level=level),
             axis,
             index,
             (frames,),
@@ -704,7 +699,7 @@ class ViewStore:
             ``(nf, ni_L, nj_L)`` (m/s).
         """
         return self.read(
-            fmt.SURFACE.format(level=level, field="mag"),
+            fmt.SURFACE.format(level=level),
             (frames, slice(None), slice(None)),
         )
 
@@ -744,9 +739,7 @@ class ViewStore:
         NDArray[np.float32]
             ``(rows, cols)`` (m/s), as `_orient`.
         """
-        return self._plane(
-            self._path(fmt.GRIDS_PEAK, grid, field="mag"), axis, index, ()
-        )
+        return self._plane(self._path(fmt.GRIDS_PEAK, grid), axis, index, ())
 
     def vs_plane(
         self, axis: Axis, index: int, level: int = 0, grid: int = 0

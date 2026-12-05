@@ -1,11 +1,11 @@
-//! Scene rendering on wgpu (DESIGN.md §15): pipelines and WGSL (`src/shaders/`), texture
+//! Scene rendering on wgpu: pipelines and WGSL (`src/shaders/`), texture
 //! types and uploads, offscreen targets with readback, overlays, and CPU hit-testing.
 //!
 //! No threads and no file I/O here: data arrives as [`ResidentView`] textures uploaded
 //! by the engine. The same [`Renderer`] draws the window's 3D view and headless
 //! screenshots.
 //!
-//! What a draw does (§15.1, passes 1–7; overlays are the caller's, through [`overlay`]):
+//! What a draw does (passes 1–7; overlays are the caller's, through [`overlay`]):
 //! clear; one quad per visible slice (axis slices sample their plane texture when one is
 //! resident at any level, the finest first, else the volume); the free surface unless a visible depth slice sits at k = 0; the
 //! rupture mesh, depth-biased away from the camera; isochrones; domain box and slice
@@ -38,15 +38,15 @@ use svs_core::{
 use svs_session::{SliceLayer, ViewState};
 use wgpu::util::DeviceExt;
 
-/// Colour target format: `Rgba8Unorm` holding sRGB-encoded bytes (§15.1).
+/// Colour target format: `Rgba8Unorm` holding sRGB-encoded bytes.
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-/// Depth target format (§15.1).
+/// Depth target format.
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Texture format of f16 static fields (Vs).
 pub const WAVE_FORMAT_F16: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
-/// Texture format of the companded wavefield codes (§24.1).
+/// Texture format of the companded wavefield codes.
 pub(crate) const WAVE_FORMAT_U8: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-/// Rupture depth bias (§15.1 step 4).
+/// Rupture depth bias (step 4).
 pub(crate) const RUPTURE_DEPTH_BIAS: wgpu::DepthBiasState =
     wgpu::DepthBiasState { constant: 2, slope_scale: 1.0, clamp: 0.0 };
 
@@ -63,7 +63,7 @@ pub(crate) const OUTLINE_RGB: [u8; 3] = [20, 20, 20];
 pub(crate) const ISOCHRONE_RGB: [u8; 3] = [60, 140, 255];
 /// Hypocentre star fill (black outline).
 pub const HYPOCENTRE_RGB: [u8; 3] = [255, 255, 255];
-/// Hypocentre star size (§15.1 step 7).
+/// Hypocentre star size (step 7).
 pub(crate) const HYPOCENTRE_PX: f32 = 14.0;
 /// NDC depth by which lines are pulled towards the camera (≈ 4 m at the default
 /// orthographic range, mm in perspective near the target), so outlines on a slice edge
@@ -185,16 +185,10 @@ fn rgba(c: [u8; 3]) -> [u8; 4] {
     [c[0], c[1], c[2], 255]
 }
 
-/// Precomputed f32 normaliser parameters: 1/vmax, 1/v0, 1/asinh(vmax/v0),
+/// Precomputed f32 normaliser parameters: 1/vmax, two unused slots, and
 /// log10(2)/decades (the shader multiplies log2 by the last).
 fn norm_params(vmax: f64, decades: f64) -> [f32; 4] {
-    let v0 = vmax * 10f64.powf(-decades);
-    [
-        (1.0 / vmax) as f32,
-        (1.0 / v0) as f32,
-        (1.0 / (vmax / v0).asinh()) as f32,
-        (std::f64::consts::LOG10_2 / decades) as f32,
-    ]
+    [(1.0 / vmax) as f32, 0.0, 0.0, (std::f64::consts::LOG10_2 / decades) as f32]
 }
 
 const fn kind_id(kind: DisplayKind) -> u32 {
@@ -208,7 +202,6 @@ const fn scale_id(scale: Scale) -> u32 {
     match scale {
         Scale::Linear => 0,
         Scale::Log => 1,
-        Scale::Asinh => 2,
     }
 }
 
@@ -241,7 +234,7 @@ pub fn wave_normalisers(
 // public types
 // ---------------------------------------------------------------------------------------
 
-/// Per-draw inputs (§10.4).
+/// Per-draw inputs.
 pub struct ViewInputs<'a> {
     /// The session state (slices, layers, display, time).
     pub state: &'a ViewState,
@@ -253,7 +246,7 @@ pub struct ViewInputs<'a> {
 
 /// Static scene content for drawing and picking.
 ///
-/// §10.4 names `StaticScene` without fields.
+/// names `StaticScene` without fields.
 #[derive(Debug, Clone)]
 pub struct StaticScene {
     /// The store's LUTs.
@@ -263,7 +256,7 @@ pub struct StaticScene {
 }
 
 /// Boxes (world km, `[lo, hi]`) that axis slices and the surface are shrunk to
-/// ([`Renderer::draw_clipped`]). Added for the block view's cut faces (§27.8).
+/// ([`Renderer::draw_clipped`]). Added for the block view's cut faces.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DrawClips {
     /// (slice id, box) per clipped axis slice.
@@ -436,13 +429,13 @@ impl RenderTarget {
     }
 }
 
-/// What the engine has on the GPU for a draw (§16, §27). Textures are cheap clones of wgpu
+/// What the engine has on the GPU for a draw. Textures are cheap clones of wgpu
 /// handles. Build the members with their `upload` constructors ([`upload`]).
 ///
-/// §10.4 names `ResidentView` without fields.
+/// names `ResidentView` without fields.
 #[derive(Debug, Clone, Default)]
 pub struct ResidentView {
-    /// The wavefield volume at the shown level for the shown frame (§27.3: the coarsest
+    /// The wavefield volume at the shown level for the shown frame ( the coarsest
     /// level is always resident).
     pub volume: Option<ResidentVolume>,
     /// Plane textures of axis slices, at any level. An axis slice uses the finest resident
@@ -1051,7 +1044,7 @@ impl Renderer {
         &self.scene
     }
 
-    /// The node grid of volume level `level` (§27.1 factors from `SceneInfo::levels`;
+    /// The node grid of volume level `level` ( factors from `SceneInfo::levels`;
     /// a level missing there is taken as the 2× pyramid's `[2^L; 3]`).
     pub fn level_grid(&self, level: u8) -> NodeGrid {
         self.scene.grid.level_grid(self.level_factors(level))
@@ -1457,7 +1450,7 @@ impl Renderer {
         }
     }
 
-    /// Draws the scene (§15.1 passes 1–7) into `target`. Overlays (pass 8) are painted by
+    /// Draws the scene (passes 1–7) into `target`. Overlays (pass 8) are painted by
     /// the caller through [`overlay`].
     pub fn draw(
         &self,
@@ -1469,8 +1462,8 @@ impl Renderer {
         self.draw_clipped(gpu, target, view, resident, &DrawClips::default());
     }
 
-    /// [`Self::draw`] with axis slices and the surface shrunk to boxes (§27.8 block faces,
-    /// §27.8): an axis slice whose id is in `clips.slices`, and the surface if
+    /// [`Self::draw`] with axis slices and the surface shrunk to boxes (block faces):
+    /// an axis slice whose id is in `clips.slices`, and the surface if
     /// `clips.surface` is set, draw only the part of their quad inside the box.
     pub fn draw_clipped(
         &self,

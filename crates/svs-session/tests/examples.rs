@@ -1,4 +1,4 @@
-//! Every example JSON of DESIGN.md §13 that names a type of this crate
+//! Every example JSON of that names a type of this crate
 //! deserialises into it and re-serialises to the same JSON (numbers compared as f64, so
 //! `59` and `59.0` are equal), and unknown ops and fields are refused.
 //!
@@ -37,7 +37,7 @@ const COMMAND_EXAMPLES: [&str; 6] = [
     r#"{"op": "add_slice", "spec": {"depth": {"depth_km": 4.0}}, "label": "4 km"}"#,
     r#"{"op": "move_slice", "id": 2, "to": {"position_km": 18.0}}"#,
     r#"{"op": "set_layers", "layers": {"isochrones": true, "surface": false}}"#,
-    r#"{"op": "set_display", "display": {"kind": "peak_mag", "vmax": 0.05, "scale": "asinh"}}"#,
+    r#"{"op": "set_display", "display": {"kind": "peak_mag", "vmax": 0.05, "scale": "linear"}}"#,
     r#"{"op": "set_camera", "camera": {"yaw_deg": 200, "pitch_deg": 30}}"#,
 ];
 
@@ -48,7 +48,7 @@ fn command_examples() {
         let v: Value = serde_json::from_str(text).unwrap();
         assert_eq!(v["op"], json!(c.op_name()));
     }
-    // The other ops of §12.2, in the same style (the design gives no example for them).
+    // The other ops, in the same style (the design gives no example for them).
     for text in [
         r#"{"op": "set_frame", "frame": 51}"#,
         r#"{"op": "set_cut", "axis": "depth", "side": "hi", "to": {"position_km": 5.0}}"#,
@@ -216,7 +216,7 @@ fn error_body_examples() {
 
 #[test]
 fn request_examples() {
-    // §13.2 POST /commands, both wait modes; defaults filled in on output.
+    // POST /commands, both wait modes; defaults filled in on output.
     for wait in ["none", "ready"] {
         let text = format!(
             r#"{{"commands": [{}], "if_revision": 41, "wait": "{wait}", "timeout_ms": 30000}}"#,
@@ -224,7 +224,7 @@ fn request_examples() {
         );
         round_trip::<CommandsRequest>(&text);
     }
-    // §13.5 screenshot body; `null` camera and time overrides.
+    // screenshot body; `null` camera and time overrides.
     round_trip::<ScreenshotRequest>(
         r#"{"width": 1600, "height": 1000, "camera": null, "time_s": null,
             "overlays": {"colour_bar": true, "compass": true, "time": true, "labels": true},
@@ -239,7 +239,7 @@ fn request_examples() {
 
 #[test]
 fn response_examples() {
-    // §13.2 GET /health (gpu elided in the design).
+    // GET /health (gpu elided in the design).
     round_trip::<HealthResponse>(
         r#"{"ok": true, "version": "0.1.0", "store": "/tmp/case.svs.h5",
             "gpu": {"adapter": "llvmpipe", "backend": "vulkan", "driver": "Mesa"}}"#,

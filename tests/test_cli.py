@@ -1,4 +1,4 @@
-"""The ``sim-vis-3d`` typer CLI: prepare, info, verify, schema and golden."""
+"""The ``sim-vis-3d`` typer CLI: prepare, info, verify and schema."""
 
 import json
 from pathlib import Path
@@ -58,7 +58,6 @@ def test_info(cli_store: Path) -> None:
     assert record["format_version"] == 3
     assert [g["grid"] for g in record["grids"]] == [0]
     assert record["grid"]["shape"] == [40, 36, 20]
-    assert record["fields"] == ["mag"]
     assert record["companding"]["vref"] > 0
     assert "/grids" in record["bytes_by_group"]
     text = runner.invoke(app, ["info", str(cli_store)])
@@ -78,7 +77,7 @@ def test_verify(cli_store: Path, tmp_path: Path) -> None:
     assert runner.invoke(app, ["info", str(bad)]).exit_code == 2
 
 
-def test_schema_and_golden(tmp_path: Path) -> None:
+def test_schema(tmp_path: Path) -> None:
     """Write then check; a stale file fails the check."""
     path = tmp_path / "s.json"
     assert runner.invoke(app, ["schema", "--path", str(path)]).exit_code == 0
@@ -86,8 +85,3 @@ def test_schema_and_golden(tmp_path: Path) -> None:
     path.write_text("{}\n")
     assert runner.invoke(app, ["schema", "--check", "--path", str(path)]).exit_code == 1
     assert runner.invoke(app, ["schema", "--check"]).exit_code == 0
-    out = tmp_path / "golden"
-    assert runner.invoke(app, ["golden", "--out", str(out)]).exit_code == 0
-    assert runner.invoke(app, ["golden", "--check", "--out", str(out)]).exit_code == 0
-    (out / "companding.json").write_text("{}")
-    assert runner.invoke(app, ["golden", "--check", "--out", str(out)]).exit_code != 0

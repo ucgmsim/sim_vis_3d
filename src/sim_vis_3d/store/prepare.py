@@ -1816,7 +1816,7 @@ class _Prepare:
                 ):
                     volumes[plan.position].append(None)
                 else:
-                    path = plan.path(fmt.GRIDS_VOLUME, level=level, field="mag")
+                    path = plan.path(fmt.GRIDS_VOLUME, level=level)
                     attrs = lay.coded_attrs(
                         self.vref,
                         self.vclip,
@@ -1836,7 +1836,7 @@ class _Prepare:
                     self.coded[path] = (volume, True)
                 if plan.position:
                     continue
-                path = fmt.SURFACE.format(level=level, field="mag")
+                path = fmt.SURFACE.format(level=level)
                 attrs = lay.coded_attrs(
                     self.vref,
                     self.vclip,
@@ -1980,7 +1980,7 @@ class _Prepare:
                 plan.layout.factors[first_volume],
                 decades,
             )
-            path = plan.path(fmt.GRIDS_PEAK, field="mag")
+            path = plan.path(fmt.GRIDS_PEAK)
             dataset = _write_coded(file, path, peak.shape, fmt.PEAK_CHUNK, attrs)
             dataset[...] = stored_bytes(
                 _compand_frames(peak, self.vref, self.vclip, decades),
@@ -1998,7 +1998,7 @@ class _Prepare:
                     plan.layout.factors[0],
                     decades,
                 )
-                path = plan.path(fmt.GRIDS_PEAK_LEVEL0, field="mag")
+                path = plan.path(fmt.GRIDS_PEAK_LEVEL0)
                 dataset = _write_coded(file, path, peak.shape, fmt.PEAK_CHUNK, attrs)
                 dataset[...] = stored_bytes(
                     _compand_frames(peak, self.vref, self.vclip, decades),
@@ -2008,7 +2008,7 @@ class _Prepare:
                 self.coded[path] = (dataset, False)
         codec = self.codecs["surface_peak"]
         attrs = lay.coded_attrs(self.vref, self.vclip, codec, (1, 1, 1), decades)
-        path = fmt.SURFACE_PEAK.format(field="mag")
+        path = fmt.SURFACE_PEAK
         dataset = _write_coded(
             file, path, self.surface_peak.shape, fmt.SURFACE_PEAK_CHUNK, attrs
         )
@@ -2278,7 +2278,7 @@ class _Prepare:
                 grid = plan.position
                 for level in range(plan.layout.levels):
                     stored = expected_volume[level]
-                    path = plan.path(fmt.GRIDS_VOLUME, level=level, field="mag")
+                    path = plan.path(fmt.GRIDS_VOLUME, level=level)
                     if (stored is None) != (path not in store.coded_paths()):
                         raise PrepareError(f"Verification failed: {path} presence.")
                     if stored is not None and not np.array_equal(

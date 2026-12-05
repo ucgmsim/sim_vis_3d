@@ -1,4 +1,4 @@
-# Shared build settings (DESIGN.md §11.2, §19 "Build and machine rules").
+# Shared build settings ("Build and machine rules").
 
 [build]
 # 8 cores shared with other work. Override with CARGO_BUILD_JOBS=8 when working alone.

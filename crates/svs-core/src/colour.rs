@@ -1,28 +1,20 @@
-//! Display kinds, normalisers and LUT indices: the Rust port of `colour.py` (DESIGN.md §7).
+//! Display kinds, normalisers and LUT indices.
 //!
-//! Evaluated in f64 and cast to f32 like Python; equal to `testdata/golden/colour.json`
-//! bit for bit (§18.1, `tests/golden.rs`). The fragment shader (svs-render) implements the
-//! same formulas in f32.
-//!
-//! Conventions reproduced exactly (`colour.py`'s module docstring), with
-//! vmin = v0 = vmax·10^−decades:
+//! Evaluated in f64 and cast to f32; the fragment shader (svs-render) implements the same
+//! formulas in f32. With vmin = vmax·10^−decades:
 //! - linear: s = v/vmax;
 //! - log: s = 1 + log10(v/vmax)/decades, s = 0 for v ≤ 0;
-//! - asinh: s = asinh(v/v0)/asinh(vmax/v0);
-//!
-//! The viewer displays only the unsigned magnitude, so the signed normaliser
-//! paths of `colour.py` are not ported.
-//! - clamp to [0, 1] keeping NaN (and −0.0, as NumPy's `clip` does), then cast to f32;
+//! - clamp to [0, 1] keeping NaN, then cast to f32;
 //! - LUT index floor(s·255 + 0.5); masked or non-finite → [`MASKED_RGB`].
 
-use crate::{CoreError, DisplayKind, fmath};
+use crate::{CoreError, DisplayKind};
 use serde::{Deserialize, Serialize};
 use svs_schema::LutName;
 
 /// Grey for masked or non-finite values (`colour.MASKED_RGB`).
 pub const MASKED_RGB: [u8; 3] = [90, 90, 90];
 
-/// Default number of decades for log and asinh scales (`colour.DEFAULT_DECADES`).
+/// Default number of decades of a log scale.
 pub const DEFAULT_DECADES: f64 = 2.0;
 
 /// Entries in every colour table (`colour.LUT_SIZE`).
@@ -36,8 +28,6 @@ pub enum Scale {
     Linear,
     /// log10 over `decades` below vmax.
     Log,
-    /// Linear within v0 of zero, logarithmic beyond.
-    Asinh,
 }
 
 /// How a display kind is coloured (`colour.DisplaySpec`, unsigned kinds only).
@@ -51,7 +41,7 @@ pub struct DisplaySpec {
     pub label: &'static str,
 }
 
-/// The §7 table entry of a kind (`colour.DISPLAY_SPECS`).
+/// How a display kind is coloured.
 pub fn display_spec(kind: DisplayKind) -> DisplaySpec {
     let label = match kind {
         DisplayKind::Mag => "Speed",
@@ -63,15 +53,14 @@ pub fn display_spec(kind: DisplayKind) -> DisplaySpec {
 /// A map from values to [0, 1] (`colour.Normaliser`).
 ///
 /// Build it with [`Normaliser::new`] (or the `*_normaliser*` functions), which reject
-/// what Python's `__post_init__` rejects; a hand-built invalid one fails
-/// [`Normaliser::validate`].
+/// a non-positive or non-finite vmax or decades.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Normaliser {
     /// The scale.
     pub scale: Scale,
     /// The value mapped to 1; positive.
     pub vmax: f64,
-    /// Decades below vmax for log and asinh (v0 = vmax·10^−decades).
+    /// Decades below vmax for log.
     pub decades: f64,
 }
 
@@ -83,8 +72,7 @@ impl Normaliser {
         Ok(n)
     }
 
-    /// The checks of `colour.Normaliser.__post_init__`.
-    pub(crate) fn validate(&self) -> Result<(), CoreError> {
+    fn validate(&self) -> Result<(), CoreError> {
         if !(self.vmax.is_finite() && self.vmax > 0.0) {
             return Err(CoreError::Domain(format!(
                 "vmax must be positive and finite, not {}",
@@ -100,58 +88,39 @@ impl Normaliser {
         Ok(())
     }
 
-    /// The log floor and asinh v0, `vmax · 10^−decades`.
+    /// The log floor, `vmax · 10^−decades`.
     pub fn vmin(&self) -> f64 {
-        self.vmax * fmath::pow(10.0, -self.decades)
+        self.vmax * 10f64.powf(-self.decades)
     }
 
-    /// s in [0, 1] for one value in f64, before the cast to f32 (the golden `s64`):
-    /// the formula, then the clamp. NaN stays NaN; −0.0 stays −0.0 where
-    /// the formula gives it (NumPy's `clip` keeps it).
-    pub fn apply_f64(&self, value: f64) -> f64 {
-        let v = value;
+    /// s in [0, 1] for one value, in f64 then cast to f32; NaN stays NaN.
+    pub fn apply(&self, v: f64) -> f32 {
         let s = match self.scale {
             Scale::Linear => v / self.vmax,
             Scale::Log => {
                 if v <= 0.0 {
                     0.0
                 } else {
-                    1.0 + fmath::log10(v / self.vmax) / self.decades
+                    1.0 + (v / self.vmax).log10() / self.decades
                 }
             }
-            Scale::Asinh => {
-                let v0 = self.vmin();
-                fmath::asinh(v / v0) / fmath::asinh(self.vmax / v0)
-            }
         };
-        clamp01(s)
-    }
-
-    /// s in [0, 1] for one value, f64 maths cast to f32 as Python; NaN stays NaN (§7).
-    pub fn apply(&self, value: f64) -> f32 {
-        self.apply_f64(value) as f32
+        // f64::clamp keeps NaN.
+        s.clamp(0.0, 1.0) as f32
     }
 }
 
-/// NumPy's `clip(s, 0, 1)` for one value: NaN and −0.0 pass through.
-fn clamp01(s: f64) -> f64 {
-    // f64::clamp is `if s < min { min } else if s > max { max } else { s }`: it keeps NaN
-    // and −0.0, like NumPy.
-    s.clamp(0.0, 1.0)
-}
-
-/// The stored scalar `mag` = √(x² + y² + z²) of SW4 components (§26.1), in f64 before
-/// the cast to f32 (`colour.display_scalar("mag", ...)`, bit for bit).
+/// The stored scalar `mag` = √(x² + y² + z²) of SW4 components.
 pub fn magnitude(xyz: [f64; 3]) -> f64 {
     let [x, y, z] = xyz;
-    fmath::sqrt(x * x + y * y + z * z)
+    (x * x + y * y + z * z).sqrt()
 }
 
 /// The normaliser of a kind with optional overrides (`colour.normaliser_for`): the kind's
 /// default scale (or `scale`), `vmax` (the store's `{kind}_vmax` or
 /// `surface_{kind}_vmax`) and `decades` (default [`DEFAULT_DECADES`]).
 ///
-/// Errors like Python: vmax or decades not positive and finite.
+/// Errors if vmax or decades is not positive and finite.
 pub fn normaliser_for(
     kind: DisplayKind,
     vmax: f64,
@@ -168,7 +137,7 @@ pub fn vs_normaliser(p1: f64, p99: f64) -> Result<Normaliser, CoreError> {
     if !(0.0 < p1 && p1 < p99) {
         return Err(CoreError::Domain(format!("Vs range needs 0 < p1 < p99, not [{p1}, {p99}]")));
     }
-    Normaliser::new(Scale::Log, p99, fmath::log10(p99 / p1))
+    Normaliser::new(Scale::Log, p99, (p99 / p1).log10())
 }
 
 /// Slip normaliser: linear on [0, slip_max_m] (`colour.slip_normaliser`). Errors unless
@@ -177,30 +146,15 @@ pub fn slip_normaliser(slip_max_m: f64) -> Result<Normaliser, CoreError> {
     Normaliser::new(Scale::Linear, slip_max_m, DEFAULT_DECADES)
 }
 
-/// LUT index floor(s·255 + 0.5) of an f32 s widened to f64, out-of-range s clamped
-/// (+inf → 255, −inf → 0); `None` for NaN (drawn [`MASKED_RGB`]; Python's `lut_index`
-/// gives 0 there and `to_rgb` masks it).
+/// LUT index floor(s·255 + 0.5), out-of-range s clamped (+inf → 255, −inf → 0); `None`
+/// for NaN (drawn [`MASKED_RGB`]).
 pub fn lut_index(s: f32) -> Option<u8> {
-    lut_index_f64(f64::from(s))
-}
-
-/// [`lut_index`] of an f64 s (`colour.lut_index`, evaluated in f64).
-pub fn lut_index_f64(s: f64) -> Option<u8> {
     if s.is_nan() {
         return None;
     }
-    let s = clamp01(s);
+    let s = f64::from(s).clamp(0.0, 1.0);
     // In [0.5, 255.5] before the floor, so the cast is exact.
-    Some(fmath::floor(s * (LUT_SIZE - 1) as f64 + 0.5) as u8)
-}
-
-/// The colour of a normalised value (`colour.to_rgb` for one value): [`MASKED_RGB`] where
-/// `masked` or `s` is not finite (±inf included), else `lut[lut_index(s)]`.
-pub fn to_rgb(s: f64, lut: &Lut, masked: bool) -> [u8; 3] {
-    match lut_index_f64(s) {
-        Some(i) if !masked && s.is_finite() => lut.rgb[usize::from(i)],
-        _ => MASKED_RGB,
-    }
+    Some((s * (LUT_SIZE - 1) as f64 + 0.5).floor() as u8)
 }
 
 /// One 256-entry sRGB colour table, as stored in `/display/lut/{name}` (256, 3) u8.
@@ -255,10 +209,9 @@ impl Luts {
         }
     }
 
-    /// `colour.LUTS` rebuilt from its anchors, byte-identical to `testdata/golden/luts.json`
-    /// (tested). Only for stores without a file (`SyntheticStore`) and tests: a viewer on
-    /// a real store reads `/display/lut` (§7), so a future change of the Python tables
-    /// reaches it through the store, not through this copy.
+    /// `colour.LUTS` rebuilt from its anchors (equal to the fixture store's tables,
+    /// tested in svs-store). Only for stores without a file (`SyntheticStore`) and tests:
+    /// a viewer on a real store reads `/display/lut`.
     pub fn reference() -> Luts {
         Luts {
             magnitude: Lut { rgb: ramp(MAGMA_33) },
@@ -304,7 +257,7 @@ fn ramp(anchors: &[[u8; 3]]) -> Vec<[u8; 3]> {
         .map(|&t| {
             let mut rgb = [0u8; 3];
             for (c, fp) in channels.iter().enumerate() {
-                rgb[c] = fmath::floor(interp(t, &x, fp) + 0.5) as u8;
+                rgb[c] = (interp(t, &x, fp) + 0.5).floor() as u8;
             }
             rgb
         })
@@ -319,8 +272,8 @@ fn hot() -> Vec<[u8; 3]> {
         .map(|&s| {
             let mut rgb = [0u8; 3];
             for (c, (start, span)) in RAMPS.iter().enumerate() {
-                let v = 255.0 * clamp01((s - start) / span);
-                rgb[c] = fmath::floor(v + 0.5) as u8;
+                let v = 255.0 * ((s - start) / span).clamp(0.0, 1.0);
+                rgb[c] = (v + 0.5).floor() as u8;
             }
             rgb
         })
@@ -406,26 +359,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signed_zero_and_nan() {
+    fn scales() {
         let lin = Normaliser::new(Scale::Linear, 2.0, 2.0).unwrap();
-        assert_eq!(lin.apply(-0.0).to_bits(), (-0.0f32).to_bits());
-        assert_eq!(lin.apply(0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(lin.apply(1.0), 0.5);
         assert!(lin.apply(f64::NAN).is_nan());
         assert_eq!(lin.apply(f64::INFINITY), 1.0);
         assert_eq!(lin.apply(f64::NEG_INFINITY), 0.0);
         let log = Normaliser::new(Scale::Log, 2.0, 2.0).unwrap();
-        assert_eq!(log.apply(-0.0).to_bits(), 0.0f32.to_bits());
         assert_eq!(log.apply(2.0), 1.0);
+        assert!((log.apply(0.2) - 0.5).abs() < 1e-6);
+        assert_eq!(log.apply(0.02), 0.0);
+        assert_eq!(log.apply(-0.0), 0.0);
         assert!(log.apply(f64::NAN).is_nan());
-        assert_eq!(log.apply(f64::INFINITY), 1.0);
-        assert_eq!(log.apply(f64::NEG_INFINITY), 0.0);
-        let asinh = Normaliser::new(Scale::Asinh, 2.0, 2.0).unwrap();
-        assert_eq!(asinh.apply(0.0), 0.0);
-        assert_eq!(asinh.apply(2.0), 1.0);
-        assert_eq!(asinh.apply(-2.0), 0.0);
-        assert!(asinh.apply(f64::NAN).is_nan());
-        assert_eq!(asinh.apply(f64::INFINITY), 1.0);
-        assert_eq!(asinh.apply(f64::NEG_INFINITY), 0.0);
+        assert!((log.vmin() - 0.02).abs() < 1e-15);
+        let vs = vs_normaliser(500.0, 5000.0).unwrap();
+        assert_eq!((vs.scale, vs.vmax), (Scale::Log, 5000.0));
+        assert!((vs.decades - 1.0).abs() < 1e-15);
+        assert_eq!(slip_normaliser(3.0).unwrap().apply(1.5), 0.5);
+        assert_eq!(normaliser_for(DisplayKind::Mag, 0.1, None, None).unwrap().scale, Scale::Log);
     }
 
     #[test]
@@ -433,7 +384,7 @@ mod tests {
         assert!(Normaliser::new(Scale::Linear, 0.0, 2.0).is_err());
         assert!(Normaliser::new(Scale::Linear, f64::NAN, 2.0).is_err());
         assert!(Normaliser::new(Scale::Linear, f64::INFINITY, 2.0).is_err());
-        assert!(Normaliser::new(Scale::Asinh, 1.0, 0.0).is_err());
+        assert!(Normaliser::new(Scale::Log, 1.0, 0.0).is_err());
         assert!(normaliser_for(DisplayKind::Mag, 1.0, Some(Scale::Log), Some(0.0)).is_err());
         assert!(normaliser_for(DisplayKind::Mag, -1.0, None, None).is_err());
         assert!(vs_normaliser(500.0, 500.0).is_err());
@@ -449,14 +400,24 @@ mod tests {
         assert_eq!(lut_index(f32::NEG_INFINITY), Some(0));
         assert_eq!(lut_index(-0.0), Some(0));
         assert_eq!(lut_index(2.0), Some(255));
-        let lut = Lut::new(vec![[1, 2, 3]; LUT_SIZE]).unwrap();
-        assert_eq!(to_rgb(f64::INFINITY, &lut, false), MASKED_RGB);
-        assert_eq!(to_rgb(f64::NAN, &lut, false), MASKED_RGB);
-        assert_eq!(to_rgb(0.5, &lut, true), MASKED_RGB);
-        assert_eq!(to_rgb(0.5, &lut, false), [1, 2, 3]);
+        assert_eq!(lut_index(0.5), Some(128)); // 127.5 rounds half up
+        assert_eq!(lut_index(1.0 / 255.0), Some(1));
         assert!(Lut::new(vec![[0; 3]; 255]).is_err());
         assert!(Lut::from_flat(&[0; 767]).is_err());
         assert_eq!(Lut::from_flat(&[7; 768]).unwrap().rgb[255], [7, 7, 7]);
+    }
+
+    #[test]
+    fn reference_tables() {
+        let l = Luts::reference();
+        assert_eq!(l.magnitude.rgb[0], MAGMA_33[0]);
+        assert_eq!(l.magnitude.rgb[255], MAGMA_33[32]);
+        assert_eq!(l.vs.rgb[0], VIRIDIS_33[0]);
+        assert_eq!(l.vs.rgb[255], VIRIDIS_33[32]);
+        assert_eq!((l.slip.rgb[0], l.slip.rgb[255]), ([0, 0, 0], [255, 255, 255]));
+        for name in LutName::ALL {
+            assert_eq!(l.get(*name).rgb.len(), LUT_SIZE);
+        }
     }
 
     #[test]

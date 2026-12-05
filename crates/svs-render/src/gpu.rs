@@ -1,4 +1,4 @@
-//! wgpu device creation (§10.2): Vulkan forced on Linux, overridable with `WGPU_BACKEND`.
+//! wgpu device creation: Vulkan forced on Linux, overridable with `WGPU_BACKEND`.
 //! In the spike, auto-selection picked NVIDIA's GL/EGL backend, which failed with "Parent
 //! device is lost".
 
@@ -39,14 +39,14 @@ impl Default for GpuOptions {
 }
 
 /// The shared device: `Device` and `Queue` are `Send + Sync` (wgpu 30), so the GUI,
-/// residency and screenshot threads share one context (§10.2).
+/// residency and screenshot threads share one context.
 #[derive(Debug, Clone)]
 pub struct GpuContext {
     /// Instance.
     pub instance: wgpu::Instance,
     /// Adapter.
     pub adapter: wgpu::Adapter,
-    /// Device (requested with the adapter's limits, §15.5).
+    /// Device (requested with the adapter's limits).
     pub device: wgpu::Device,
     /// Queue.
     pub queue: wgpu::Queue,

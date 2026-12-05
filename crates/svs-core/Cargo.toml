@@ -1,6 +1,6 @@
 [package]
 name = "svs-core"
-description = "Geometry (§3), colour (§7), camera maths and SceneInfo for svs."
+description = "Geometry (§3), colour, camera maths and SceneInfo for svs."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

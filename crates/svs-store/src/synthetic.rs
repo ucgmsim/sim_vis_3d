@@ -1,16 +1,16 @@
 //! [`SyntheticStore`]: the analytic field of `tests/analytic.py`, evaluated at node
-//! positions (§18.2: equal to Python to 1e-6 relative). wasm-safe; the store every
+//! positions (equal to Python to 1e-6 relative). wasm-safe; the store every
 //! engine, server and render test can use without a file.
 //!
 //! What it holds, and how it differs from a store `prepare` writes from `fake_sw4`:
-//! - **Wavefield**: the one stored scalar `mag = √(x² + y² + z²)` (§26.1) of
+//! - **Wavefield**: the one stored scalar `mag = √(x² + y² + z²)` of
 //!   `analytic.velocity` at every node and frame time (frame n at (n + 1)·0.1 s), from the
-//!   components rounded to f32 as an `.ssi` stores them. Level L of the §27.1 pyramid
+//!   components rounded to f32 as an `.ssi` stores them. Level L of the pyramid
 //!   (factors from [`svs_core::geometry::pyramid_factors_with`]) is the block mean of the
 //!   physical level-0 field, by successive pair means along each axis that halves
 //!   (repeating the last layer of an odd axis). Every level is served as 8-bit log codes
 //!   ([`Companding`]); the surface pyramid is the k = 0 plane with the same (i, j) factors.
-//! - **Companding** as §23.2: `vref` = NumPy p99.9 of the per-node peaks, `vclip` = 1.05 ×
+//! - **Companding** as `vref` = NumPy p99.9 of the per-node peaks, `vclip` = 1.05 ×
 //!   the run maximum, D = 4, b = 8; one descriptor for the volume pyramid and the peak map
 //!   (from the volume peaks) and one for the surface pyramid (from the k = 0 peaks).
 //!   `prepare` may derive one per dataset; block means never exceed the level-0
@@ -22,7 +22,7 @@
 //! - **Rupture**: one small planar segment invented here (not `fake_rupture.py`, which
 //!   needs PROJ): 6 × 4 cells of 0.5 km, strike 59°, dip 60°, a circular rupture front
 //!   at 2.7 km/s and a Hann slip-rate pulse of 1 s per cell (constants in [`rupture`]).
-//! - No receivers or series (§26.2).
+//! - No receivers or series.
 
 use crate::{
     Companding, CostEstimate, Result, SceneStore, StaticField, StoreError, StoreMeta, TexBuf,
@@ -146,14 +146,14 @@ pub mod rupture {
 
 /// `prepare.MIN_VALUE`: floor of a vmax of an all-zero field.
 const MIN_VALUE: f64 = 1e-30;
-/// The fixture's coarsest-level size (values), in place of §27.1's 2 M.
+/// The fixture's coarsest-level size (values), in place of 2 M.
 ///
 /// With 2 M the 40 × 36 × 20 fixture would have level 0 only; 10 000 gives it the
 /// anisotropic level 1 `[2, 2, 1]` (20 × 18 × 20; nk = 20 would halve to 10 < 16) so every
 /// consumer exercises a coarse level and per-axis factors.
 pub(crate) const SYNTHETIC_MAX_COARSE_VALUES: usize = 10_000;
 
-/// Parameters of the analytic fixture (§18.1: ni 40, nj 36, nk 20, nt 60, az 30°).
+/// Parameters of the analytic fixture (ni 40, nj 36, nk 20, nt 60, az 30°).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyntheticParams {
     /// (ni, nj, nk).
@@ -162,7 +162,7 @@ pub struct SyntheticParams {
     pub nt: usize,
     /// Grid azimuth (degrees).
     pub azimuth_deg: f64,
-    /// The pyramid's coarsest-level size (values); §27.1 uses 2 M.
+    /// The pyramid's coarsest-level size (values); uses 2 M.
     pub max_coarse_values: usize,
 }
 
@@ -228,7 +228,7 @@ fn pair_mean(v: &[f64], shape: [usize; 3], axis: usize) -> (Vec<f64>, [usize; 3]
 }
 
 /// The block mean over cumulative per-axis `factors` (powers of two): successive pair
-/// means along each axis, one per halving (`ssi_store.block_mean` generalised to §27.1).
+/// means along each axis, one per halving (`ssi_store.block_mean` generalised).
 fn block_mean(v: Vec<f64>, shape: [usize; 3], factors: [u32; 3]) -> (Vec<f64>, [usize; 3]) {
     let (mut v, mut shape) = (v, shape);
     for (axis, f) in factors.into_iter().enumerate() {
@@ -273,7 +273,7 @@ fn to_codes(v: &[f64], companding: Companding) -> TexBuf {
     TexBuf::Codes { data: v.iter().map(|&x| companding.encode(x as f32)).collect(), companding }
 }
 
-/// §23.2 companding of a set of per-node peaks: vref = p99.9, vclip = 1.05 × max (both
+/// companding of a set of per-node peaks: vref = p99.9, vclip = 1.05 × max (both
 /// floored at [`MIN_VALUE`] so an all-zero field still has a valid descriptor).
 fn companding_of(peaks: &[f64]) -> Companding {
     let [_, _, (_, p999), (_, max)] = statistics(peaks);
@@ -291,7 +291,7 @@ fn surface_of(v: &[f64], shape: [usize; 3]) -> Vec<f64> {
 }
 
 impl SyntheticStore {
-    /// The §18.1 analytic fixture.
+    /// The analytic fixture.
     pub fn analytic() -> Self {
         Self::new(SyntheticParams::default())
     }
@@ -315,7 +315,7 @@ impl SyntheticStore {
         let frame_times_s: Vec<f64> = (0..params.nt).map(analytic::frame_time_s).collect();
         let t_end_s = params.nt as f64 * analytic::FRAME_DT_S;
 
-        // The §27.1 pyramid.
+        // The pyramid.
         let levels: Vec<LevelInfo> =
             pyramid_factors_with(params.shape, PYRAMID_MIN_NODES, params.max_coarse_values)
                 .into_iter()
@@ -401,8 +401,8 @@ impl SyntheticStore {
         self
     }
 
-    /// The same store with its volume from `finest` (§31) and level 0 kept for the
-    /// leading `level0_nk` layers only (the §32.3 slab).
+    /// The same store with its volume from `finest` and level 0 kept for the
+    /// leading `level0_nk` layers only (the slab).
     pub(crate) fn with_slab(mut self, finest: u8, level0_nk: usize) -> Self {
         let nk = self.meta.grid.shape[2];
         assert!(usize::from(finest) < self.meta.levels.len() && level0_nk <= nk);
@@ -421,7 +421,7 @@ impl SyntheticStore {
         self
     }
 
-    /// A two-grid synthetic store (DESIGN.md §32): the analytic 200 m grid with a
+    /// A two-grid synthetic store: the analytic 200 m grid with a
     /// slab (volume from level 1, level 0 for k < 12 of 20) over a Cartesian 400 m grid of
     /// 8 layers starting one 400 m step below the interface (its copy of the interface
     /// layer dropped), on a lateral window shifted by −200 m in x (so its lattice does not
@@ -1054,7 +1054,7 @@ mod tests {
         assert_eq!(m.stats.len(), 4 * 2);
         assert!(m.stats["mag_max"] >= m.stats["mag_p99.9"]);
         assert!(m.stats["surface_mag_p50"] > 0.0);
-        // §23.2: vref = p99.9 of the per-node peaks, vclip = 1.05 × the maximum.
+        // vref = p99.9 of the per-node peaks, vclip = 1.05 × the maximum.
         let c = s.volume_companding;
         assert_eq!(c.vref, m.stats["mag_p99.9"]);
         assert_eq!(c.vclip, 1.05 * m.stats["mag_max"]);
@@ -1233,7 +1233,7 @@ mod tests {
         assert_eq!(s.meta().levels.len(), 1);
         assert_eq!(s.read_frame(0, 3).unwrap().dims, [8, 6, 5]);
         assert_eq!(s.decode_cost(0).values_per_frame, 240);
-        // §27.1's own threshold: a 200 × 180 × 100 grid gets a coarse level of ≤ 2 M values.
+        // own threshold: a 200 × 180 × 100 grid gets a coarse level of ≤ 2 M values.
         let f = svs_core::pyramid_factors([200, 180, 100]);
         assert_eq!(f, vec![[1, 1, 1], [2, 2, 2]]);
     }

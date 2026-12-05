@@ -1,4 +1,4 @@
-//! Screen-space overlays painted with egui (§15.6): colour bar, compass, time label, slice
+//! Screen-space overlays painted with egui: colour bar, compass, time label, slice
 //! labels. Shared by the GUI and the screenshot worker so both draw the same pixels.
 //!
 //! Layout: colour bar bottom-right (256 one-entry rects, 16 × 200 pt),
@@ -34,7 +34,7 @@ pub struct OverlayFlags {
 /// What the overlays need to know beyond the scene and state.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct OverlayExtras {
-    /// `Some(window_s)` for an envelope store (`time_aggregate = "max"`, §30.2): each
+    /// `Some(window_s)` for an envelope store (`time_aggregate = "max"`): each
     /// frame is the per-node maximum over this window.
     pub envelope_window_s: Option<f64>,
 }
@@ -53,9 +53,8 @@ impl OverlayExtras {
     }
 }
 
-/// Tick values of a colour bar (§15.6): log, each decade from vmin to vmax; asinh, 0, v0,
-/// vmax and the decades between; linear, 5 ticks from 0. Returned with their s in [0, 1].
-/// Unsigned only (§26.3).
+/// Tick values of a colour bar: log, each decade from vmin to vmax; linear, 5 ticks from
+/// 0. Returned with their s in [0, 1].
 pub(crate) fn colour_bar_ticks(n: &Normaliser) -> Vec<(f64, f32)> {
     let mut v: Vec<f64> = Vec::new();
     let v0 = n.vmin();
@@ -63,16 +62,13 @@ pub(crate) fn colour_bar_ticks(n: &Normaliser) -> Vec<(f64, f32)> {
         Scale::Linear => {
             v.extend((0..5).map(|i| n.vmax * f64::from(i) / 4.0));
         }
-        Scale::Log | Scale::Asinh => {
+        Scale::Log => {
             let mut d = v0;
             while d < n.vmax * (1.0 - 1e-9) {
                 v.push(d);
                 d *= 10.0;
             }
             v.push(n.vmax);
-            if n.scale == Scale::Asinh {
-                v.push(0.0);
-            }
         }
     }
     v.sort_by(f64::total_cmp);
@@ -80,7 +76,7 @@ pub(crate) fn colour_bar_ticks(n: &Normaliser) -> Vec<(f64, f32)> {
     v.into_iter().map(|x| (x, n.apply(x))).collect()
 }
 
-/// Unit of the displayed `mag` (§26.1).
+/// Unit of the displayed `mag`.
 const MAG_UNIT: &str = "m/s";
 
 /// The generated label of a slice ("E–W section 2, grid north 18.0 km").
@@ -120,7 +116,7 @@ pub(crate) fn vs_shown(state: &ViewState) -> bool {
     vs(&state.display.face_layer) || state.slices.iter().any(|s| s.visible && vs(&s.layer))
 }
 
-/// The colour bars for a state (§15.6): the wavefield bar (with the surface's own
+/// The colour bars for a state: the wavefield bar (with the surface's own
 /// range on its left when that differs and the surface is shown), then a Vs bar when Vs
 /// is shown and the store has a Vs range.
 pub fn colour_bars(scene: &SceneInfo, state: &ViewState) -> Vec<ColourBar> {
@@ -192,7 +188,7 @@ pub(crate) const COMPASS_ARROW: f32 = 34.0;
 /// Where the compass's two arrows ("map N", "map E") and their labels go for `label_size`
 /// (the larger label's size, points): each label sits beyond its arrowhead with a 6 pt gap
 /// whichever way the arrow points, so labels never overlap arrowheads and stay inside
-/// `rect` (§15.6).
+/// `rect`.
 pub fn compass_layout(
     rect: Rect,
     scene: &SceneInfo,
@@ -556,10 +552,6 @@ mod tests {
         let t: Vec<f64> = colour_bar_ticks(&log).iter().map(|t| t.0).collect();
         assert_eq!(t.len(), 3);
         assert!((t[0] - 1e-4).abs() < 1e-12 && (t[2] - 0.01).abs() < 1e-12);
-        let asinh = Normaliser::new(Scale::Asinh, 0.01, 2.0).unwrap();
-        let t = colour_bar_ticks(&asinh);
-        assert_eq!(t.len(), 4); // 0, v0, v0·10, vmax
-        assert_eq!(t[0], (0.0, 0.0));
         let lin = Normaliser::new(Scale::Linear, 2.0, 2.0).unwrap();
         assert_eq!(colour_bar_ticks(&lin).len(), 5);
     }

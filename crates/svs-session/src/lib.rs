@@ -1,4 +1,4 @@
-//! The session model (DESIGN.md §12) and the agent API's types (§13).
+//! The session model and the agent API's types.
 //!
 //! One authoritative [`ViewState`] per session; every change is a [`CommandBatch`] applied
 //! by the pure [`reduce`]; residency is observed state ([`Status`]). The GUI and the HTTP
@@ -7,7 +7,7 @@
 //! JSON conventions: field names are the Rust names (snake_case); enums are externally
 //! tagged in snake_case (`{"depth": {"k": 10}}`, unit variants as plain strings such as
 //! `"wave"`), except [`Command`], which is internally tagged by `"op"`. State types refuse
-//! unknown fields and fill missing ones from `Default` (§12.5).
+//! unknown fields and fill missing ones from `Default`.
 
 pub mod api;
 pub mod command;

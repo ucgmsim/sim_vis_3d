@@ -1,4 +1,4 @@
-//! Cropped reads (DESIGN.md §35 Revision 14): each visible plane piece asks the store
+//! Cropped reads (Revision 14): each visible plane piece asks the store
 //! only for the chunk-aligned lateral rectangle that intersects the view frustum, plus one
 //! chunk of margin, at the piece's level. A crop is kept while the view still needs no more
 //! than it (hysteresis), so camera moves smaller than the margin request nothing. Pure: no

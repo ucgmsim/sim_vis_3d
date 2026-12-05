@@ -1,4 +1,4 @@
-//! The block view's cuts (§27.8): `set_cut` and `reset_cuts`.
+//! The block view's cuts: `set_cut` and `reset_cuts`.
 
 mod common;
 

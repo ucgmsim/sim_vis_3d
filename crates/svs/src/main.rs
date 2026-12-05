@@ -1,4 +1,4 @@
-//! `svs`: one binary, several faces (DESIGN.md §10.1).
+//! `svs`: one binary, several faces.
 //!
 //! ```text
 //! svs view STORE [--synthetic] [--size WxH] [--no-api] [--port N] [--token T] [--state VIEW.json]

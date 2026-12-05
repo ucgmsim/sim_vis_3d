@@ -5,14 +5,14 @@
 //! node_world_km}`), golden-tested against
 //! Python. What stays here is what svs-core does not offer:
 //! - whether a rounded index was clamped (svs-core clamps silently; the reducer must
-//!   report clamps as notes, §12.2);
+//!   report clamps as notes);
 //! - the domain box, its centre and radius;
 //! - snapping a time to a frame (`SceneInfo` has frame times, svs-core no snapping).
 
 use crate::state::Orientation;
 use svs_core::{Axis, SceneInfo, SliceKind};
 
-/// An axis slice kind, in user terms (§13.1); a thin wrapper over svs-core's [`SliceKind`].
+/// An axis slice kind, in user terms; a thin wrapper over svs-core's [`SliceKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AxisKind {
     /// Depth slice: index k, position = depth (km, positive down).
@@ -124,7 +124,7 @@ pub(crate) fn index_from_user(
     kind: AxisKind,
     position_km: f64,
 ) -> Option<Snapped> {
-    // A depth snaps to the nearest layer of the grid that owns it (§32.4).
+    // A depth snaps to the nearest layer of the grid that owns it.
     if scene.multi_grid() && kind == AxisKind::Depth {
         if !position_km.is_finite() {
             return None;
@@ -185,10 +185,10 @@ fn snap_u(u: f64, n: usize) -> Option<Snapped> {
     Some(Snapped { index: c as u32, clamped: c != r })
 }
 
-/// Frame of a time (§12.2: floor(u + 0.5) on the frame index), clamped. `None` for a
+/// Frame of a time ( floor(u + 0.5) on the frame index), clamped. `None` for a
 /// non-finite time or a scene without frames.
 ///
-/// Frames are uniform (§5.2: t_n = t_first + n·dt), so u = (t − t_0)/dt with
+/// Frames are uniform (t_n = t_first + n·dt), so u = (t − t_0)/dt with
 /// dt = (t_last − t_0)/(nt − 1). With one frame every time maps to it.
 pub(crate) fn frame_of_time(scene: &SceneInfo, time_s: f64) -> Option<Snapped> {
     let ft = &scene.frame_times_s;

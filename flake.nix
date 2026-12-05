@@ -1,5 +1,5 @@
 {
-  # sim-vis-3d: development shells for the Rust viewer `svs` (DESIGN.md §11.2).
+  # sim-vis-3d: development shells for the Rust viewer `svs`.
   #
   #   nix develop                 default: workstation, host NVIDIA driver via nix/hostgl.sh
   #   nix develop '.#lavapipe'    Mesa lavapipe only, plus Xvfb and xdotool (GUI smoke test)

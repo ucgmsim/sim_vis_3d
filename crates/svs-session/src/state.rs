@@ -1,6 +1,6 @@
-//! [`ViewState`] and its parts (DESIGN.md §12.1). All quantities in API units (§13.1).
+//! [`ViewState`] and its parts. All quantities in API units.
 //!
-//! Every struct here refuses unknown fields and takes `Default` for missing ones (§12.5).
+//! Every struct here refuses unknown fields and takes `Default` for missing ones.
 
 use crate::command::Origin;
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ pub struct ViewState {
     pub camera: Camera,
     /// Level-of-detail policy.
     pub lod: LodPolicy,
-    /// The block view's cut extents (§27.8).
+    /// The block view's cut extents.
     pub block: BlockState,
     /// Id the next added slice gets.
     pub next_slice_id: u32,
@@ -30,7 +30,7 @@ pub struct ViewState {
 
 /// The first slice id.
 pub(crate) const FIRST_ID: u32 = 1;
-/// Default playback speed (§12.1 "speed 1").
+/// Default playback speed ("speed 1").
 pub(crate) const DEFAULT_SPEED: f64 = 1.0;
 /// Playback stops at the last frame by default.
 pub(crate) const DEFAULT_LOOPING: bool = false;
@@ -55,7 +55,7 @@ impl Default for ViewState {
 }
 
 impl ViewState {
-    /// The §27.8 initial state for a scene: the uncut block ([`BlockState::full`]) and no
+    /// The initial state for a scene: the uncut block ([`BlockState::full`]) and no
     /// free slices, frame 0, paused, speed 1, camera framing the domain from the south-west
     /// at pitch 35°. On a store without a rupture the rupture layers start off.
     pub fn initial(scene: &SceneInfo) -> ViewState {
@@ -107,11 +107,11 @@ impl ViewState {
     }
 }
 
-/// Depth of the initial depth slice (§12.1), km.
+/// Depth of the initial depth slice, km.
 pub const INITIAL_DEPTH_KM: f64 = 2.0;
-/// Slowest playback speed (§12.1), simulated s per wall s.
+/// Slowest playback speed, simulated s per wall s.
 pub const MIN_SPEED: f64 = 0.05;
-/// Fastest playback speed (§12.1).
+/// Fastest playback speed.
 pub const MAX_SPEED: f64 = 8.0;
 /// The snapshot a session publishes after each accepted batch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,7 +124,7 @@ pub struct Snapshot {
     pub last_origin: Origin,
 }
 
-/// Time and playback (§12.1).
+/// Time and playback.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct TimeState {
@@ -159,7 +159,7 @@ impl Default for TimeState {
     }
 }
 
-/// One slice (§12.1).
+/// One slice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slice {
@@ -223,7 +223,7 @@ impl SliceLayer {
     }
 }
 
-/// Layer visibility (§12.1).
+/// Layer visibility.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Layers {
@@ -305,17 +305,17 @@ impl Layers {
     }
 }
 
-/// Display kind and colour range (§12.1). `None` fields mean "the store/kind default".
+/// Display kind and colour range. `None` fields mean "the store/kind default".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DisplayState {
-    /// Display kind (§26.3: `mag` or `peak_mag`).
+    /// Display kind (`mag` or `peak_mag`).
     pub kind: DisplayKind,
-    /// Scale; `None` = the kind's default (§7).
+    /// Scale; `None` = the kind's default (log).
     pub scale: Option<Scale>,
     /// Colour range top (m/s); `None` = `/display {kind}_vmax`.
     pub vmax: Option<f64>,
-    /// Decades for log/asinh; `None` = 2.
+    /// Decades for log; `None` = 2.
     pub decades: Option<f64>,
     /// Whether the free surface uses `surface_{kind}_vmax` (default true).
     pub surface_own_range: bool,
@@ -323,7 +323,7 @@ pub struct DisplayState {
     pub vs_range_m_s: Option<[f64; 2]>,
     /// Slip colour range top (m); `None` = `/rupture` `slip_max_m`.
     pub slip_max_m: Option<f64>,
-    /// What the block's faces show (§27.8): the wavefield (default), Vs, or the wave over
+    /// What the block's faces show: the wavefield (default), Vs, or the wave over
     /// Vs. Faces that are not `wave` are drawn from the volume, not the surface dataset.
     /// Omitted from JSON while `wave`.
     #[serde(skip_serializing_if = "SliceLayer::is_wave")]
@@ -373,7 +373,7 @@ impl Default for DisplayState {
     }
 }
 
-/// Level-of-detail policy (§12.1, §16).
+/// Level-of-detail policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LodPolicy {
@@ -390,7 +390,7 @@ impl Default for LodPolicy {
     }
 }
 
-/// A level choice: automatic (§16.2) or fixed. JSON `"auto"` or `{"level": 2}`.
+/// A level choice: automatic or fixed. JSON `"auto"` or `{"level": 2}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LevelChoice {
@@ -401,7 +401,7 @@ pub enum LevelChoice {
     Level(u8),
 }
 
-/// The block view (§27.8): the volume drawn as a solid block whose outer faces sit at the
+/// The block view: the volume drawn as a solid block whose outer faces sit at the
 /// cut extents. `cuts[a] = [lo, hi]` are level-0 node indices along `[i, j, k]`
 /// (inclusive, `lo ≤ hi`); the uncut block is `[0, n − 1]` on every axis.
 ///
@@ -438,7 +438,7 @@ impl BlockState {
     }
 }
 
-/// Which family of block faces a cut moves, in the slice kinds' terms (§13.1): `depth`
+/// Which family of block faces a cut moves, in the slice kinds' terms: `depth`
 /// moves the top/bottom faces (k), `east_west` the faces at fixed i (positions are world
 /// Y, as for E–W sections), `north_south` the faces at fixed j (world X).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

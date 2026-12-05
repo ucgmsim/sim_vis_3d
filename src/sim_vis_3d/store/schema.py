@@ -53,7 +53,6 @@ presence rules."""
 # is present, the dimension symbols, and attribute units.
 # ==========================================================================
 
-_FIELD: Final = {"kind": "enum", "enum": "fields", "required": "all"}
 _LEVEL_FROM_0: Final = {"kind": "range", "start": 0, "stop": "levels"}
 _GRID: Final = {"kind": "range", "start": 0, "stop": fmt.ATTR_GRID_COUNT}
 _CURVILINEAR_GRID: Final = {**_GRID, "where": fmt.ATTR_CURVILINEAR}
@@ -94,16 +93,16 @@ def _enum(name: str) -> dict[str, Any]:
 
 FIELD_DOMAINS: Final[Mapping[str, Mapping[str, Mapping[str, Any]]]] = {
     fmt.TIME_FRAME_S: {},
-    fmt.SURFACE: {"level": _LEVEL_FROM_0, "field": _FIELD},
-    fmt.SURFACE_PEAK: {"field": _FIELD},
+    fmt.SURFACE: {"level": _LEVEL_FROM_0},
+    fmt.SURFACE_PEAK: {},
     fmt.FRAME_MAX: {},
     fmt.MATERIAL_VS_SURFACE_CODE: {},
     fmt.GRID_SURFACE_ELEVATION_M: {},
     fmt.GRID_LAYER_DEPTH_M: {},
     fmt.GRID_LAYER_WEIGHT: {},
-    fmt.GRIDS_VOLUME: {"grid": _GRID, "level": _GRID_LEVEL_FROM_N, "field": _FIELD},
-    fmt.GRIDS_PEAK: {"grid": _GRID, "field": _FIELD},
-    fmt.GRIDS_PEAK_LEVEL0: {"grid": _SLAB_GRID, "field": _FIELD},
+    fmt.GRIDS_VOLUME: {"grid": _GRID, "level": _GRID_LEVEL_FROM_N},
+    fmt.GRIDS_PEAK: {"grid": _GRID},
+    fmt.GRIDS_PEAK_LEVEL0: {"grid": _SLAB_GRID},
     fmt.GRIDS_MATERIAL_VS_CODE: {"grid": _GRID, "level": _GRID_LEVEL_FROM_N},
     fmt.GRIDS_LAYER_DEPTH_M: {"grid": _CURVILINEAR_GRID},
     fmt.GRIDS_LAYER_WEIGHT: {"grid": _CURVILINEAR_GRID},
@@ -550,7 +549,7 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "an existing (ni, nj) dataset of its shape; a grid's layout level0_nk equals "
     "its level0_nk when present, else its nk.",
     "slab": "A grid's level0_nk is at most its nk and only present with "
-    "volume_finest_level > 0; its vol0, level-0 Vs codes and peak/{field}_level0 "
+    "volume_finest_level > 0; its vol0, level-0 Vs codes and peak/mag_level0 "
     "then have level0_nk layers (checked through nkv_gL and nk_slab_g).",
 }
 """Rules a valid store satisfies beyond names, types and shapes, by id;
@@ -668,7 +667,6 @@ def _attr_entry(
 def _enums() -> dict[str, list[str] | list[int]]:
     """The schema's enums, from format.py's name tuples."""
     return {
-        "fields": list(fmt.FIELDS),
         "display_kinds": list(fmt.STORED_DISPLAY_KINDS),
         "lut_names": list(fmt.LUT_NAMES),
         "stats_measures": list(fmt.STATS_MEASURES),

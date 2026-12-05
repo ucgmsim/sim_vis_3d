@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI for the repository: run as
 #   nix develop '.#ci' --command scripts/ci.sh
-# schema check, golden check, fixture sidecars, fmt --check, clippy -D warnings, tests.
+# schema check, fixture sidecars, fmt --check, clippy -D warnings, tests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,9 +10,6 @@ step() { printf '\n==> %s\n' "$*"; }
 
 step "schema/svs-format.json is up to date (sim-vis-3d schema --check)"
 uv run sim-vis-3d schema --check
-
-step "golden vectors are up to date (sim-vis-3d golden --check)"
-uv run sim-vis-3d golden --check
 
 # The two fixture stores (testdata/stores) are checked in; their sidecars of
 # expected codes and chunk-table rows must match a fresh generation.

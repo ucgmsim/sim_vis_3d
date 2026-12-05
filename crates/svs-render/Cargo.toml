@@ -1,6 +1,6 @@
 [package]
 name = "svs-render"
-description = "wgpu scene rendering, offscreen targets, overlays and CPU picking for svs (DESIGN.md §15)."
+description = "wgpu scene rendering, offscreen targets, overlays and CPU picking for svs."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

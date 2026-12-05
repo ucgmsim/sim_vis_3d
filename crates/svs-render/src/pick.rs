@@ -1,4 +1,4 @@
-//! CPU ray-marching of displaced surfaces in f64 (§15.7), for hit-testing faces and slices
+//! CPU ray-marching of displaced surfaces in f64, for hit-testing faces and slices
 //! drawn on a curvilinear store's relief.
 
 use glam::DVec3;

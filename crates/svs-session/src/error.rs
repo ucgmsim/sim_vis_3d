@@ -1,11 +1,11 @@
-//! Errors of the reducer and the API (DESIGN.md §13.3).
+//! Errors of the reducer and the API.
 //!
 //! HTTP bodies are `{"error": {"code": "...", "message": "...", "detail": {...}}}`
 //! ([`ApiErrorBody`]).
 
 use serde::{Deserialize, Serialize};
 
-/// Error codes of §13.3, plus `decode_failed`.
+/// Error codes, plus `decode_failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -42,7 +42,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// The HTTP status of this code (§13.3).
+    /// The HTTP status of this code.
     pub const fn http_status(self) -> u16 {
         match self {
             ErrorCode::BadRequest => 400,

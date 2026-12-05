@@ -1,6 +1,6 @@
 [package]
 name = "svs-engine"
-description = "Session host, residency, playback, screenshot worker and headless device for svs (DESIGN.md §10.2, §12.2, §16)."
+description = "Session host, residency, playback, screenshot worker and headless device for svs."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

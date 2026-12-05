@@ -22,7 +22,6 @@ import h5py
 import numpy as np
 import pytest
 
-from sim_vis_3d import colour
 from sim_vis_3d import rupture as rp
 from sim_vis_3d.geometry import Axis
 from sim_vis_3d.store import format as fmt
@@ -41,11 +40,11 @@ QUICK = pp.PrepareOptions(
 40 x 36 x 20 grid two levels, level 0 over the whole depth (a slab of every
 layer) and lossless codes."""
 
-VOL0 = fmt.GRIDS_VOLUME.format(grid=0, level=0, field="mag")
-VOL1 = fmt.GRIDS_VOLUME.format(grid=0, level=1, field="mag")
-PEAK = fmt.GRIDS_PEAK.format(grid=0, field="mag")
-PEAK0 = fmt.GRIDS_PEAK_LEVEL0.format(grid=0, field="mag")
-SURFACE_PEAK = fmt.SURFACE_PEAK.format(field="mag")
+VOL0 = fmt.GRIDS_VOLUME.format(grid=0, level=0)
+VOL1 = fmt.GRIDS_VOLUME.format(grid=0, level=1)
+PEAK = fmt.GRIDS_PEAK.format(grid=0)
+PEAK0 = fmt.GRIDS_PEAK_LEVEL0.format(grid=0)
+SURFACE_PEAK = fmt.SURFACE_PEAK
 
 
 @dataclasses.dataclass(frozen=True)
@@ -256,12 +255,12 @@ def test_statistics_and_companding(store: Prepared, magnitude: np.ndarray) -> No
 
 
 def test_display_attributes(store: Prepared) -> None:
-    """The stored display kinds have vmax = p99.9 and build the magnitude normaliser."""
+    """The stored display kinds have vmax = p99.9."""
     with ViewStore(store.path) as view:
         display, stats = view.meta.display, view.meta.stats
     assert display["mag_vmax"] == display["peak_mag_vmax"] == stats["mag_p99.9"]
     assert display["surface_mag_vmax"] == stats["surface_mag_p99.9"]
-    assert colour.normaliser_for(colour.DisplayKind.MAG, display, False).vmax > 0
+    assert display["mag_vmax"] > 0
 
 
 def test_material(store: Prepared) -> None:
@@ -659,7 +658,7 @@ def test_volume_finest_level_layout(coded_store: Prepared, store: Prepared) -> N
         assert VOL0 not in file and PEAK0 not in file
         assert fmt.ATTR_LEVEL0_NK not in file["/grids/0"].attrs
         assert file[VOL1].shape[1:] == (20, 18, 20)
-        assert file[fmt.SURFACE.format(level=0, field="mag")].shape[1:] == (40, 36)
+        assert file[fmt.SURFACE.format(level=0)].shape[1:] == (40, 36)
         peak = file[PEAK]
         assert peak.shape == (20, 18, 20)
         assert list(peak.attrs[fmt.ATTR_FACTORS]) == [2, 2, 1]

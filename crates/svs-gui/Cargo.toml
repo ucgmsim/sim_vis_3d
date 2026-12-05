@@ -1,6 +1,6 @@
 [package]
 name = "svs-gui"
-description = "egui panels, 3D-view interaction, plots and time bar for svs (DESIGN.md §17)."
+description = "egui panels, 3D-view interaction, plots and time bar for svs."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

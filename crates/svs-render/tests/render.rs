@@ -1,4 +1,4 @@
-//! Headless pixel tests of the renderer against CPU expectations (DESIGN.md §18.5 colour
+//! Headless pixel tests of the renderer against CPU expectations ( colour
 //! probes). Every expectation is computed here from the data uploaded and the
 //! svs-core colour port; no checked-in images. Runs on any Vulkan adapter (NVIDIA and
 //! lavapipe in the flake's two shells).
@@ -30,7 +30,7 @@ use svs_render::{ResidentPlane, ResidentStatic, ResidentView, wave_normalisers};
 use svs_session::{Orientation, SliceLayer};
 use svs_store::{SceneStore, StaticField, TexBuf, TexFrame};
 
-const KPP: f64 = 0.025; // km per pixel: 8 px per 200 m texel (§18.5)
+const KPP: f64 = 0.025; // km per pixel: 8 px per 200 m texel
 
 fn save(name: &str, img: &Image) {
     if std::env::var_os("SVS_SAVE_PNG").is_some() {
@@ -95,7 +95,7 @@ fn depth_slice_probes_every_kind_and_scale() {
         (K::PeakMag, None, None, None),
         (K::Mag, Some(Scale::Linear), None, None),
         (K::PeakMag, Some(Scale::Linear), None, None),
-        (K::Mag, Some(Scale::Asinh), Some(0.006), Some(1.0)),
+        (K::Mag, Some(Scale::Log), Some(0.006), Some(1.0)),
         (K::Mag, Some(Scale::Log), Some(0.003), Some(4.0)),
     ];
     let mut tally = Tally::default();
@@ -801,7 +801,7 @@ fn markers_behind_surfaces_draw_in_the_occluded_style() {
     }
 }
 
-/// §31: the Vs overlay from Vs decoded from u8 log codes (min..max of the scene in 255
+/// the Vs overlay from Vs decoded from u8 log codes (min..max of the scene in 255
 /// steps) is within two Vs-LUT entries of the overlay from the float Vs, pixel by pixel.
 #[test]
 fn vs_overlay_from_codes_matches_the_float_path() {
@@ -850,7 +850,7 @@ fn vs_overlay_from_codes_matches_the_float_path() {
     eprintln!("Vs codes vs float: {differ} node pixels differ, at most {worst} LUT entries");
 }
 
-/// §31: a side face drawn from a level-1 plane (the finest volume level of a store whose
+/// a side face drawn from a level-1 plane (the finest volume level of a store whose
 /// volume starts at level 1) meets the top face drawn from the level-0 surface along
 /// their shared edge, at VE 1 and 3: both are clipped to the same level-0 node box, so no
 /// background pixel lies on the edge.

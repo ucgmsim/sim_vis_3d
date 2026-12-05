@@ -1,20 +1,17 @@
-//! Pure maths and plain data shared by every svs crate (DESIGN.md §10.3).
+//! Pure maths and plain data shared by every svs crate.
 //!
-//! - [`geometry`]: the §3 port of `geometry.py` (frames, node grids, plane images, indices);
-//! - [`colour`]: the §7 port of `colour.py` (display scalars, normalisers, LUT indices);
-//! - [`camera`]: orbit camera, view/projection matrices and rays, in f64 (§15.7);
-//! - [`rupture`]: the rupture products of a store, as plain arrays (§4.2, §6);
+//! - [`geometry`]: frames, node grids, plane poses and indices (§3);
+//! - [`colour`]: display scalars, normalisers and LUT indices;
+//! - [`camera`]: orbit camera, view/projection matrices and rays, in f64;
+//! - [`rupture`]: the rupture products of a store, as plain arrays (§4.5);
 //! - [`scene`]: [`SceneInfo`], what the session and renderer know about the open store;
-//! - [`companding`]: the 8-bit log companding of the stored wavefield (§23.2, §26.1);
-//! - [`texture`]: [`TexBuf`] and [`TexFrame`], GPU-ready buffers (§24.1).
-//!
-//! Golden vectors from `testdata/golden/` are the acceptance (§18.1; `tests/golden.rs`).
+//! - [`companding`]: the 8-bit log companding of the stored wavefield;
+//! - [`texture`]: [`TexBuf`] and [`TexFrame`], GPU-ready buffers.
 
 pub mod camera;
 pub mod colour;
 pub mod companding;
 pub mod context;
-mod fmath;
 pub mod geometry;
 pub mod rupture;
 pub mod scene;
@@ -46,8 +43,7 @@ pub enum CoreError {
     /// A value outside its domain (vmax <= 0, ...).
     #[error("{0}")]
     Domain(String),
-    /// An index outside its range (Python's `IndexError`: a pixel, plane index or node
-    /// outside the level grid).
+    /// An index outside its range (a plane index outside the level grid).
     #[error("out of range: {0}")]
     OutOfRange(String),
 }

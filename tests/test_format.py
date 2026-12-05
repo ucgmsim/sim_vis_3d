@@ -10,7 +10,6 @@ from sim_vis_3d.store import format as fmt
 FIELDS = {
     "level",
     "grid",
-    "field",
     "measure",
     "statistic",
     "name",
@@ -36,7 +35,6 @@ def test_version() -> None:
 
 def test_layout_constants() -> None:
     """One field, cubic chunks, a 2x pyramid bounded by 2 M values."""
-    assert fmt.FIELDS == ("mag",)
     assert fmt.VOLUME_CHUNK == (1, 64, 64, 32)
     assert fmt.SURFACE_CHUNK == (1, 256, 256)
     assert fmt.PYRAMID_MIN_EXTENT == 16
@@ -78,10 +76,10 @@ def test_templates(template: str) -> None:
 
 def test_examples() -> None:
     """Templates expand to the documented paths."""
-    assert fmt.GRIDS_VOLUME.format(grid=1, level=1, field="mag") == "/grids/1/vol1/mag"
-    assert fmt.SURFACE.format(level=0, field="mag") == "/surface0/mag"
-    assert fmt.GRIDS_PEAK.format(grid=0, field="mag") == "/grids/0/peak/mag"
-    assert fmt.SURFACE_PEAK.format(field="mag") == "/peak/surface_mag"
+    assert fmt.GRIDS_VOLUME.format(grid=1, level=1) == "/grids/1/vol1/mag"
+    assert fmt.SURFACE.format(level=0) == "/surface0/mag"
+    assert fmt.GRIDS_PEAK.format(grid=0) == "/grids/0/peak/mag"
+    assert fmt.SURFACE_PEAK == "/peak/surface_mag"
     assert fmt.STATS_KEY.format(measure="mag", statistic="p99.9") == "mag_p99.9"
     assert fmt.SEGMENT_SLIP_M.format(segment="s0") == "/rupture/segments/s0/slip_m"
     assert fmt.MOMENT_RATE == "/rupture/moment_rate/sw4_mu_prefiltered"
@@ -115,25 +113,17 @@ def test_effective_decades() -> None:
 
 
 def test_compand_with_non_integer_decades() -> None:
-    """The golden decades_sets replay: floor at code 1, codes round-trip."""
-    import json
-    from pathlib import Path
-
-    doc = json.loads(
-        (Path(__file__).parents[1] / "testdata/golden/companding.json").read_text()
+    """A fractional decades: code 1 decodes to the floor; codes above round-trip."""
+    vref, vclip = 0.01525, 0.1374
+    decades = fmt.effective_decades(vref, 2.0**-16)
+    assert decades != int(decades)
+    expanded = fmt.expand(np.arange(256), vref, vclip, decades)
+    assert expanded[0] == 0.0
+    assert expanded[1] == pytest.approx(vref * 10.0**-decades)
+    assert expanded[255] == pytest.approx(vclip)
+    np.testing.assert_array_equal(
+        fmt.compand(expanded[2:], vref, vclip, decades), np.arange(2, 256)
     )
-    assert len(doc["decades_sets"]) == 3
-    for case in doc["decades_sets"]:
-        vref, vclip, decades = case["vref"], case["vclip"], case["decades"]
-        assert decades == fmt.effective_decades(vref, case["input_tolerance"])
-        assert decades != int(decades)
-        values = [c["value"] for c in case["compand"]]
-        values = [float(v) if isinstance(v, str) else v for v in values]
-        codes = fmt.compand(values, vref, vclip, decades)
-        assert codes.tolist() == [c["code"] for c in case["compand"]]
-        expanded = fmt.expand(np.arange(256), vref, vclip, decades)
-        assert expanded[1] == pytest.approx(vref * 10.0**-decades)
-        assert expanded.tolist() == [e["value"] for e in case["expand"]]
 
 
 def test_vs_codes_round_trip_within_one_code() -> None:

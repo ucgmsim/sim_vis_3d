@@ -1,4 +1,4 @@
-//! `Hdf5Store` and `SyntheticStore` on multi-grid stores (DESIGN.md §32): every grid of
+//! `Hdf5Store` and `SyntheticStore` on multi-grid stores: every grid of
 //! `fake_multigrid` and of the real `.scratch/stores/rch_allgrids.svs.h5` (skipped when
 //! absent) against the Python reference reader, and the synthetic stack.
 

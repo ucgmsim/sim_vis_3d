@@ -1,4 +1,4 @@
-//! The panels around the 3D view (DESIGN.md §17.1 revised by §26, §27, §30): top bar,
+//! The panels around the 3D view: top bar,
 //! side panel (layers, display, cuts, slices, camera, status), the moment-rate plot
 //! with its time cursor and the time bar.
 

@@ -1,4 +1,4 @@
-//! Residency against a counting store (§27.3, §27.5, §27.8), without a GPU: what is
+//! Residency against a counting store, without a GPU: what is
 //! requested, from which thread, what is dropped, the decode-ahead ring and ready_revision.
 
 mod common;
@@ -236,7 +236,7 @@ fn ready_revision_advances_only_when_planes_are_resident() {
     assert!(store.calls().is_empty());
 }
 
-/// §31: with the volume from level 1, no volume, plane or static is ever requested finer
+/// with the volume from level 1, no volume, plane or static is ever requested finer
 /// than level 1 (big viewport, side faces, a cut face, a free slice, the Vs overlay and
 /// the peak), while the top face still reads the level-0 surface.
 #[test]

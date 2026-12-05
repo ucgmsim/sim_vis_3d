@@ -1,4 +1,4 @@
-//! 3D-view geometry for the mouse (DESIGN.md §17.2, §27.8): the visible faces of the cut
+//! 3D-view geometry for the mouse: the visible faces of the cut
 //! block, ray hits on faces and free slices, the closest point of the pointer ray to a
 //! drag axis, and the camera moves (orbit, pan, zoom towards the cursor). Pure f64 code
 //! in world km, testable without a window.

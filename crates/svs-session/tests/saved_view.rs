@@ -1,4 +1,4 @@
-//! `LoadView` (DESIGN.md §12.5): a whole state, as `--state FILE` and `GET /state` carry it,
+//! `LoadView`: a whole state, as `--state FILE` and `GET /state` carry it,
 //! round-trips through JSON and loads validated against the scene.
 
 mod common;

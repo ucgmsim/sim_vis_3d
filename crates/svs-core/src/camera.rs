@@ -1,13 +1,13 @@
-//! Orbit camera, view/projection matrices and rays, in f64 (DESIGN.md §12.1, §15.7).
+//! Orbit camera, view/projection matrices and rays, in f64.
 //!
 //! The same matrices drive the shader (cast to f32) and CPU picking (f64). Vertical
 //! exaggeration scales world Z in the view only; it never changes API positions, and
-//! picking undoes it before snapping (§13.4).
+//! picking undoes it before snapping.
 
 use glam::{DMat4, DVec3, DVec4};
 use serde::{Deserialize, Serialize};
 
-/// The session camera (§12.1). Lives here rather than in svs-session because the camera
+/// The session camera. Lives here rather than in svs-session because the camera
 /// maths below needs it and svs-core cannot depend on the session; svs-session re-exports it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -26,15 +26,15 @@ pub struct Camera {
     pub vertical_exaggeration: f64,
 }
 
-/// Default eye azimuth from the south-west (§12.1 "from the south-west").
+/// Default eye azimuth from the south-west ("from the south-west").
 pub const DEFAULT_YAW_DEG: f64 = 225.0;
-/// Default pitch (§12.1).
+/// Default pitch.
 pub const DEFAULT_PITCH_DEG: f64 = 35.0;
 /// Default eye distance with no scene (`ViewState::initial` frames the domain).
 pub(crate) const DEFAULT_DISTANCE_KM: f64 = 50.0;
 /// Default perspective vertical field of view.
 pub const DEFAULT_FOV_Y_DEG: f64 = 30.0;
-/// Default vertical exaggeration (§12.1).
+/// Default vertical exaggeration.
 pub const DEFAULT_VERTICAL_EXAGGERATION: f64 = 1.0;
 
 impl Default for Camera {
@@ -53,7 +53,7 @@ impl Default for Camera {
     }
 }
 
-/// Camera projection (§12.1).
+/// Camera projection.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Projection {
@@ -249,7 +249,7 @@ impl Camera {
     }
 
     /// Pixel position of a world point (true km), and whether it is in front of the camera
-    /// (between the clip planes) and inside the viewport (`GET /project`, §13.2). Same
+    /// (between the clip planes) and inside the viewport (`GET /project`). Same
     /// pixel convention as [`Self::ray_through_pixel`].
     pub fn project(&self, size: [u32; 2], world_km: [f64; 3]) -> ([f64; 2], bool) {
         let m = self.matrices(size);
