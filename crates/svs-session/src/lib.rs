@@ -15,6 +15,7 @@ pub mod error;
 mod geom;
 pub mod patch;
 mod reduce;
+pub mod spec;
 pub mod state;
 pub mod status;
 

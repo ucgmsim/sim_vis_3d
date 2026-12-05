@@ -3078,6 +3078,7 @@ dependencies = [
  "serde_json",
  "svs-core",
  "svs-schema",
+ "svs-store",
  "thiserror 2.0.21",
 ]
 
