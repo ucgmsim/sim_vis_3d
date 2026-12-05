@@ -1,6 +1,4 @@
-    /// Largest |e₁ − ē₁ − α (e₀ − m₀)| over the fitted nodes (m; WP-L2: a strided sample):
-    /// how far the grid's own surface is from a scaled copy of the top grid's; the depth
-    /// error is this × |w(k)|./! WP-MG2: the scene as a stack of grids and parts (DESIGN.md §32).
+//! WP-MG2: the scene as a stack of grids and parts (DESIGN.md §32).
 //!
 //! A store holds one grid (format 2) or several mesh-refinement grids stacked in depth
 //! (format 3, grid 0 on top). Within a grid whose volume starts above level 0
