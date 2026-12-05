@@ -2,26 +2,13 @@
 //! `fake_multigrid` and of the real `.scratch/stores/rch_allgrids.svs.h5` (skipped when
 //! absent) against the Python reference reader, and the synthetic stack.
 
+mod common;
+
+use common::*;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use svs_core::{Axis, stack};
-use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError, SyntheticStore, TexFrame};
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn usizes(v: &Value) -> Vec<usize> {
-    v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect()
-}
-
-fn codes(t: &TexFrame) -> &[u8] {
-    match &t.buf {
-        svs_store::TexBuf::Codes { data, .. } => data,
-        _ => panic!("codes expected"),
-    }
-}
+use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError, SyntheticStore};
 
 #[test]
 fn synthetic_stacked_store() {
@@ -30,10 +17,10 @@ fn synthetic_stacked_store() {
     assert_eq!(m.grids.len(), 2);
     assert!(m.grids[0].has_slab());
     assert_eq!(s.grid_level_shape(0, 0), [40, 36, 12]);
-    assert!(matches!(s.read_grid_plane(0, Axis::Z, 12, 0, 0), Err(StoreError::Absent(_))));
-    assert_eq!(s.read_grid_plane(0, Axis::Y, 5, 0, 0).unwrap().dims, [40, 1, 12]);
-    assert_eq!(s.read_grid_plane(1, Axis::X, 3, 0, 0).unwrap().dims, [1, 19, 8]);
-    assert!(matches!(s.read_grid_plane(2, Axis::X, 3, 0, 0), Err(StoreError::Absent(_))));
+    assert!(matches!(s.read_grid_plane(0, Axis::Z, 12, 0, 0, None), Err(StoreError::Absent(_))));
+    assert_eq!(s.read_grid_plane(0, Axis::Y, 5, 0, 0, None).unwrap().dims, [40, 1, 12]);
+    assert_eq!(s.read_grid_plane(1, Axis::X, 3, 0, 0, None).unwrap().dims, [1, 19, 8]);
+    assert!(matches!(s.read_grid_plane(2, Axis::X, 3, 0, 0, None), Err(StoreError::Absent(_))));
     let c0 = s.read_grid_frame(0, 1, 5).unwrap().buf.companding().unwrap();
     let c1 = s.read_grid_frame(1, 0, 5).unwrap().buf.companding().unwrap();
     assert_eq!(c0, c1, "one companding");
@@ -44,23 +31,19 @@ fn synthetic_stacked_store() {
 
 #[test]
 fn multigrid_fixture_equals_python_reader() {
-    let path = root().join("testdata/stores/fake_multigrid.svs.h5");
+    let path = fixture("fake_multigrid");
     equals_python_grids(&path, 1, 27);
 }
 
 #[test]
 fn single_fixture_equals_python_grids() {
-    let path = root().join("testdata/stores/fake_single.svs.h5");
+    let path = fixture("fake_single");
     equals_python_grids(&path, 1, 9);
 }
 
 #[test]
 fn rch_allgrids_equals_python_reader() {
-    let path = root().join(".scratch/stores/rch_allgrids.svs.h5");
-    if !path.exists() {
-        eprintln!("skipping: {} absent", path.display());
-        return;
-    }
+    let Some(path) = scratch("rch_allgrids.svs.h5") else { return };
     equals_python_grids(&path, 1, 27);
 }
 
@@ -68,22 +51,7 @@ fn rch_allgrids_equals_python_reader() {
 /// the depth-to-grid map).
 fn equals_python_grids(store_path: &Path, frame: usize, min_planes: usize) {
     let tag = store_path.file_name().unwrap().to_string_lossy().into_owned();
-    let dir = std::env::temp_dir().join(format!("svs-mg-{}-{tag}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join("grids.json");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/python_expect_grids.py");
-    let status = Command::new("uv")
-        .current_dir(root())
-        .args(["run", "--quiet", "python"])
-        .arg(&script)
-        .arg(store_path)
-        .arg(&out)
-        .arg(frame.to_string())
-        .status()
-        .expect("`uv` on PATH");
-    assert!(status.success());
-    let py: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
-    std::fs::remove_file(&out).ok();
+    let py = python("python_expect_grids.py", store_path, &frame.to_string(), &tag);
     let store = Hdf5Store::open(store_path).unwrap();
     let m = store.meta();
     let pg = py["grids"].as_array().unwrap();
@@ -108,14 +76,17 @@ fn equals_python_grids(store_path: &Path, frame: usize, min_planes: usize) {
                 p["index"].as_u64().unwrap() as usize,
             );
             let axis = [Axis::X, Axis::Y, Axis::Z][a];
-            let t = store.read_grid_plane(n, axis, i, frame, l).unwrap();
+            let t = store.read_grid_plane(n, axis, i, frame, l, None).unwrap();
             let want: Vec<u8> = usizes(&p["codes"]).into_iter().map(|c| c as u8).collect();
-            assert!(codes(&t) == want.as_slice(), "grid {n} L{l} axis {a} index {i}");
+            assert!(
+                t.buf.codes().unwrap().0 == want.as_slice(),
+                "grid {n} L{l} axis {a} index {i}"
+            );
             planes += 1;
         }
         let peak = store.read_grid_static(n, StaticField::PeakMag, g.volume_finest_level).unwrap();
         let want: Vec<u8> = usizes(&e["peak_codes"]).into_iter().map(|c| c as u8).collect();
-        assert!(codes(&peak) == want.as_slice(), "grid {n} peak");
+        assert!(peak.buf.codes().unwrap().0 == want.as_slice(), "grid {n} peak");
     }
     assert!(planes >= min_planes);
     for d in py["locate"].as_array().unwrap() {

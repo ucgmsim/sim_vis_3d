@@ -11,10 +11,7 @@ pub(crate) mod watchdog;
 use glam::DVec3;
 use std::sync::Arc;
 use svs_core::colour::{self, Lut, Luts, lut_index};
-use svs_core::{
-    Camera, Companding, LevelInfo, MomentPair, Projection, RuptureSummary, SceneInfo,
-    SegmentSummary, StoreFingerprint,
-};
+use svs_core::{Camera, Companding, LevelInfo, Projection, SceneInfo};
 use svs_render::{
     GpuContext, RenderTarget, Renderer, ResidentStatic, ResidentView, ResidentVolume, StaticScene,
     ViewInputs,
@@ -25,59 +22,7 @@ use svs_store::{SceneStore, StaticField, SyntheticStore, TexBuf, TexFrame};
 /// The device, checked against `SVS_EXPECT_ADAPTER` when set.
 pub(crate) fn gpu() -> GpuContext {
     watchdog::start();
-    let gpu = GpuContext::shared_headless().expect("headless device");
-    if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
-        assert!(gpu.info.adapter.contains(&want), "adapter {:?} lacks {want:?}", gpu.info.adapter);
-    }
-    gpu
-}
-
-/// `SceneInfo` of a synthetic store.
-pub(crate) fn scene_info(store: &SyntheticStore) -> SceneInfo {
-    let m = store.meta();
-    let r = store.rupture().expect("synthetic rupture");
-    let seg = &r.segments[0];
-    let shape = seg.cell_ij.iter().fold([0u32; 2], |a, c| [a[0].max(c[0] + 1), a[1].max(c[1] + 1)]);
-    SceneInfo {
-        store_path: m.path.clone(),
-        fingerprint: StoreFingerprint {
-            path: m.path.clone(),
-            format_version: m.format_version,
-            ssi_header_sha256: m.ssi_header_sha256.clone(),
-            shape: m.grid.shape.map(|n| n as u32),
-            h_m: m.grid.h_m[0],
-            nt: m.frame_times_s.len() as u32,
-        },
-        format_version: m.format_version,
-        grid: m.grid,
-        georef: m.georef.clone(),
-        levels: m.levels.clone(),
-        volume_finest_level: m.volume_finest_level,
-        frame_times_s: m.frame_times_s.clone(),
-        display: m.display.clone(),
-        stats: m.stats.clone(),
-        vs_range_m_s: m.vs_range_m_s,
-        vp_max_m_s: m.vp_max_m_s,
-        f_max_hz: m.f_max_hz,
-        curvilinear: m.curvilinear,
-        topography: store.topography(),
-        context_summary: store.context().map(|c| c.summary()),
-        context: store.context(),
-        grids: Vec::new(),
-        rupture: Some(RuptureSummary {
-            segments: vec![SegmentSummary {
-                name: seg.name.clone(),
-                n_cells: seg.n_cells() as u32,
-                cell_grid_shape: shape,
-            }],
-            n_cells: seg.n_cells() as u32,
-            hypocentre_km: r.hypocentre_km,
-            hypocentre_segment: r.hypocentre_segment.clone(),
-            slip_max_m: r.slip_max_m,
-            m0_nm: MomentPair { generator: r.m0_generator_nm, sw4: r.m0_sw4_nm },
-            moment_rate_span_s: [r.moment_time_s[0], *r.moment_time_s.last().unwrap()],
-        }),
-    }
+    GpuContext::for_tests()
 }
 
 /// Everything the tests need about the synthetic scene.
@@ -95,7 +40,7 @@ impl Fixture {
     }
 
     pub(crate) fn with_store(store: SyntheticStore) -> Self {
-        let scene = scene_info(&store);
+        let scene = svs_store::scene_info(&store);
         Self::with_scene(store, scene)
     }
 
@@ -103,12 +48,13 @@ impl Fixture {
     /// `factors[l]`): for textures built by a test at levels the store does not serve.
     pub(crate) fn with_levels(factors: &[[u32; 3]]) -> Self {
         let store = SyntheticStore::analytic();
-        let mut scene = scene_info(&store);
+        let mut scene = svs_store::scene_info(&store);
         scene.levels = factors
             .iter()
             .enumerate()
             .map(|(l, f)| LevelInfo::of(&scene.grid, l as u8, *f))
             .collect();
+        scene.grids[0].levels = scene.levels.clone();
         Self::with_scene(store, scene)
     }
 
@@ -162,17 +108,9 @@ pub(crate) fn upload_frame(
     ResidentVolume::upload(gpu, level, frame, f).unwrap()
 }
 
-/// The codes and companding of a frame (panics on f16 data).
-pub(crate) fn codes(f: &TexFrame) -> (&[u8], Companding) {
-    match &f.buf {
-        TexBuf::Codes { data, companding } => (data, *companding),
-        TexBuf::F16(_) => panic!("f16 data"),
-    }
-}
-
 /// Codes as f64 (for trilinear filtering on codes, as the GPU does).
 pub(crate) fn codes_f64(f: &TexFrame) -> (Vec<f64>, Companding) {
-    let (d, c) = codes(f);
+    let (d, c) = f.buf.codes().unwrap();
     (d.iter().map(|&q| f64::from(q)).collect(), c)
 }
 

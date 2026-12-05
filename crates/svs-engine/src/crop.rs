@@ -19,7 +19,7 @@ impl Chunks {
     /// Every grid's volume levels and grid 0's surface levels the store offers crops for.
     pub(crate) fn of(store: &dyn SceneStore, scene: &SceneInfo) -> Chunks {
         let mut m = HashMap::new();
-        for (n, g) in scene.grid_list().iter().enumerate() {
+        for (n, g) in scene.grids.iter().enumerate() {
             for l in 0..g.levels.len() as u8 {
                 if let Some(c) = store.lateral_chunk(n as u8, l, false) {
                     m.insert((n as u8, l, false), c);
@@ -54,14 +54,7 @@ pub(crate) fn visible_xy(
 ) -> Option<[[f64; 2]; 2]> {
     let polys: Vec<Vec<DVec3>> = match topo {
         None => vec![corners.to_vec()],
-        Some(t) => {
-            let lo = corners.iter().fold(DVec3::splat(f64::MAX), |a, p| a.min(*p));
-            let hi = corners.iter().fold(DVec3::splat(f64::MIN), |a, p| a.max(*p));
-            let [zlo, zhi] = t.shown_z_range_km(lo.z, hi.z);
-            let (lo, hi) =
-                (DVec3::new(lo.x, lo.y, zlo.min(lo.z)), DVec3::new(hi.x, hi.y, zhi.max(hi.z)));
-            box_faces(lo, hi).iter().map(|f| f.to_vec()).collect()
-        }
+        Some(t) => lod::shown_box_faces(corners, t).iter().map(|f| f.to_vec()).collect(),
     };
     let inv: DMat4 = camera.matrices(viewport).view_proj.inverse();
     let mut out: Option<[[f64; 2]; 2]> = None;
@@ -104,26 +97,6 @@ pub(crate) fn union_xy(
     Some([[a0.min(b0), a1.max(b1)], [a2.min(b2), a3.max(b3)]])
 }
 
-/// The six faces of a box.
-fn box_faces(lo: DVec3, hi: DVec3) -> [[DVec3; 4]; 6] {
-    let c = |x: bool, y: bool, z: bool| {
-        DVec3::new(
-            if x { hi.x } else { lo.x },
-            if y { hi.y } else { lo.y },
-            if z { hi.z } else { lo.z },
-        )
-    };
-    let (f, t) = (false, true);
-    [
-        [c(f, f, f), c(t, f, f), c(t, t, f), c(f, t, f)],
-        [c(f, f, t), c(t, f, t), c(t, t, t), c(f, t, t)],
-        [c(f, f, f), c(t, f, f), c(t, f, t), c(f, f, t)],
-        [c(f, t, f), c(t, t, f), c(t, t, t), c(f, t, t)],
-        [c(f, f, f), c(f, t, f), c(f, t, t), c(f, f, t)],
-        [c(t, f, f), c(t, t, f), c(t, t, t), c(t, f, t)],
-    ]
-}
-
 /// A piece's chunk-aligned crop: the chunks its visible box touches (`margin` chunks more
 /// on each side), at its level. `None` when the piece has no plane source, the store
 /// offers no crops, nothing is known of the view, or the crop is the whole plane.
@@ -141,7 +114,7 @@ pub(crate) fn crop_of(
     let grid = if surface { 0 } else { pl.grid };
     let c = chunks.get(grid, pl.level, surface)?;
     let [[x0, x1], [y0, y1]] = pl.view_xy?;
-    let g = &scene.grid_list()[usize::from(grid)];
+    let g = &scene.grids[usize::from(grid)];
     let info = g.levels.get(usize::from(pl.level))?;
     let lg = g.flat_level(&scene.grid, pl.level);
     // World Y ↔ i, world X ↔ j (`upload::tex_from_world`).

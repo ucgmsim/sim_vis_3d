@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use svs_core::{Axis, RuptureData};
 use svs_engine::{Budgets, Engine, EngineOptions};
 use svs_render::GpuContext;
-use svs_session::{Command, CommandBatch, Origin, SessionHandle};
+use svs_session::{Command, CommandBatch, Origin};
 use svs_store::{
     CostEstimate, Crop, SceneStore, StaticField, StoreMeta, SyntheticStore, TexFrame,
     synthetic::SyntheticParams,
@@ -56,8 +56,13 @@ pub(crate) struct Counting {
 
 impl Counting {
     pub(crate) fn new(inner: SyntheticStore) -> Arc<Self> {
+        let meta = inner.meta().clone();
+        Self::with_meta(inner, meta)
+    }
+
+    fn with_meta(inner: SyntheticStore, meta: StoreMeta) -> Arc<Self> {
         Arc::new(Counting {
-            meta: inner.meta().clone(),
+            meta,
             inner,
             calls: Mutex::new(Vec::new()),
             gate: Mutex::new(true),
@@ -85,16 +90,7 @@ impl Counting {
         meta.volume_finest_level = n;
         meta.grids[0].volume_finest_level = n;
         meta.grids[0].level0_nk = 0;
-        Arc::new(Counting {
-            meta,
-            inner,
-            calls: Mutex::new(Vec::new()),
-            gate: Mutex::new(true),
-            gate_cv: Condvar::new(),
-            chunk: Mutex::new(None),
-            planes_gate: Mutex::new(true),
-            planes_cv: Condvar::new(),
-        })
+        Self::with_meta(inner, meta)
     }
 
     fn absent(&self, grid: u8, level: u8) -> svs_store::Result<()> {
@@ -120,23 +116,6 @@ impl Counting {
         self
     }
 
-    fn record_crop(&self, grid: u8, kind: Kind, level: u8, frame: usize, crop: Option<Crop>) {
-        self.calls.lock().unwrap().push(Call {
-            grid,
-            kind,
-            level,
-            frame,
-            thread: std::thread::current().id(),
-            crop,
-        });
-        {
-            let g = self.planes_gate.lock().unwrap();
-            let _g = self.planes_cv.wait_while(g, |open| !*open).unwrap();
-        }
-        let g = self.gate.lock().unwrap();
-        let _g = self.gate_cv.wait_while(g, |open| !*open).unwrap();
-    }
-
     pub(crate) fn set_open(&self, open: bool) {
         *self.gate.lock().unwrap() = open;
         self.gate_cv.notify_all();
@@ -147,14 +126,14 @@ impl Counting {
         Self::new(SyntheticStore::stacked())
     }
 
-    fn record_grid(&self, grid: u8, kind: Kind, level: u8, frame: usize) {
+    fn record(&self, grid: u8, kind: Kind, level: u8, frame: usize, crop: Option<Crop>) {
         self.calls.lock().unwrap().push(Call {
             grid,
             kind,
             level,
             frame,
             thread: std::thread::current().id(),
-            crop: None,
+            crop,
         });
         if matches!(kind, Kind::Plane(..) | Kind::Surface) {
             let g = self.planes_gate.lock().unwrap();
@@ -177,9 +156,14 @@ impl SceneStore for Counting {
     fn meta(&self) -> &StoreMeta {
         &self.meta
     }
-    fn read_surface(&self, frame: usize, level: u8) -> svs_store::Result<TexFrame> {
-        self.record_grid(0, Kind::Surface, level, frame);
-        self.inner.read_surface(frame, level)
+    fn read_surface(
+        &self,
+        frame: usize,
+        level: u8,
+        crop: Option<Crop>,
+    ) -> svs_store::Result<TexFrame> {
+        self.record(0, Kind::Surface, level, frame, crop);
+        self.inner.read_surface(frame, level, crop)
     }
     fn rupture(&self) -> Option<&RuptureData> {
         self.inner.rupture()
@@ -192,7 +176,7 @@ impl SceneStore for Counting {
         }
     }
     fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> svs_store::Result<TexFrame> {
-        self.record_grid(grid, Kind::Frame, level, frame);
+        self.record(grid, Kind::Frame, level, frame, None);
         self.absent(grid, level)?;
         self.inner.read_grid_frame(grid, level, frame)
     }
@@ -203,10 +187,11 @@ impl SceneStore for Counting {
         index: usize,
         frame: usize,
         level: u8,
+        crop: Option<Crop>,
     ) -> svs_store::Result<TexFrame> {
-        self.record_grid(grid, Kind::Plane(axis, index), level, frame);
+        self.record(grid, Kind::Plane(axis, index), level, frame, crop);
         self.absent(grid, level)?;
-        self.inner.read_grid_plane(grid, axis, index, frame, level)
+        self.inner.read_grid_plane(grid, axis, index, frame, level, crop)
     }
     fn read_grid_static(
         &self,
@@ -214,7 +199,7 @@ impl SceneStore for Counting {
         what: StaticField,
         level: u8,
     ) -> svs_store::Result<TexFrame> {
-        self.record_grid(grid, Kind::Static(what), level, 0);
+        self.record(grid, Kind::Static(what), level, 0, None);
         self.absent(grid, level)?;
         self.inner.read_grid_static(grid, what, level)
     }
@@ -223,30 +208,6 @@ impl SceneStore for Counting {
     }
     fn lateral_chunk(&self, _grid: u8, _level: u8, _surface: bool) -> Option<[usize; 2]> {
         *self.chunk.lock().unwrap()
-    }
-    fn read_grid_plane_crop(
-        &self,
-        grid: u8,
-        axis: Axis,
-        index: usize,
-        frame: usize,
-        level: u8,
-        crop: Crop,
-    ) -> svs_store::Result<TexFrame> {
-        self.record_crop(grid, Kind::Plane(axis, index), level, frame, Some(crop));
-        self.absent(grid, level)?;
-        let whole = self.inner.read_grid_plane(grid, axis, index, frame, level)?;
-        Ok(svs_store::crop_frame(&whole, axis, crop))
-    }
-    fn read_surface_crop(
-        &self,
-        frame: usize,
-        level: u8,
-        crop: Crop,
-    ) -> svs_store::Result<TexFrame> {
-        self.record_crop(0, Kind::Surface, level, frame, Some(crop));
-        let whole = self.inner.read_surface(frame, level)?;
-        Ok(svs_store::crop_frame(&whole, Axis::Z, crop))
     }
 }
 
@@ -272,11 +233,7 @@ pub(crate) fn engine(
 /// The device, checked against `SVS_EXPECT_ADAPTER` when set.
 pub(crate) fn gpu() -> GpuContext {
     watchdog::start();
-    let gpu = svs_engine::headless_gpu().expect("headless device");
-    if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
-        assert!(gpu.info.adapter.contains(&want), "adapter {:?} lacks {want:?}", gpu.info.adapter);
-    }
-    gpu
+    GpuContext::for_tests()
 }
 
 pub(crate) fn submit(e: &Engine, commands: Vec<Command>) -> u64 {

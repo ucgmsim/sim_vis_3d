@@ -7,18 +7,16 @@
 //!   number of levels);
 //! - **unknown ids** (slices) are `404 not_found`.
 
-use crate::command::{
-    CameraPatch, Command, CommandBatch, DisplayPatch, Effect, Note, SlicePosition,
-};
+use crate::command::{Command, CommandBatch, DisplayPatch, Effect, Note, SlicePosition};
 use crate::command::{SliceSpec, StateField, ViewPreset};
 use crate::error::{CommandError, ErrorCode};
-use crate::geom::{self, AxisKind};
+use crate::geom;
 use crate::state::{
-    BlockState, CutAxis, CutSide, DisplayState, LevelChoice, MAX_SPEED, MIN_SPEED, Orientation,
-    Slice, SliceLayer, ViewState,
+    BlockState, CutSide, DisplayState, LevelChoice, MAX_SPEED, MIN_SPEED, Orientation, Slice,
+    SliceLayer, ViewState,
 };
 use svs_core::camera::{DEFAULT_PITCH_DEG, DEFAULT_VERTICAL_EXAGGERATION, DEFAULT_YAW_DEG};
-use svs_core::{Camera, Projection, SceneInfo};
+use svs_core::{Axis, Camera, Projection, SceneInfo};
 
 /// Framing leaves this factor of margin around the domain's bounding sphere.
 pub const FRAME_MARGIN: f64 = 1.1;
@@ -172,13 +170,9 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
         Command::Advance => advance(cx, s),
         Command::AddSlice { spec, label } => {
             let orientation = match *spec {
-                SliceSpec::Depth { depth_km } => place_axis(cx, AxisKind::Depth, depth_km, None)?,
-                SliceSpec::EastWest { north_km } => {
-                    place_axis(cx, AxisKind::EastWest, north_km, None)?
-                }
-                SliceSpec::NorthSouth { east_km } => {
-                    place_axis(cx, AxisKind::NorthSouth, east_km, None)?
-                }
+                SliceSpec::Depth { depth_km } => place_axis(cx, Axis::Z, depth_km, None)?,
+                SliceSpec::EastWest { north_km } => place_axis(cx, Axis::X, north_km, None)?,
+                SliceSpec::NorthSouth { east_km } => place_axis(cx, Axis::Y, east_km, None)?,
             };
             let id = s.next_slice_id;
             s.next_slice_id = id.checked_add(1).ok_or_else(|| cx.invalid("slice ids exhausted"))?;
@@ -210,28 +204,7 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
             s.slices[n].layer = *layer;
         }
         Command::SetLayers { layers: p } => {
-            let l = &mut s.layers;
-            let set = |field: &mut bool, v: Option<bool>| {
-                if let Some(v) = v {
-                    *field = v;
-                }
-            };
-            set(&mut l.surface, p.surface);
-            set(&mut l.rupture, p.rupture);
-            set(&mut l.hypocentre, p.hypocentre);
-            set(&mut l.isochrones, p.isochrones);
-            set(&mut l.domain_box, p.domain_box);
-            set(&mut l.compass, p.compass);
-            set(&mut l.colour_bar, p.colour_bar);
-            set(&mut l.labels, p.labels);
-            set(&mut l.towns, p.towns);
-            set(&mut l.stations, p.stations);
-            set(&mut l.lakes, p.lakes);
-            set(&mut l.coast, p.coast);
-            set(&mut l.rivers, p.rivers);
-            set(&mut l.roads, p.roads);
-            set(&mut l.basins, p.basins);
-            set(&mut l.grid_outlines, p.grid_outlines);
+            p.apply(&mut s.layers);
             // Rupture layers stay off on a store without a rupture (a note, not an error, so a generic preset still applies).
             rupture_layers_off(cx, s);
         }
@@ -245,7 +218,7 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
             s.display = DisplayState { kind: s.display.kind, ..DisplayState::default() };
         }
         Command::SetCamera { camera } => {
-            let merged = merge_camera(&s.camera, camera);
+            let merged = camera.apply(&s.camera);
             s.camera = check_camera(cx, merged)?;
         }
         Command::ResetCamera => s.camera = initial_camera(scene),
@@ -318,7 +291,7 @@ fn slice_pos(cx: &Cx<'_>, s: &ViewState, id: u32) -> Result<usize, CommandError>
 /// An axis slice at a user position, clamped with a note.
 fn place_axis(
     cx: &mut Cx<'_>,
-    kind: AxisKind,
+    kind: Axis,
     position_km: f64,
     id: Option<u32>,
 ) -> Result<Orientation, CommandError> {
@@ -330,11 +303,11 @@ fn place_axis(
         cx.note(format!(
             "{}{} slice: {p} km is outside the grid; clamped to {got} km (index {})",
             who(id),
-            kind.words(),
+            geom::words(kind),
             sn.index
         ));
     }
-    Ok(kind.orientation(sn.index))
+    Ok(Orientation::at(kind, sn.index))
 }
 
 fn who(id: Option<u32>) -> String {
@@ -347,14 +320,14 @@ fn move_slice(
     o: Orientation,
     to: SlicePosition,
 ) -> Result<Orientation, CommandError> {
-    let (kind, index) = AxisKind::of(&o);
-    let n = geom::n_nodes(cx.scene, kind.ijk()) as i64;
+    let (kind, index) = o.axis_index();
+    let n = geom::n_nodes(cx.scene, kind.index()) as i64;
     let by_index = |cx: &mut Cx<'_>, want: i64| {
         let got = want.clamp(0, (n - 1).max(0));
         if got != want {
             cx.note(format!("slice {id}: index {want} clamped to {got}"));
         }
-        kind.orientation(got as u32)
+        Orientation::at(kind, got as u32)
     };
     match to {
         SlicePosition::PositionKm(p) => place_axis(cx, kind, p, Some(id)),
@@ -465,17 +438,6 @@ fn check_display(cx: &Cx<'_>, d: &DisplayState) -> Result<(), CommandError> {
         return Err(cx.invalid(format!("vs_range_m_s [{lo}, {hi}] must have 0 < lo < hi")));
     }
     Ok(())
-}
-
-fn merge_camera(c: &Camera, p: &CameraPatch) -> Camera {
-    Camera {
-        target_km: p.target_km.unwrap_or(c.target_km),
-        yaw_deg: p.yaw_deg.unwrap_or(c.yaw_deg),
-        pitch_deg: p.pitch_deg.unwrap_or(c.pitch_deg),
-        distance_km: p.distance_km.unwrap_or(c.distance_km),
-        projection: p.projection.unwrap_or(c.projection),
-        vertical_exaggeration: p.vertical_exaggeration.unwrap_or(c.vertical_exaggeration),
-    }
 }
 
 /// A validated camera: yaw in [0, 360), pitch clamped to ±90° with a note; non-finite
@@ -607,12 +569,12 @@ fn load_view(
     for k in 0..st.slices.len() {
         let id = st.slices[k].id;
         check_layer(cx, &st.slices[k].layer)?;
-        let (kind, index) = AxisKind::of(&st.slices[k].orientation);
-        let last = geom::n_nodes(scene, kind.ijk()).saturating_sub(1) as u32;
+        let (kind, index) = st.slices[k].orientation.axis_index();
+        let last = geom::n_nodes(scene, kind.index()).saturating_sub(1) as u32;
         if index > last {
             cx.note(format!("slice {id}: index {index} clamped to {last}"));
         }
-        st.slices[k].orientation = kind.orientation(index.min(last));
+        st.slices[k].orientation = Orientation::at(kind, index.min(last));
     }
     st.block.cuts = st.block.clamped(scene.grid.shape);
 
@@ -642,16 +604,11 @@ fn load_view(
 fn set_cut(
     cx: &mut Cx<'_>,
     s: &mut ViewState,
-    axis: CutAxis,
+    axis: Axis,
     side: CutSide,
     to: SlicePosition,
 ) -> Result<(), CommandError> {
-    let kind = match axis {
-        CutAxis::Depth => AxisKind::Depth,
-        CutAxis::EastWest => AxisKind::EastWest,
-        CutAxis::NorthSouth => AxisKind::NorthSouth,
-    };
-    let a = axis.ijk();
+    let a = axis.index();
     let mut cuts = s.block.clamped(cx.scene.grid.shape);
     let (lo, hi) = (cuts[a][0], cuts[a][1]);
     let current = match side {
@@ -660,14 +617,14 @@ fn set_cut(
     };
     // The same position rules as an axis slice at the face's index (notes renamed).
     let n0 = cx.effects.len();
-    let moved = move_slice(cx, 0, kind.orientation(current), to)?;
-    let who = format!("{} cut {side:?}", kind.words());
+    let moved = move_slice(cx, 0, Orientation::at(axis, current), to)?;
+    let who = format!("{} cut {side:?}", geom::words(axis));
     for e in &mut cx.effects[n0..] {
         if let Effect::Note(n) = e {
             n.message = n.message.replace("slice 0", &who);
         }
     }
-    let (_, want) = AxisKind::of(&moved);
+    let (_, want) = moved.axis_index();
     let got = match side {
         CutSide::Lo => want.min(hi),
         CutSide::Hi => want.max(lo),
@@ -675,7 +632,7 @@ fn set_cut(
     if got != want {
         cx.note(format!(
             "{} cut {side:?}: index {want} would pass the other face; clamped to {got}",
-            kind.words()
+            geom::words(axis)
         ));
     }
     cuts[a][match side {

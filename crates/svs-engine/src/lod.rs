@@ -2,7 +2,7 @@
 //! functions of the camera, the viewport, the plane and the pyramid.
 
 use glam::{DMat4, DVec3, DVec4};
-use svs_core::{Axis, Camera, LevelInfo, Projection};
+use svs_core::{Axis, Camera, LevelInfo};
 
 /// Clips a polygon given in true world km to the view frustum (Sutherland–Hodgman in clip
 /// space, wgpu depth 0..1). Returns the clipped polygon's clip-space vertices.
@@ -44,14 +44,8 @@ pub fn pixel_km_at_nearest(camera: &Camera, viewport: [u32; 2], world_km: &[DVec
     if poly.len() < 3 {
         return None;
     }
-    let h = f64::from(viewport[1].max(1));
-    Some(match camera.projection {
-        Projection::Perspective { fov_y_deg } => {
-            let w = poly.iter().map(|v| v.w).fold(f64::INFINITY, f64::min).max(0.0);
-            2.0 * w * (0.5 * fov_y_deg.to_radians()).tan() / h
-        }
-        Projection::Orthographic { height_km } => height_km / h,
-    })
+    let w = poly.iter().map(|v| v.w).fold(f64::INFINITY, f64::min).max(0.0);
+    Some(camera.pixel_km_at_depth(w, viewport[1]))
 }
 
 /// the coarsest level with at least one texel per screen pixel at the plane's
@@ -104,20 +98,21 @@ pub fn select_level_shown(
     topo: Option<&svs_core::Topography>,
 ) -> Option<u8> {
     let Some(t) = topo else { return select_level(camera, viewport, world_km, axis, levels) };
-    let lo = world_km.iter().fold(DVec3::splat(f64::MAX), |a, p| a.min(*p));
-    let hi = world_km.iter().fold(DVec3::splat(f64::MIN), |a, p| a.max(*p));
-    let [zlo, zhi] = t.shown_z_range_km(lo.z, hi.z);
-    let (lo, hi) = (DVec3::new(lo.x, lo.y, zlo.min(lo.z)), DVec3::new(hi.x, hi.y, zhi.max(hi.z)));
-    let px_km = box_faces(lo, hi)
+    let px_km = shown_box_faces(world_km, t)
         .iter()
         .filter_map(|f| pixel_km_at_nearest(camera, viewport, f))
         .fold(None, |a: Option<f64>, p| Some(a.map_or(p, |a| a.min(p))))?;
     Some(level_for_pixel(px_km, camera.exaggeration(), axis, levels))
 }
 
-/// The six faces of a box (degenerate faces of a flat box included; they clip to nothing
-/// or to a line, which `pixel_km_at_nearest` rejects).
-fn box_faces(lo: DVec3, hi: DVec3) -> [[DVec3; 4]; 6] {
+/// The six faces of the bounding box of `corners` with z widened by the relief's shown
+/// range (degenerate faces of a flat box included; they clip to nothing or to a line,
+/// which `pixel_km_at_nearest` rejects).
+pub(crate) fn shown_box_faces(corners: &[DVec3], t: &svs_core::Topography) -> [[DVec3; 4]; 6] {
+    let lo = corners.iter().fold(DVec3::splat(f64::MAX), |a, p| a.min(*p));
+    let hi = corners.iter().fold(DVec3::splat(f64::MIN), |a, p| a.max(*p));
+    let [zlo, zhi] = t.shown_z_range_km(lo.z, hi.z);
+    let (lo, hi) = (DVec3::new(lo.x, lo.y, zlo.min(lo.z)), DVec3::new(hi.x, hi.y, zhi.max(hi.z)));
     let c = |x: bool, y: bool, z: bool| {
         DVec3::new(
             if x { hi.x } else { lo.x },
@@ -125,27 +120,13 @@ fn box_faces(lo: DVec3, hi: DVec3) -> [[DVec3; 4]; 6] {
             if z { hi.z } else { lo.z },
         )
     };
+    let (f, t) = (false, true);
     [
-        [
-            c(false, false, false),
-            c(true, false, false),
-            c(true, true, false),
-            c(false, true, false),
-        ],
-        [c(false, false, true), c(true, false, true), c(true, true, true), c(false, true, true)],
-        [
-            c(false, false, false),
-            c(true, false, false),
-            c(true, false, true),
-            c(false, false, true),
-        ],
-        [c(false, true, false), c(true, true, false), c(true, true, true), c(false, true, true)],
-        [
-            c(false, false, false),
-            c(false, true, false),
-            c(false, true, true),
-            c(false, false, true),
-        ],
-        [c(true, false, false), c(true, true, false), c(true, true, true), c(true, false, true)],
+        [c(f, f, f), c(t, f, f), c(t, t, f), c(f, t, f)],
+        [c(f, f, t), c(t, f, t), c(t, t, t), c(f, t, t)],
+        [c(f, f, f), c(t, f, f), c(t, f, t), c(f, f, t)],
+        [c(f, t, f), c(t, t, f), c(t, t, t), c(f, t, t)],
+        [c(f, f, f), c(f, t, f), c(f, t, t), c(f, f, t)],
+        [c(t, f, f), c(t, t, f), c(t, t, t), c(t, f, t)],
     ]
 }

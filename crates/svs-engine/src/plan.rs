@@ -78,8 +78,8 @@ pub struct PlannedPlane {
     pub source: Option<Source>,
     /// The grid the piece samples.
     pub grid: u8,
-    /// The piece's scene-k range (`None`: the whole plane, a single-part scene).
-    pub k_range: Option<[f64; 2]>,
+    /// The piece's scene-k range (±∞ at the stack's ends).
+    pub k_range: [f64; 2],
     /// The world (x, y) box (km, flat) of the piece's part inside the view frustum
     /// (`None`: unknown, read whole), from which [`crate::crop`] derives its crop.
     pub view_xy: Option<[[f64; 2]; 2]>,
@@ -100,24 +100,20 @@ impl PlannedPlane {
 pub struct Plan {
     /// Visible planes (pieces), faces first.
     pub planes: Vec<PlannedPlane>,
-    /// The coarsest level of grid 0 (whole volume always resident).
-    pub coarse: u8,
-    /// Static fields a layer needs (at the coarsest level).
+    /// Static fields a layer needs (at each grid's coarsest level).
     pub statics: Vec<StaticField>,
-    /// The grids below the top that a piece samples, with their coarsest level
-    /// (their whole coarsest volume is resident while they are shown).
-    pub lower: Vec<(u8, u8)>,
+    /// `(grid, coarsest level)` of grid 0 (always resident) and of each lower grid a
+    /// piece samples (whole coarsest volume resident while shown), grid 0 first.
+    pub volumes: Vec<(u8, u8)>,
 }
 
 impl Plan {
-    /// The requests of one frame, most urgent first: the coarsest volume of grid 0, the
-    /// coarsest volumes of the shown lower grids, then the planes, then statics
-    /// (deduplicated).
+    /// The requests of one frame, most urgent first: the coarsest volumes, then the
+    /// planes, then statics (deduplicated).
     pub fn keys(&self, frame: u32) -> Vec<DataKey> {
-        let mut out = vec![DataKey { grid: 0, source: Source::Volume, level: self.coarse, frame }];
-        for &(grid, level) in &self.lower {
-            out.push(DataKey { grid, source: Source::Volume, level, frame });
-        }
+        let mut out: Vec<DataKey> = (self.volumes.iter())
+            .map(|&(grid, level)| DataKey { grid, source: Source::Volume, level, frame })
+            .collect();
         for p in &self.planes {
             if let Some(source) = p.source {
                 let k = DataKey { grid: p.grid, source, level: p.level, frame };
@@ -127,12 +123,10 @@ impl Plan {
             }
         }
         for &s in &self.statics {
-            out.push(DataKey { grid: 0, source: Source::Static(s), level: self.coarse, frame: 0 });
-            if s == StaticField::SurfaceVs {
-                continue;
-            }
-            for &(grid, level) in &self.lower {
-                out.push(DataKey { grid, source: Source::Static(s), level, frame: 0 });
+            for &(grid, level) in &self.volumes {
+                if grid == 0 || s != StaticField::SurfaceVs {
+                    out.push(DataKey { grid, source: Source::Static(s), level, frame: 0 });
+                }
             }
         }
         out
@@ -141,7 +135,7 @@ impl Plan {
     /// Each plane one level coarser (decode budget), within what its part allows.
     pub(crate) fn coarsened(&self, scene: &SceneInfo) -> Plan {
         let mut p = self.clone();
-        let grids = scene.grid_list();
+        let grids = &scene.grids;
         let parts = scene.parts();
         for pl in &mut p.planes {
             let g = &grids[usize::from(pl.grid)];
@@ -164,22 +158,17 @@ impl Plan {
 
 /// The part a piece lies in (by its grid and the middle of its k range).
 fn part_of_piece(parts: &[svs_core::Part], pl: &PlannedPlane) -> Option<svs_core::Part> {
-    let mid = pl.k_range.map(|[a, b]| {
-        let (a, b) = (a.max(-1e9), b.min(1e9));
-        0.5 * (a + b)
-    });
+    let [a, b] = pl.k_range;
+    let mid = 0.5 * (a.max(-1e9) + b.min(1e9));
     parts
         .iter()
-        .find(|p| {
-            p.grid == pl.grid
-                && mid.is_none_or(|m| m >= p.k_range[0] - 1e-9 && m <= p.k_range[1] + 1e-9)
-        })
+        .find(|p| p.grid == pl.grid && mid >= p.k_range[0] - 1e-9 && mid <= p.k_range[1] + 1e-9)
         .copied()
 }
 
 /// Values a request returns (from the level shapes of its grid).
 pub fn values_of(scene: &SceneInfo, key: &DataKey) -> u64 {
-    let grids = scene.grid_list();
+    let grids = &scene.grids;
     let Some(g) = grids.get(usize::from(key.grid)) else { return 0 };
     let Some(l) = g.levels.get(usize::from(key.level)) else { return 0 };
     let [ni, nj, nk] = l.shape.map(|n| n as u64);
@@ -205,56 +194,32 @@ fn source_for(scene: &SceneInfo, p: &PlannedPlane, coarse: u8) -> Option<Source>
     if p.surface {
         return Some(Source::Surface { crop: None });
     }
-    let (axis, index0) = geom::axis_of(&p.orientation);
+    let (axis, index0) = p.orientation.axis_index();
     if p.level >= coarse {
         return None;
     }
-    let grids = scene.grid_list();
+    let grids = &scene.grids;
     let g = &grids[usize::from(p.grid)];
     let lg = g.flat_level(&scene.grid, p.level);
-    let index = plane_index_at_level(&scene.grid, &lg, axis, index0) as u32;
+    let index = plane_index_at_level(&scene.grid, &lg, axis, index0 as usize) as u32;
     Some(Source::Plane { axis, index, crop: None })
-}
-
-fn axis_orientation(axis: Axis, index: u32) -> Orientation {
-    match axis {
-        Axis::X => Orientation::EastWest { i: index },
-        Axis::Y => Orientation::NorthSouth { j: index },
-        Axis::Z => Orientation::Depth { k: index },
-    }
 }
 
 /// A plane split into the scene's parts: one piece per part its scene-k extent
 /// `[k_lo, k_hi]` crosses, each with its level chosen on the piece's own corners and
-/// clamped to what the part stores; adjacent pieces of one grid at the same level merge. A
-/// single-part scene gives one piece with `k_range: None` and exactly the old choice.
-#[allow(clippy::too_many_arguments)]
+/// clamped to what the part stores; adjacent pieces of one grid at the same level merge.
 fn pieces(
     scene: &SceneInfo,
     camera: &svs_core::Camera,
     viewport: [u32; 2],
     corners: &[DVec3],
     axis: Axis,
-    k_lo: f64,
-    k_hi: f64,
+    [k_lo, k_hi]: [f64; 2],
     template: &PlannedPlane,
-    min_level: u8,
 ) -> Vec<PlannedPlane> {
-    let grids = scene.grid_list();
+    let grids = &scene.grids;
     let parts = scene.parts();
     let topo = scene.topography.as_deref();
-    let g0 = &grids[0];
-    if parts.len() == 1 {
-        let Some(level) =
-            lod::select_level_shown(camera, viewport, corners, axis, &g0.levels, topo)
-        else {
-            return Vec::new();
-        };
-        let mut p = template.clone();
-        p.level = level.max(min_level);
-        p.view_xy = crate::crop::visible_xy(camera, viewport, corners, topo);
-        return vec![p];
-    }
     let z = |k: f64| -(scene.grid.origin_m[2] + k * scene.grid.h_m[2]) / 1000.0;
     let mut out: Vec<PlannedPlane> = Vec::new();
     for part in &parts {
@@ -284,16 +249,12 @@ fn pieces(
         };
         // The top face's surface dataset has every level; volume pieces only what their
         // part stores.
-        let level = if template.surface {
-            level
-        } else {
-            part.level_for(g, level.max(if part.grid == 0 { min_level } else { 0 }))
-        };
+        let level = if template.surface { level } else { part.level_for(g, level) };
         let coarse = g.levels.len().saturating_sub(1) as u8;
         let mut p = template.clone();
         p.grid = part.grid;
         p.level = level;
-        p.k_range = Some([a, b]);
+        p.k_range = [a, b];
         p.view_xy = crate::crop::visible_xy(camera, viewport, &piece_corners, topo);
         p.source = if template.source.is_some() || matches!(template.kind, PlaneKind::Slice(_)) {
             source_for(scene, &p, coarse)
@@ -309,7 +270,7 @@ fn pieces(
             && last.source == p.source
             && last.render_id == p.render_id
         {
-            last.k_range = Some([last.k_range.unwrap()[0], b]);
+            last.k_range[1] = b;
             last.view_xy = crate::crop::union_xy(last.view_xy, p.view_xy);
             continue;
         }
@@ -324,12 +285,6 @@ fn pieces(
 /// plane is split into one piece per part of the scene it crosses.
 pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
     let grid = &scene.grid;
-    let levels = &scene.levels;
-    let coarse = levels.len().saturating_sub(1) as u8;
-    // volume planes never go finer than the finest stored volume level; only the
-    // top face's surface dataset starts at level 0. A slab part allows level 0.
-    let finest = scene.volume_finest_level.min(coarse);
-    let multi_part = scene.parts().len() > 1;
     let camera = &state.camera;
     let mut planes = Vec::new();
     let cuts = state.block.clamped(grid.shape);
@@ -345,33 +300,23 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
         let template = PlannedPlane {
             kind: PlaneKind::Face(f.face),
             render_id: f.face.render_id(),
-            orientation: axis_orientation(axis, f.index0),
+            orientation: Orientation::at(axis, f.index0),
             layer,
             clip: Some(f.clip),
             surface,
             level: 0,
             source: (!matches!(layer, SliceLayer::Relief)).then_some(Source::Volume),
             grid: 0,
-            k_range: None,
+            k_range: [f64::NEG_INFINITY, f64::INFINITY],
             view_xy: None,
         };
         let (a, b) =
             if axis == Axis::Z { (f64::from(f.index0), f64::from(f.index0)) } else { (k_lo, k_hi) };
-        let min_level = if surface || multi_part { 0 } else { finest };
-        for mut p in pieces(scene, camera, viewport, &f.corners, axis, a, b, &template, min_level) {
-            if !multi_part {
-                p.level = if surface { p.level } else { p.level.max(finest) };
-            }
+        for mut p in pieces(scene, camera, viewport, &f.corners, axis, [a, b], &template) {
             if surface {
                 // The top face's surface dataset (grid 0) starts at level 0.
                 p.grid = 0;
                 p.source = Some(Source::Surface { crop: None });
-            } else if multi_part {
-                // p.source was computed per piece.
-            } else if !matches!(layer, SliceLayer::Relief) {
-                p.source = source_for(scene, &p, coarse);
-            } else {
-                p.source = None;
             }
             planes.push(p);
         }
@@ -381,8 +326,8 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
         if faces::slice_hidden_by_block(grid, &state.block, camera, &s.orientation) {
             continue;
         }
-        let (axis, index) = geom::axis_of(&s.orientation);
-        let corners = geom::axis_quad(grid, axis, index).corners().to_vec();
+        let (axis, index) = s.orientation.axis_index();
+        let corners = geom::axis_quad(grid, axis, index as usize).corners().to_vec();
         let template = PlannedPlane {
             kind: PlaneKind::Slice(s.id),
             render_id: s.id,
@@ -393,28 +338,22 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
             level: 0,
             source: None,
             grid: 0,
-            k_range: None,
+            k_range: [f64::NEG_INFINITY, f64::INFINITY],
             view_xy: None,
         };
         let nk = grid.shape[2].saturating_sub(1) as f64;
         let (a, b) = if axis == Axis::Z { (index as f64, index as f64) } else { (0.0, nk) };
-        for mut p in pieces(scene, camera, viewport, &corners, axis, a, b, &template, 0) {
-            if !multi_part {
-                p.level = p.level.max(finest);
-                p.source = source_for(scene, &p, coarse);
-            }
-            planes.push(p);
-        }
+        planes.extend(pieces(scene, camera, viewport, &corners, axis, [a, b], &template));
     }
 
-    let mut lower: Vec<(u8, u8)> = Vec::new();
+    let coarsest = |g: u8| scene.grids[usize::from(g)].levels.len().saturating_sub(1) as u8;
+    let mut volumes = vec![(0, coarsest(0))];
     for p in &planes {
-        if p.grid > 0 && !lower.iter().any(|l| l.0 == p.grid) {
-            let g = &scene.grid_list()[usize::from(p.grid)];
-            lower.push((p.grid, g.levels.len().saturating_sub(1) as u8));
+        if !volumes.iter().any(|l| l.0 == p.grid) {
+            volumes.push((p.grid, coarsest(p.grid)));
         }
     }
-    lower.sort();
+    volumes.sort();
 
     let mut statics = Vec::new();
     let vs_layer =
@@ -436,5 +375,5 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
     if state.display.kind == DisplayKind::PeakMag {
         statics.push(StaticField::PeakMag);
     }
-    Plan { planes, coarse, statics, lower }
+    Plan { planes, statics, volumes }
 }

@@ -326,7 +326,7 @@ fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Res
     let GridSpec { group, grid, n_levels, finest, level0_nk, curvilinear, .. } = spec;
     let mut gd = GridData {
         group,
-        info: svs_core::GridInfo::single(grid, Vec::new(), finest as u8, level0_nk, None, false),
+        info: svs_core::GridInfo::new(grid, Vec::new(), finest as u8, level0_nk, None, false),
         vol: Vec::new(),
         // Placeholder replaced below (Coded has no Default).
         peak: load_coded(file, &paths::grids_peak(group), false, 1, file_len)?,
@@ -393,7 +393,7 @@ fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Res
     {
         return Err(invalid(format!("grid {group}: {} layer depths for nk = {nk}", d.len())));
     }
-    let mut info = svs_core::GridInfo::single(
+    let mut info = svs_core::GridInfo::new(
         grid,
         levels,
         finest as u8,
@@ -1032,11 +1032,7 @@ impl Hdf5Store {
         let mut v: Vec<f64> = codes.iter().map(|&q| comp.decode_f64(q)).collect();
         for w in finest + 1..=l {
             let (prev, cur) = (g.info.levels[w - 1].factors, g.info.levels[w].factors);
-            for a in 0..3 {
-                if cur[a] == 2 * prev[a] {
-                    (v, shape) = pair_mean(&v, shape, a);
-                }
-            }
+            (v, shape) = block_mean(v, shape, std::array::from_fn(|a| cur[a] / prev[a]));
         }
         Ok(TexFrame {
             dims: shape,
@@ -1130,45 +1126,78 @@ fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, 
     }
     let pad = |v: &[usize]| std::array::from_fn::<usize, 3, _>(|a| v.get(a).copied().unwrap_or(1));
     let (s, c) = (pad(&shape), pad(&chunk));
-    let n_chunks: usize = (0..3).map(|a| s[a].div_ceil(c[a])).product();
-    let clen: usize = c.iter().product();
     let mut out = vec![0u8; s.iter().product()];
-    for index in 0..n_chunks {
-        let info =
-            ds.chunk_info(index).ok_or_else(|| invalid(format!("{path}: no chunk {index}")))?;
-        let (addr, size) = (info.addr as usize, info.size as usize);
-        let src = map
-            .get(addr..addr.saturating_add(size))
-            .ok_or_else(|| invalid(format!("{path}: chunk {index} outside the file")))?;
-        let mut bytes = if info.filter_mask & 1 == 0 {
-            zstd::bulk::decompress(src, clen)
-                .map_err(|e| StoreError::Decode(format!("{path} chunk {index}: {e}")))?
-        } else {
-            src.to_vec()
-        };
-        if bytes.len() != clen {
-            return Err(StoreError::Decode(format!("{path} chunk {index}: {} bytes", bytes.len())));
-        }
+    let chunks = chunks_from_map(ds, map, path, s, c, c.iter().product(), |src, clen| {
+        zstd::bulk::decompress(src, clen)
+    })?;
+    for (o, mut bytes) in chunks {
         codec.undo(&mut bytes, c, [0; 3], c);
-        let o = pad(&info.offset.iter().map(|&x| x as usize).collect::<Vec<_>>());
-        let o = [o[0], o[1], if shape.len() == 2 { 0 } else { o[2] }];
-        for i in 0..c[0].min(s[0].saturating_sub(o[0])) {
-            for j in 0..c[1].min(s[1].saturating_sub(o[1])) {
-                let nk = c[2].min(s[2].saturating_sub(o[2]));
-                let from = (i * c[1] + j) * c[2];
-                let to = ((o[0] + i) * s[1] + o[1] + j) * s[2] + o[2];
-                out[to..to + nk].copy_from_slice(&bytes[from..from + nk]);
-            }
-        }
+        scatter(&mut out, s, c, o, &bytes);
     }
     Ok((out, s))
+}
+
+/// Every chunk of a chunked dataset of extents `s`, chunks `c` (both padded to 3-D with
+/// 1s), decoded on rayon from the map: libhdf5's chunk index gives each chunk's address
+/// and size, `decode(stored, clen)` undoes the filter unless the chunk's filter mask says
+/// it was stored raw. Returns each chunk's offset (padded with 0s) and its `clen` bytes.
+fn chunks_from_map(
+    ds: &hdf5::Dataset,
+    map: &[u8],
+    path: &str,
+    s: [usize; 3],
+    c: [usize; 3],
+    clen: usize,
+    decode: impl Fn(&[u8], usize) -> std::io::Result<Vec<u8>> + Sync,
+) -> Result<Vec<([usize; 3], Vec<u8>)>> {
+    use rayon::prelude::*;
+    let n_chunks: usize = (0..3).map(|a| s[a].div_ceil(c[a])).product();
+    let infos: Vec<_> = (0..n_chunks)
+        .map(|i| ds.chunk_info(i).ok_or_else(|| invalid(format!("{path}: no chunk {i}"))))
+        .collect::<Result<_>>()?;
+    infos
+        .par_iter()
+        .enumerate()
+        .map(|(index, info)| {
+            let (addr, size) = (info.addr as usize, info.size as usize);
+            let src = map
+                .get(addr..addr.saturating_add(size))
+                .ok_or_else(|| invalid(format!("{path}: chunk {index} outside the file")))?;
+            let bytes = if info.filter_mask & 1 == 0 {
+                decode(src, clen)
+                    .map_err(|e| StoreError::Decode(format!("{path} chunk {index}: {e}")))?
+            } else {
+                src.to_vec()
+            };
+            if bytes.len() != clen {
+                return Err(StoreError::Decode(format!(
+                    "{path} chunk {index}: {} bytes",
+                    bytes.len()
+                )));
+            }
+            let o = std::array::from_fn(|a| info.offset.get(a).map_or(0, |&x| x as usize));
+            Ok((o, bytes))
+        })
+        .collect()
+}
+
+/// Copies a decoded chunk `chunk` (extents `c`) at offset `o` into `out` (extents `s`),
+/// dropping what lies past the edge.
+fn scatter<T: Copy>(out: &mut [T], s: [usize; 3], c: [usize; 3], o: [usize; 3], chunk: &[T]) {
+    let nk = c[2].min(s[2].saturating_sub(o[2]));
+    for i in 0..c[0].min(s[0].saturating_sub(o[0])) {
+        for j in 0..c[1].min(s[1].saturating_sub(o[1])) {
+            let from = (i * c[1] + j) * c[2];
+            let to = ((o[0] + i) * s[1] + o[1] + j) * s[2] + o[2];
+            out[to..to + nk].copy_from_slice(&chunk[from..from + nk]);
+        }
+    }
 }
 
 /// An f32 dataset whose only filter is deflate, inflated chunk by chunk on rayon
 /// from the memory map (libhdf5 inflates serially: 94 ms for a 3261 × 1541 relief grid).
 /// Anything else (contiguous, other filters, other dtypes) goes through [`read_all`].
 fn read_f32_parallel(file: &hdf5::File, path: &str, map: &[u8]) -> Result<(Vec<f32>, Vec<usize>)> {
-    use rayon::prelude::*;
     use std::io::Read;
     const DEFLATE: i32 = 1;
     let ds = dataset(file, path)?;
@@ -1182,55 +1211,24 @@ fn read_f32_parallel(file: &hdf5::File, path: &str, map: &[u8]) -> Result<(Vec<f
         Some(c) if shape.len() == 2 && c.len() == 2 && filters == [DEFLATE] && little_f32 => c,
         _ => return read_all::<f32>(file, path),
     };
-    let (s, c) = ([shape[0], shape[1]], [chunk[0], chunk[1]]);
-    let n_chunks = s[0].div_ceil(c[0]) * s[1].div_ceil(c[1]);
-    let clen = c[0] * c[1] * 4;
-    let infos: Vec<_> = (0..n_chunks)
-        .map(|i| ds.chunk_info(i).ok_or_else(|| invalid(format!("{path}: no chunk {i}"))))
-        .collect::<Result<_>>()?;
-    let decoded: Vec<(Vec<usize>, Vec<u8>)> = infos
-        .par_iter()
-        .enumerate()
-        .map(|(index, info)| {
-            let (addr, size) = (info.addr as usize, info.size as usize);
-            let src = map
-                .get(addr..addr.saturating_add(size))
-                .ok_or_else(|| invalid(format!("{path}: chunk {index} outside the file")))?;
-            let mut bytes = Vec::with_capacity(clen);
-            if info.filter_mask & 1 == 0 {
-                flate2::read::ZlibDecoder::new(src)
-                    .read_to_end(&mut bytes)
-                    .map_err(|e| StoreError::Decode(format!("{path} chunk {index}: {e}")))?;
-            } else {
-                bytes.extend_from_slice(src);
-            }
-            if bytes.len() != clen {
-                return Err(StoreError::Decode(format!(
-                    "{path} chunk {index}: {} bytes",
-                    bytes.len()
-                )));
-            }
-            Ok((info.offset.iter().map(|&x| x as usize).collect(), bytes))
-        })
-        .collect::<Result<_>>()?;
+    let (s, c) = ([shape[0], shape[1], 1], [chunk[0], chunk[1], 1]);
+    let chunks = chunks_from_map(&ds, map, path, s, c, c[0] * c[1] * 4, |src, clen| {
+        let mut bytes = Vec::with_capacity(clen);
+        flate2::read::ZlibDecoder::new(src).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })?;
     let mut out = vec![0f32; s[0] * s[1]];
-    for (o, bytes) in decoded {
-        for i in 0..c[0].min(s[0].saturating_sub(o[0])) {
-            let nj = c[1].min(s[1].saturating_sub(o[1]));
-            let from = i * c[1] * 4;
-            let to = (o[0] + i) * s[1] + o[1];
-            let words = bytes[from..from + 4 * nj].as_chunks::<4>().0;
-            for (d, b) in out[to..to + nj].iter_mut().zip(words) {
-                *d = f32::from_le_bytes(*b);
-            }
-        }
+    for (o, bytes) in chunks {
+        let words: Vec<f32> =
+            bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        scatter(&mut out, s, c, o, &words);
     }
     Ok((out, shape))
 }
 
 /// Mean of index pairs along `axis`, the last odd one paired with itself (edge
 /// replication), as prepare's pyramid.
-fn pair_mean(v: &[f64], shape: [usize; 3], axis: usize) -> (Vec<f64>, [usize; 3]) {
+pub(crate) fn pair_mean(v: &[f64], shape: [usize; 3], axis: usize) -> (Vec<f64>, [usize; 3]) {
     let mut out_shape = shape;
     out_shape[axis] = shape[axis].div_ceil(2);
     let [_, nj, nk] = shape;
@@ -1249,6 +1247,23 @@ fn pair_mean(v: &[f64], shape: [usize; 3], axis: usize) -> (Vec<f64>, [usize; 3]
         }
     }
     (out, out_shape)
+}
+
+/// The block mean over cumulative per-axis `factors` (powers of two): successive pair
+/// means along each axis, one per halving (`ssi_store.block_mean` generalised).
+pub(crate) fn block_mean(
+    v: Vec<f64>,
+    shape: [usize; 3],
+    factors: [u32; 3],
+) -> (Vec<f64>, [usize; 3]) {
+    let (mut v, mut shape) = (v, shape);
+    for (axis, f) in factors.into_iter().enumerate() {
+        debug_assert!(f.is_power_of_two());
+        for _ in 0..f.trailing_zeros() {
+            (v, shape) = pair_mean(&v, shape, axis);
+        }
+    }
+    (v, shape)
 }
 
 /// Rupture products (`None` without `/rupture`), segments in file creation order.
@@ -1314,11 +1329,16 @@ impl SceneStore for Hdf5Store {
         &self.meta
     }
 
-    fn read_surface(&self, frame: usize, level: u8) -> Result<TexFrame> {
+    fn read_surface(&self, frame: usize, level: u8, crop: Option<crate::Crop>) -> Result<TexFrame> {
         let l = self.level(level)?;
         self.check_frame(frame)?;
         let s = &self.surface[l];
-        self.codes(s, frame, [0; 3], s.shape)
+        let Some(crop) = crop else { return self.codes(s, frame, [0; 3], s.shape) };
+        let (lo, hi) = crate::crop_box(Axis::Z, crop, s.shape);
+        if (0..3).any(|a| hi[a] <= lo[a]) {
+            return Err(StoreError::OutOfRange(format!("empty crop {crop:?}")));
+        }
+        self.codes(s, frame, lo, hi)
     }
 
     fn rupture(&self) -> Option<&RuptureData> {
@@ -1355,35 +1375,10 @@ impl SceneStore for Hdf5Store {
         index: usize,
         frame: usize,
         level: u8,
+        crop: Option<crate::Crop>,
     ) -> Result<TexFrame> {
         let g = self.grid_data(grid)?;
-        self.plane_of(g, axis, index, frame, level)
-    }
-
-    fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame> {
-        let g = self.grid_data(grid)?;
-        self.static_of(g, what, level)
-    }
-
-    fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]> {
-        let c = if surface {
-            self.surface.get(usize::from(level))?
-        } else {
-            self.grids.get(usize::from(grid))?.vol.get(usize::from(level))?.as_ref()?
-        };
-        Some([c.chunk[0], c.chunk[1]])
-    }
-
-    fn read_grid_plane_crop(
-        &self,
-        grid: u8,
-        axis: Axis,
-        index: usize,
-        frame: usize,
-        level: u8,
-        crop: crate::Crop,
-    ) -> Result<TexFrame> {
-        let g = self.grid_data(grid)?;
+        let Some(crop) = crop else { return self.plane_of(g, axis, index, frame, level) };
         let v = self.volume_of(g, level)?;
         if index >= v.shape[axis.index()] {
             // The whole-plane read gives the right error.
@@ -1399,15 +1394,18 @@ impl SceneStore for Hdf5Store {
         self.codes(v, frame, lo, hi)
     }
 
-    fn read_surface_crop(&self, frame: usize, level: u8, crop: crate::Crop) -> Result<TexFrame> {
-        let l = self.level(level)?;
-        self.check_frame(frame)?;
-        let s = &self.surface[l];
-        let (lo, hi) = crate::crop_box(Axis::Z, crop, s.shape);
-        if (0..3).any(|a| hi[a] <= lo[a]) {
-            return Err(StoreError::OutOfRange(format!("empty crop {crop:?}")));
-        }
-        self.codes(s, frame, lo, hi)
+    fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame> {
+        let g = self.grid_data(grid)?;
+        self.static_of(g, what, level)
+    }
+
+    fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]> {
+        let c = if surface {
+            self.surface.get(usize::from(level))?
+        } else {
+            self.grids.get(usize::from(grid))?.vol.get(usize::from(level))?.as_ref()?
+        };
+        Some([c.chunk[0], c.chunk[1]])
     }
 
     fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {

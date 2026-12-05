@@ -135,10 +135,9 @@ impl TopoGpu {
     /// edge still share its vertices (no cracks). The nearest point of a box is one of its
     /// corners (view depth is linear); a box reaching the eye keeps `step`.
     pub(crate) fn step_for_view(&self, camera: &Camera, size: [u32; 2]) -> u32 {
-        let h = f64::from(size[1].max(1));
-        let px_km = match camera.projection {
-            Projection::Orthographic { height_km } => height_km / h,
-            Projection::Perspective { fov_y_deg } => {
+        let depth_km = match camera.projection {
+            Projection::Orthographic { .. } => 0.0,
+            Projection::Perspective { .. } => {
                 let m = camera.matrices(size);
                 let (_, _, forward) = camera.basis();
                 let ve = camera.exaggeration();
@@ -155,9 +154,10 @@ impl TopoGpu {
                 if w <= 0.0 {
                     return self.step;
                 }
-                2.0 * w * (0.5 * fov_y_deg.to_radians()).tan() / h
+                w
             }
         };
+        let px_km = camera.pixel_km_at_depth(depth_km, size[1]);
         let g = &self.topo.grid;
         let cell_km = g.h_m[0].min(g.h_m[1]) / 1000.0;
         let mut s = self.step;

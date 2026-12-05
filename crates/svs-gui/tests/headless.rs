@@ -10,10 +10,7 @@ use svs_core::Axis;
 use svs_engine::{Engine, EngineOptions};
 use svs_gui::interact::{self, Face, Target};
 use svs_gui::{Gui, GuiOptions, ViewHost};
-use svs_session::{
-    CameraPatch, Command, CommandBatch, CutAxis, CutSide, Origin, SessionHandle, SlicePosition,
-    ViewState,
-};
+use svs_session::{CameraPatch, Command, CommandBatch, CutSide, Origin, SlicePosition, ViewState};
 use svs_store::{SceneStore, SyntheticStore};
 
 const SCREEN: Vec2 = Vec2::new(1280.0, 860.0);
@@ -49,14 +46,7 @@ impl Harness {
     }
 
     fn with_store(store: SyntheticStore) -> Self {
-        let gpu = svs_engine::headless_gpu().expect("headless device");
-        if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
-            assert!(
-                gpu.info.adapter.contains(&want),
-                "adapter {:?} lacks {want:?}",
-                gpu.info.adapter
-            );
-        }
+        let gpu = svs_render::GpuContext::for_tests();
         let store = Arc::new(store);
         let luts = store.meta().luts.clone();
         let opts =
@@ -231,7 +221,7 @@ fn dragging_each_face_moves_its_cut_by_the_dragged_distance() {
         let c = face_centre(&h, face);
         h.move_to(h.screen(c));
         assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Face(face)), "{face:?} hover");
-        assert!(h.gui.readout().is_some_and(|r| r.contains(face.name())), "{:?}", h.gui.readout());
+        assert!(h.gui.readout().is_some_and(|r| r.contains(face.label())), "{:?}", h.gui.readout());
         let d = 1.0;
         let (before, after, want) = drag_face(&mut h, face, d);
         let half = h_km(&h, face) / 2.0 + 1e-9;
@@ -246,7 +236,7 @@ fn dragging_each_face_moves_its_cut_by_the_dragged_distance() {
         let full = svs_session::BlockState::full(h.engine.scene()).cuts;
         for (ax, (got, full)) in s.block.cuts.iter().zip(full).enumerate() {
             for (sd, (g, f)) in got.iter().zip(full).enumerate() {
-                let ours = ax == axis.ijk() && sd == usize::from(side == CutSide::Hi);
+                let ours = ax == axis.index() && sd == usize::from(side == CutSide::Hi);
                 assert_eq!(*g != f, ours, "{face:?}: cuts {:?}", s.block.cuts);
             }
         }
@@ -269,11 +259,7 @@ fn drags_send_one_command_per_frame_through_the_session() {
     assert!((1..=8).contains(&cuts), "{cuts} set_cut for 8 move frames: {sent:?}");
     assert!(sent.iter().all(|c| matches!(
         c,
-        Command::SetCut {
-            axis: CutAxis::EastWest,
-            side: CutSide::Hi,
-            to: SlicePosition::PositionKm(_)
-        }
+        Command::SetCut { axis: Axis::X, side: CutSide::Hi, to: SlicePosition::PositionKm(_) }
     )));
     let rev1 = h.engine.snapshot().revision;
     assert!(rev1 - rev0 <= 8, "revisions {rev0} → {rev1}");
@@ -388,11 +374,7 @@ fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
     }]);
     h.key(Key::F);
     assert!(h.state().camera.distance_km < 500.0);
-    h.api(vec![Command::SetCut {
-        axis: CutAxis::Depth,
-        side: CutSide::Lo,
-        to: SlicePosition::Index(5),
-    }]);
+    h.api(vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(5) }]);
     h.key(Key::R);
     assert_eq!(h.state().block, svs_session::BlockState::full(h.engine.scene()));
 
@@ -418,11 +400,7 @@ fn slices_double_click_and_delete() {
     h.api(vec![Command::SetCamera { camera: look_from(&h, DVec3::new(0.6, 0.5, 1.0), 30.0) }]);
     h.frame(vec![]);
     // Double-click on a cut face resets that cut.
-    h.api(vec![Command::SetCut {
-        axis: CutAxis::Depth,
-        side: CutSide::Lo,
-        to: SlicePosition::Index(6),
-    }]);
+    h.api(vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(6) }]);
     h.frame(vec![]);
     let c = face_centre(&h, Face::Top);
     let p = h.screen(c);
@@ -439,11 +417,7 @@ fn slices_double_click_and_delete() {
     );
 
     // Shift+click on a face adds a free slice there; dragging it moves it; Delete removes it.
-    h.api(vec![Command::SetCut {
-        axis: CutAxis::EastWest,
-        side: CutSide::Hi,
-        to: SlicePosition::Index(25),
-    }]);
+    h.api(vec![Command::SetCut { axis: Axis::X, side: CutSide::Hi, to: SlicePosition::Index(25) }]);
     h.api(vec![Command::SetCamera { camera: look_from(&h, DVec3::new(0.5, 1.0, 0.6), 30.0) }]);
     h.frame(vec![]);
     let c = face_centre(&h, Face::IHi);
@@ -459,7 +433,7 @@ fn slices_double_click_and_delete() {
         "{:?}",
         s.slices[0]
     );
-    assert_eq!(h.gui.selection(), Some(svs_gui::Selection::Slice(id)));
+    assert_eq!(h.gui.selection(), Some(id));
     // The slice lies on the face: it wins the hover, and dragging it outwards moves it north.
     h.move_to(h.screen(c));
     assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Slice(id)));
@@ -467,7 +441,7 @@ fn slices_double_click_and_delete() {
     h.drag(PointerButton::Primary, h.screen(c), h.screen(to), 4);
     let o = h.state().slices[0].orientation;
     let g = &h.engine.scene().grid;
-    let pos = g.user_position_km(Axis::X, svs_render::geom::axis_of(&o).1);
+    let pos = g.user_position_km(Axis::X, o.axis_index().1 as usize);
     assert!((pos - to.y).abs() <= 0.1 + 1e-9, "slice at {pos} km, want {}", to.y);
     h.key(Key::Delete);
     assert!(h.state().slices.is_empty());
@@ -480,7 +454,7 @@ fn gui_follows_commands_from_the_api() {
     h.frame(vec![]);
     // An agent moves the north face; the GUI's hover read-out and its next drag start there.
     h.api(vec![Command::SetCut {
-        axis: CutAxis::EastWest,
+        axis: Axis::X,
         side: CutSide::Hi,
         to: SlicePosition::PositionKm(11.0),
     }]);

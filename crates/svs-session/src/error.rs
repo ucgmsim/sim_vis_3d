@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Error codes, plus `decode_failed`.
+/// Error codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -36,9 +36,6 @@ pub enum ErrorCode {
     /// 504: `wait` or screenshot readiness exceeded `timeout_ms` (detail has `status`).
     #[error("timeout")]
     Timeout,
-    /// A chunk failed to decode; HTTP 503.
-    #[error("decode_failed")]
-    DecodeFailed,
 }
 
 impl ErrorCode {
@@ -51,7 +48,7 @@ impl ErrorCode {
             ErrorCode::NotFound => 404,
             ErrorCode::Conflict | ErrorCode::Playing => 409,
             ErrorCode::Invalid => 422,
-            ErrorCode::Unavailable | ErrorCode::DecodeFailed => 503,
+            ErrorCode::Unavailable => 503,
             ErrorCode::Timeout => 504,
         }
     }

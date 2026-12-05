@@ -15,9 +15,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use svs_engine::{Budgets, Engine, EngineOptions};
-use svs_session::{
-    CameraPatch, Command, CommandBatch, CutAxis, CutSide, Origin, SessionHandle, SlicePosition,
-};
+use svs_session::{Axis, CameraPatch, Command, CommandBatch, CutSide, Origin, SlicePosition};
 use svs_store::{Hdf5Store, SceneStore};
 
 const SIZE: [u32; 2] = [1920, 1080];
@@ -159,7 +157,7 @@ fn main() {
         let s = Arc::new(Hdf5Store::open(std::path::Path::new(&p)).expect("store"));
         (s, ms(t))
     });
-    let gpu = svs_engine::headless_gpu().expect("device");
+    let gpu = svs_render::GpuContext::shared_headless().expect("device");
     let gpu_ms = ms(t);
     let (store, open_ms) = opening.join().expect("open thread");
     let open_and_gpu_ms = ms(t);
@@ -216,7 +214,7 @@ fn main() {
             submit(
                 &e,
                 vec![Command::SetCut {
-                    axis: CutAxis::EastWest,
+                    axis: Axis::X,
                     side: CutSide::Lo,
                     to: SlicePosition::DeltaNodes(1),
                 }],

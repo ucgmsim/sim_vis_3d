@@ -9,7 +9,6 @@ use std::time::Duration;
 use svs_engine::{Budgets, Engine, EngineOptions};
 use svs_render::overlay::OverlayFlags;
 use svs_server::{RunningServer, ServerOptions, TokenMode};
-use svs_session::SessionHandle;
 use svs_store::SyntheticStore;
 
 struct Harness {
@@ -18,14 +17,6 @@ struct Harness {
     engine: Arc<Engine>,
     dir: PathBuf,
     agent: ureq::Agent,
-}
-
-fn gpu() -> svs_render::GpuContext {
-    let gpu = svs_engine::headless_gpu().expect("headless device");
-    if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
-        assert!(gpu.info.adapter.contains(&want), "adapter {:?} lacks {want:?}", gpu.info.adapter);
-    }
-    gpu
 }
 
 fn start(with_gpu: bool, name: &str) -> Harness {
@@ -37,8 +28,12 @@ fn start(with_gpu: bool, name: &str) -> Harness {
         auto_tick: Some(Duration::from_millis(5)),
         ..EngineOptions::default()
     };
-    let engine = Engine::start(Arc::new(SyntheticStore::analytic()), with_gpu.then(gpu), opts)
-        .expect("engine");
+    let engine = Engine::start(
+        Arc::new(SyntheticStore::analytic()),
+        with_gpu.then(svs_render::GpuContext::for_tests),
+        opts,
+    )
+    .expect("engine");
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

@@ -82,7 +82,8 @@ const MAG_UNIT: &str = "m/s";
 /// The generated label of a slice ("E–W section 2, grid north 18.0 km").
 pub fn slice_label(scene: &SceneInfo, id: u32, o: &Orientation) -> String {
     let g = &scene.grid;
-    let (axis, index) = geom::axis_of(o);
+    let (axis, index) = o.axis_index();
+    let index = index as usize;
     let pos = g.user_position_km(axis, index);
     match axis {
         svs_core::Axis::Z => format!("depth slice {id}, depth {pos:.1} km"),
@@ -349,7 +350,8 @@ pub fn paint_with(
     if flags.labels {
         let size = [rect.width().max(1.0) as u32, rect.height().max(1.0) as u32];
         for s in state.slices.iter().filter(|s| s.visible) {
-            let (axis, index) = geom::axis_of(&s.orientation);
+            let (axis, index) = s.orientation.axis_index();
+            let index = index as usize;
             let q = geom::axis_quad(&scene.grid, axis, index);
             let corner = q.corner + q.edge_y;
             let (px, visible) = state.camera.project(size, corner.to_array());

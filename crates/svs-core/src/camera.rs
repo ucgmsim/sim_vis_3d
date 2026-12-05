@@ -98,6 +98,19 @@ pub struct CameraMatrices {
     pub eye_km: DVec3,
 }
 
+impl CameraMatrices {
+    /// Pixel of a point in the exaggerated frame for a viewport of `size` px, and whether
+    /// it lies between the clip planes ([`Camera::project`]'s pixel convention).
+    pub fn pixel_of(&self, size: [u32; 2], p: DVec3) -> ([f64; 2], bool) {
+        let clip = self.view_proj * p.extend(1.0);
+        let w = f64::from(size[0].max(1));
+        let h = f64::from(size[1].max(1));
+        let ndc = clip.truncate() / clip.w;
+        let px = [(ndc.x + 1.0) * 0.5 * w - 0.5, (1.0 - ndc.y) * 0.5 * h - 0.5];
+        (px, clip.w > 0.0 && (0.0..=1.0).contains(&ndc.z))
+    }
+}
+
 /// Perspective near plane as a fraction of `distance_km`. Together
 /// with [`FAR_FACTOR`] and [`MIN_FAR_KM`] this keeps Depth32Float resolution below a few
 /// metres anywhere in a framed domain.
@@ -182,6 +195,18 @@ impl Camera {
         (aspect * half_h, half_h)
     }
 
+    /// The size (km, exaggerated frame) of one pixel of a view `height_px` high at view
+    /// depth `depth_km`; orthographic views ignore the depth.
+    pub fn pixel_km_at_depth(&self, depth_km: f64, height_px: u32) -> f64 {
+        let h = f64::from(height_px.max(1));
+        match self.projection {
+            Projection::Perspective { fov_y_deg } => {
+                2.0 * depth_km * (0.5 * fov_y_deg.to_radians()).tan() / h
+            }
+            Projection::Orthographic { height_km } => height_km / h,
+        }
+    }
+
     /// Matrices for a viewport of `size` physical pixels (right-handed view looking down
     /// −z; clip depth 0..1 as wgpu expects). Input points are in the exaggerated frame.
     pub fn matrices(&self, size: [u32; 2]) -> CameraMatrices {
@@ -252,14 +277,10 @@ impl Camera {
     /// (between the clip planes) and inside the viewport (`GET /project`). Same
     /// pixel convention as [`Self::ray_through_pixel`].
     pub fn project(&self, size: [u32; 2], world_km: [f64; 3]) -> ([f64; 2], bool) {
-        let m = self.matrices(size);
         let [x, y, z] = world_km;
-        let clip = m.view_proj * DVec4::new(x, y, z * self.exaggeration(), 1.0);
-        let w = f64::from(size[0].max(1));
-        let h = f64::from(size[1].max(1));
-        let ndc = clip.truncate() / clip.w;
-        let px = [(ndc.x + 1.0) * 0.5 * w - 0.5, (1.0 - ndc.y) * 0.5 * h - 0.5];
-        let in_front = clip.w > 0.0 && (0.0..=1.0).contains(&ndc.z);
+        let p = DVec3::new(x, y, z * self.exaggeration());
+        let (px, in_front) = self.matrices(size).pixel_of(size, p);
+        let (w, h) = (f64::from(size[0].max(1)), f64::from(size[1].max(1)));
         let inside = (-0.5..w - 0.5).contains(&px[0]) && (-0.5..h - 0.5).contains(&px[1]);
         (px, in_front && inside)
     }

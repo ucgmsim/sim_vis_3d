@@ -1,11 +1,11 @@
-//! Shared fixtures: `SceneInfo` literals (no svs-core function bodies are called) and
-//! small helpers around `apply`.
+//! Shared fixtures: `SceneInfo` literals and small helpers around `apply`.
 
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use svs_core::{
-    DisplayDefaults, LevelInfo, MomentPair, NodeGrid, RuptureSummary, SegmentSummary, Sw4Georef,
+    DisplayDefaults, GridInfo, LevelInfo, MomentPair, NodeGrid, RuptureSummary, SegmentSummary,
+    Sw4Georef,
 };
 use svs_session::*;
 
@@ -25,9 +25,8 @@ pub(crate) fn scene() -> SceneInfo {
     for k in DisplayKind::ALL {
         vmax.insert(*k, 0.1);
     }
-    SceneInfo {
+    with_grid0(SceneInfo {
         store_path: "/tmp/test.svs.h5".into(),
-        fingerprint: fingerprint("abc"),
         format_version: 1,
         grid: NodeGrid::isotropic(h, [0.0, 0.0, 0.0], shape),
         georef: Sw4Georef {
@@ -68,19 +67,13 @@ pub(crate) fn scene() -> SceneInfo {
             m0_nm: MomentPair { generator: 1e17, sw4: 1.02e17 },
             moment_rate_span_s: [-4.0, 12.0],
         }),
-    }
+    })
 }
 
-/// The fingerprint of [`scene`] with another hash.
-pub(crate) fn fingerprint(sha: &str) -> StoreFingerprint {
-    StoreFingerprint {
-        path: "/tmp/test.svs.h5".into(),
-        format_version: 1,
-        ssi_header_sha256: sha.into(),
-        shape: [41, 36, 21],
-        h_m: 200.0,
-        nt: NT as u32,
-    }
+/// `s` with its one grid described by `grid` and `levels`.
+fn with_grid0(mut s: SceneInfo) -> SceneInfo {
+    s.grids = vec![GridInfo::new(s.grid, s.levels.clone(), 0, s.grid.shape[2], None, false)];
+    s
 }
 
 /// A different store of the same region: a `coarse` copy (h = 400 m, half the nodes,
@@ -90,15 +83,8 @@ pub(crate) fn coarse_scene() -> SceneInfo {
     s.grid = NodeGrid::isotropic(400.0, [0.0, 0.0, 0.0], [21, 18, 11]);
     s.levels.truncate(2);
     s.frame_times_s = (0..NT / 2).map(|n| 2.0 * DT * (n as f64 + 1.0)).collect();
-    s.fingerprint = StoreFingerprint {
-        ssi_header_sha256: "other".into(),
-        shape: [21, 18, 11],
-        h_m: 400.0,
-        nt: (NT / 2) as u32,
-        ..fingerprint("other")
-    };
     s.rupture = None;
-    s
+    with_grid0(s)
 }
 
 /// The initial snapshot of a scene (revision 0).

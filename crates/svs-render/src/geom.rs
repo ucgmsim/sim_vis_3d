@@ -3,7 +3,6 @@
 
 use glam::DVec3;
 use svs_core::{Axis, NodeGrid};
-use svs_session::Orientation;
 
 /// A parallelogram: `corner + a·edge_x + b·edge_y` for a, b in [0, 1].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,15 +58,6 @@ pub(crate) fn box_edges(lo: DVec3, hi: DVec3) -> [[DVec3; 2]; 12] {
         (3, 7), // along Z
     ];
     pairs.map(|(a, b)| [p(a), p(b)])
-}
-
-/// Axis and level-0 index of an orientation.
-pub fn axis_of(o: &Orientation) -> (Axis, usize) {
-    match *o {
-        Orientation::Depth { k } => (Axis::Z, k as usize),
-        Orientation::EastWest { i } => (Axis::X, i as usize),
-        Orientation::NorthSouth { j } => (Axis::Y, j as usize),
-    }
 }
 
 /// The quad of the level-0 axis plane (§3: from `corner_km` over width × height cells).

@@ -27,8 +27,7 @@ use svs_engine::Engine;
 use svs_session::{
     API_PREFIX, ApiError, ApiErrorBody, CommandBatch, CommandsRequest, CommandsResponse,
     DiscoveryFile, ErrorCode, FramesInfo, GridInfo, HealthResponse, InfoResponse, LevelSummary,
-    MomentRateQuery, Origin, ReliefInfo, SessionHandle, StateResponse, WaitMode, WaitQuery,
-    WaitResponse,
+    MomentRateQuery, Origin, ReliefInfo, StateResponse, WaitMode, WaitQuery, WaitResponse,
 };
 use tokio::sync::watch;
 
@@ -51,8 +50,6 @@ pub enum TokenMode {
     Generate,
     /// Given on the command line (`--token`).
     Given(String),
-    /// Read from a file (`--token-file`).
-    File(PathBuf),
 }
 
 /// Server options.
@@ -146,7 +143,6 @@ pub async fn serve(
     let token = match &options.token {
         TokenMode::Generate => random_token()?,
         TokenMode::Given(t) => t.clone(),
-        TokenMode::File(p) => std::fs::read_to_string(p)?.trim().to_owned(),
     };
     if token.is_empty() {
         return Err(ServerError::Config("empty token".into()));
@@ -474,7 +470,7 @@ async fn moment_rate(
     State(s): State<AppState>,
     Query(q): Query<MomentRateQuery>,
 ) -> Result<Response, ApiFail> {
-    if matches!(q.format, Some(f) if f != svs_session::DataFormat::Json) {
+    if q.format.as_deref().is_some_and(|f| f != "json") {
         return Err(err(ErrorCode::Invalid, "moment-rate: only format=json is served"));
     }
     let r = s

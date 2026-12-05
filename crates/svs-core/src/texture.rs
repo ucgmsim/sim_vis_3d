@@ -34,12 +34,17 @@ impl TexBuf {
         self.len() == 0
     }
 
-    /// The companding of a code buffer.
-    pub fn companding(&self) -> Option<Companding> {
+    /// The codes and their companding of a code buffer.
+    pub fn codes(&self) -> Option<(&[u8], Companding)> {
         match self {
-            TexBuf::Codes { companding, .. } => Some(*companding),
+            TexBuf::Codes { data, companding } => Some((data, *companding)),
             TexBuf::F16(_) => None,
         }
+    }
+
+    /// The companding of a code buffer.
+    pub fn companding(&self) -> Option<Companding> {
+        self.codes().map(|c| c.1)
     }
 
     /// Physical value of entry `n` (decoded code, or the f16 widened).

@@ -119,4 +119,19 @@ impl GpuContext {
         *slot = Some(gpu.clone());
         Ok(gpu)
     }
+
+    /// Tests' device: [`GpuContext::shared_headless`], its adapter name checked against
+    /// `SVS_EXPECT_ADAPTER` when set.
+    #[doc(hidden)]
+    pub fn for_tests() -> Self {
+        let gpu = Self::shared_headless().expect("headless device");
+        if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
+            assert!(
+                gpu.info.adapter.contains(&want),
+                "adapter {:?} lacks {want:?}",
+                gpu.info.adapter
+            );
+        }
+        gpu
+    }
 }

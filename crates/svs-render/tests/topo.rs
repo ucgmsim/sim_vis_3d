@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use glam::DVec3;
 use svs_core::{Camera, Projection};
-use svs_render::{BACKGROUND_RGB, DrawClips, RenderTarget, ResidentView, ViewInputs};
+use svs_render::{BACKGROUND_RGB, DrawClips, RenderTarget, ResidentGrid, ResidentView, ViewInputs};
 use svs_session::{Orientation, SliceLayer, ViewState};
 use svs_store::SyntheticStore;
 
@@ -236,7 +236,10 @@ fn relief_reads_on_dark_floor_colours() {
     let size = [304u32, 336];
     let cam = map_camera(&fx.scene, 0.025, size);
     let (vol, _) = fx.volume(0, 0);
-    let resident = ResidentView { volume: Some(vol), ..Default::default() };
+    let resident = ResidentView {
+        grids: vec![ResidentGrid { volume: Some(vol), ..Default::default() }],
+        ..Default::default()
+    };
     let mut state = bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Wave)]);
     let luma =
         |c: [u8; 3]| 0.2126 * f64::from(c[0]) + 0.7152 * f64::from(c[1]) + 0.0722 * f64::from(c[2]);
@@ -328,7 +331,10 @@ fn zero_relief_draws_the_flat_pixels() {
         let render = |fx: &Fixture| {
             let (vol, _) = fx.volume(0, 20);
             let (vs, _) = fx.static_field(svs_store::StaticField::Vs, 0);
-            let resident = ResidentView { volume: Some(vol), vs: Some(vs), ..Default::default() };
+            let resident = ResidentView {
+                grids: vec![ResidentGrid { volume: Some(vol), vs: Some(vs), ..Default::default() }],
+                ..Default::default()
+            };
             let state = bare_state(&fx.scene, &faces);
             assert!(state.display.relief_shading > 0.0);
             fx.render(&state, &cam, size, &resident)

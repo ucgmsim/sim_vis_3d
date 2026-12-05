@@ -8,7 +8,7 @@
 use svs_core::colour::Luts;
 use svs_core::{
     Axis, LevelInfo, MomentPair, NodeGrid, RuptureData, RuptureSummary, SceneInfo, SegmentSummary,
-    StoreFingerprint, Sw4Georef,
+    Sw4Georef,
 };
 
 pub use svs_core::companding::Companding;
@@ -78,8 +78,8 @@ pub trait SceneStore: Send + Sync {
     /// Grid, georef, frames, levels, stats, display, LUTs.
     fn meta(&self) -> &StoreMeta;
     /// The free surface of one frame at a level of the surface pyramid
-    /// (`/surface{L}/mag`), `[ni_L, nj_L, 1]`.
-    fn read_surface(&self, frame: usize, level: u8) -> Result<TexFrame>;
+    /// (`/surface{L}/mag`), `[ni_L, nj_L, 1]`, or its `crop`.
+    fn read_surface(&self, frame: usize, level: u8, crop: Option<Crop>) -> Result<TexFrame>;
     /// Rupture products, loaded eagerly at open.
     fn rupture(&self) -> Option<&RuptureData>;
     /// The relief of a curvilinear store (elevation pyramid, layer depth and
@@ -101,7 +101,8 @@ pub trait SceneStore: Send + Sync {
     /// level-`level` index of that grid), in the `[i][j][k]` layout with the fixed axis of
     /// extent 1 (depth slice `[ni_L, nj_L, 1]`, E–W `[1, nj_L, nk_L]`, N–S
     /// `[ni_L, 1, nk_L]`). Level 0 outside a slab (a depth plane at k >= `level0_nk`) is
-    /// `Absent`, never a coarser level.
+    /// `Absent`, never a coarser level. With `crop`, only the plane's in-plane lateral
+    /// ranges (k is always whole), with the cropped extents.
     fn read_grid_plane(
         &self,
         grid: u8,
@@ -109,6 +110,7 @@ pub trait SceneStore: Send + Sync {
         index: usize,
         frame: usize,
         level: u8,
+        crop: Option<Crop>,
     ) -> Result<TexFrame>;
     /// A static volume of grid `grid` at a level: peak mag (codes), Vs (f16).
     fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame>;
@@ -121,24 +123,6 @@ pub trait SceneStore: Send + Sync {
     fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]> {
         let _ = (grid, level, surface);
         None
-    }
-    /// [`Self::read_grid_plane`] restricted to `crop` (the plane's in-plane lateral
-    /// ranges; k is always whole). The result has the cropped extents. The default reads
-    /// the whole plane and crops it; a chunked reader reads only the chunks it needs.
-    fn read_grid_plane_crop(
-        &self,
-        grid: u8,
-        axis: Axis,
-        index: usize,
-        frame: usize,
-        level: u8,
-        crop: Crop,
-    ) -> Result<TexFrame> {
-        Ok(crop_frame(&self.read_grid_plane(grid, axis, index, frame, level)?, axis, crop))
-    }
-    /// [`Self::read_surface`] restricted to `crop`.
-    fn read_surface_crop(&self, frame: usize, level: u8, crop: Crop) -> Result<TexFrame> {
-        Ok(crop_frame(&self.read_surface(frame, level)?, Axis::Z, crop))
     }
 }
 
@@ -161,22 +145,28 @@ pub(crate) fn crop_box(axis: Axis, crop: Crop, shape: [usize; 3]) -> ([usize; 3]
     (lo, hi)
 }
 
-/// `crop` of a whole plane frame (extent 1 along `axis`).
-pub fn crop_frame(t: &TexFrame, axis: Axis, crop: Crop) -> TexFrame {
-    let (lo, hi) = crop_box(axis, crop, t.dims);
-    let [_, nj, nk] = t.dims;
-    let dims: [usize; 3] = std::array::from_fn(|a| hi[a] - lo[a]);
-    let mut idx = Vec::with_capacity(dims.iter().product());
+/// The `[lo, hi)` sub-box of an `[i][j][k]` buffer of extents `shape`.
+pub fn sub_box<T: Copy>(v: &[T], shape: [usize; 3], lo: [usize; 3], hi: [usize; 3]) -> Vec<T> {
+    let [_, nj, nk] = shape;
+    let mut out = Vec::with_capacity((0..3).map(|a| hi[a] - lo[a]).product());
     for i in lo[0]..hi[0] {
         for j in lo[1]..hi[1] {
-            idx.extend(((i * nj + j) * nk + lo[2])..((i * nj + j) * nk + hi[2]));
+            out.extend_from_slice(&v[(i * nj + j) * nk + lo[2]..(i * nj + j) * nk + hi[2]]);
         }
     }
+    out
+}
+
+/// `crop` of a whole plane frame (extent 1 along `axis`); the frame itself for `None`.
+pub fn crop_frame(t: TexFrame, axis: Axis, crop: Option<Crop>) -> TexFrame {
+    let Some(crop) = crop else { return t };
+    let (lo, hi) = crop_box(axis, crop, t.dims);
+    let dims: [usize; 3] = std::array::from_fn(|a| hi[a] - lo[a]);
     let buf = match &t.buf {
         TexBuf::Codes { data, companding } => {
-            TexBuf::Codes { data: idx.iter().map(|&n| data[n]).collect(), companding: *companding }
+            TexBuf::Codes { data: sub_box(data, t.dims, lo, hi), companding: *companding }
         }
-        TexBuf::F16(v) => TexBuf::F16(idx.iter().map(|&n| v[n]).collect()),
+        TexBuf::F16(v) => TexBuf::F16(sub_box(v, t.dims, lo, hi)),
     };
     TexFrame { dims, buf }
 }
@@ -254,8 +244,7 @@ pub struct StoreMeta {
     pub grids: Vec<svs_core::GridInfo>,
 }
 
-/// The session's view of a store (built once by the engine), with the store fingerprint
-/// (`ssi_header_sha256`, level-0 shape, h, nt).
+/// The session's view of a store (built once by the engine).
 pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
     let m = store.meta();
     let rupture = store.rupture().filter(|r| !r.segments.is_empty()).map(|r| {
@@ -297,14 +286,6 @@ pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
     };
     SceneInfo {
         store_path: m.path.clone(),
-        fingerprint: StoreFingerprint {
-            path: m.path.clone(),
-            format_version: m.format_version,
-            ssi_header_sha256: m.ssi_header_sha256.clone(),
-            shape: m.grid.shape.map(|n| n as u32),
-            h_m: m.grid.h_m[0],
-            nt: m.frame_times_s.len() as u32,
-        },
         format_version: m.format_version,
         grid,
         georef: m.georef.clone(),

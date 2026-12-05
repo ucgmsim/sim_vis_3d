@@ -8,7 +8,7 @@ use common::*;
 use std::sync::Arc;
 use std::time::Duration;
 use svs_render::{RenderTarget, Renderer, StaticScene, ViewInputs};
-use svs_session::{Command, CutAxis, CutSide, SessionHandle, SlicePosition};
+use svs_session::{Axis, Command, CutSide, SlicePosition};
 use svs_store::SceneStore;
 
 fn distinct(rgba: &[u8]) -> usize {
@@ -26,11 +26,7 @@ fn screenshot_equals_a_direct_render_of_the_same_textures() {
     // A cut block, so clipped faces and the volume-sourced top face are exercised.
     submit(
         &e,
-        vec![Command::SetCut {
-            axis: CutAxis::EastWest,
-            side: CutSide::Lo,
-            to: SlicePosition::Index(8),
-        }],
+        vec![Command::SetCut { axis: Axis::X, side: CutSide::Lo, to: SlicePosition::Index(8) }],
     );
     let (w, h) = (800, 500);
     let me = std::thread::current().id();
@@ -118,11 +114,7 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
     submit(
         &e,
         vec![
-            Command::SetCut {
-                axis: CutAxis::EastWest,
-                side: CutSide::Hi,
-                to: SlicePosition::Index(22),
-            },
+            Command::SetCut { axis: Axis::X, side: CutSide::Hi, to: SlicePosition::Index(22) },
             Command::SetLayers {
                 layers: LayersPatch {
                     rupture: Some(false),
@@ -266,7 +258,7 @@ fn top_face_draws_the_stored_surface_vs() {
     submit(
         &e,
         vec![Command::SetCut {
-            axis: CutAxis::Depth,
+            axis: Axis::Z,
             side: CutSide::Lo,
             to: SlicePosition::DeltaNodes(2),
         }],

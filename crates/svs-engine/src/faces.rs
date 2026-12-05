@@ -7,7 +7,7 @@
 
 use glam::DVec3;
 use svs_core::{Axis, Camera, NodeGrid, Projection};
-use svs_session::{BlockState, Orientation};
+use svs_session::{BlockState, CutSide, Orientation};
 
 /// Render ids of block faces: `FACE_ID_BASE + face index` (free slices keep their own ids,
 /// which the reducer hands out from 1).
@@ -64,6 +64,23 @@ impl Face {
             Face::Top => "top",
             Face::Bottom => "bottom",
         }
+    }
+
+    /// Name in the GUI ("north face", ...; grid directions).
+    pub fn label(self) -> &'static str {
+        match self {
+            Face::ILo => "south face",
+            Face::IHi => "north face",
+            Face::JLo => "west face",
+            Face::JHi => "east face",
+            Face::Top => "top face",
+            Face::Bottom => "bottom face",
+        }
+    }
+
+    /// The `set_cut` axis and side that move this face.
+    pub fn cut(self) -> (Axis, CutSide) {
+        (self.axis(), if self.is_hi() { CutSide::Hi } else { CutSide::Lo })
     }
 
     /// The id the face is drawn under.
@@ -161,31 +178,14 @@ pub fn visible_faces(grid: &NodeGrid, block: &BlockState, camera: &Camera) -> Ve
 /// The rectangle of `face` on the box `[lo, hi]`.
 fn face_corners(face: Face, lo: DVec3, hi: DVec3) -> [DVec3; 4] {
     let n = face.outward_normal();
-    // The face lies at the box's extreme along n.
-    let at = |v: f64, l: f64, h: f64| {
-        if v > 0.0 {
-            h
-        } else if v < 0.0 {
-            l
-        } else {
-            f64::NAN
-        }
-    };
-    let fixed = DVec3::new(at(n.x, lo.x, hi.x), at(n.y, lo.y, hi.y), at(n.z, lo.z, hi.z));
-    let pick = |u: [bool; 3]| {
-        DVec3::new(
-            if fixed.x.is_nan() { if u[0] { hi.x } else { lo.x } } else { fixed.x },
-            if fixed.y.is_nan() { if u[1] { hi.y } else { lo.y } } else { fixed.y },
-            if fixed.z.is_nan() { if u[2] { hi.z } else { lo.z } } else { fixed.z },
-        )
-    };
-    // Two free axes: walk (0,0) → (1,0) → (1,1) → (0,1) over them.
-    let free: Vec<usize> = (0..3).filter(|&c| n[c] == 0.0).collect();
+    let c = (0..3).find(|&c| n[c] != 0.0).unwrap_or(2);
+    let free: Vec<usize> = (0..3).filter(|&k| k != c).collect();
     let corner = |s: bool, t: bool| {
-        let mut u = [false; 3];
-        u[free[0]] = s;
-        u[free[1]] = t;
-        pick(u)
+        let mut p = lo;
+        p[c] = if n[c] > 0.0 { hi[c] } else { lo[c] };
+        p[free[0]] = if s { hi[free[0]] } else { lo[free[0]] };
+        p[free[1]] = if t { hi[free[1]] } else { lo[free[1]] };
+        p
     };
     [corner(false, false), corner(true, false), corner(true, true), corner(false, true)]
 }
@@ -203,11 +203,8 @@ pub fn slice_hidden_by_block(
     if !ortho && b.contains(camera.eye_km()) {
         return false;
     }
-    let (a, index) = match *orientation {
-        Orientation::EastWest { i } => (0, i),
-        Orientation::NorthSouth { j } => (1, j),
-        Orientation::Depth { k } => (2, k),
-    };
+    let (axis, index) = orientation.axis_index();
+    let a = axis.index();
     let index = index.min(grid.shape[a].saturating_sub(1) as u32);
     (b.cuts[a][0]..=b.cuts[a][1]).contains(&index)
         && (0..3).filter(|&c| c != a).all(|c| b.full_along(c, grid.shape))

@@ -8,7 +8,7 @@ use glam::{DVec3, DVec4};
 use std::time::{Duration, Instant};
 use svs_core::Camera;
 use svs_engine::Engine;
-use svs_session::{CameraPatch, Command, SessionHandle};
+use svs_session::{CameraPatch, Command};
 
 const VIEW: [u32; 2] = [400, 300];
 const CHUNK: usize = 4;

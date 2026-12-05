@@ -6,7 +6,7 @@ mod common;
 #[test]
 fn overlays_paint_shapes_deterministically() {
     let store = svs_store::SyntheticStore::analytic();
-    let scene = common::scene_info(&store);
+    let scene = svs_store::scene_info(&store);
     let state = svs_session::ViewState::with_sections(&scene);
     let status = svs_session::Status::default();
     let flags = svs_render::overlay::OverlayFlags {
@@ -49,7 +49,7 @@ fn overlays_paint_shapes_deterministically() {
 #[test]
 fn compass_labels_clear_the_arrowheads_and_stay_inside() {
     let store = svs_store::SyntheticStore::analytic();
-    let scene = common::scene_info(&store);
+    let scene = svs_store::scene_info(&store);
     let mut cam = svs_session::ViewState::initial(&scene).camera;
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
     let label = egui::vec2(40.0, 16.0);
@@ -82,7 +82,7 @@ fn colour_bars_name_their_ranges_and_add_vs() {
     use svs_render::overlay::colour_bars;
     use svs_session::{SliceLayer, ViewState};
     let store = svs_store::SyntheticStore::analytic();
-    let scene = common::scene_info(&store);
+    let scene = svs_store::scene_info(&store);
     let mut s = ViewState::initial(&scene);
     let own = scene.display.surface_vmax.values().next().copied();
     let bars = colour_bars(&scene, &s);
@@ -119,7 +119,7 @@ fn colour_bars_name_their_ranges_and_add_vs() {
 fn envelope_stores_are_labelled() {
     use svs_render::overlay::OverlayExtras;
     let store = svs_store::SyntheticStore::analytic();
-    let scene = common::scene_info(&store);
+    let scene = svs_store::scene_info(&store);
     assert_eq!(OverlayExtras::of(&scene, "none").envelope_badge(), None);
     let e = OverlayExtras::of(&scene, "max");
     assert_eq!(e.envelope_badge().as_deref(), Some("envelope (max over 0.10 s)"));

@@ -13,15 +13,19 @@ use serde::{Deserialize, Serialize};
 pub(crate) const M_PER_KM: f64 = 1000.0;
 
 /// A plane's normal axis, in SW4 axes (`geometry.Axis`): `Z` = depth slice (index k),
-/// `X` = east–west section (index i), `Y` = north–south section (index j).
+/// `X` = east–west section (index i, positions world Y), `Y` = north–south section
+/// (index j, positions world X). Also the axis a block cut moves; serialised by the
+/// sections' names (`depth`, `east_west`, `north_south`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Axis {
     /// SW4 x: an east–west section, fixed i.
+    #[serde(rename = "east_west")]
     X,
     /// SW4 y: a north–south section, fixed j.
+    #[serde(rename = "north_south")]
     Y,
     /// SW4 z: a depth slice, fixed k.
+    #[serde(rename = "depth")]
     Z,
 }
 
@@ -32,15 +36,6 @@ impl Axis {
             Axis::X => 0,
             Axis::Y => 1,
             Axis::Z => 2,
-        }
-    }
-
-    /// The user-facing slice kind of this normal (`geometry.kind_of`).
-    pub const fn kind(self) -> SliceKind {
-        match self {
-            Axis::X => SliceKind::Ew,
-            Axis::Y => SliceKind::Ns,
-            Axis::Z => SliceKind::Depth,
         }
     }
 
@@ -64,29 +59,6 @@ impl Axis {
                 [h, 0.0, 0.0, h]
             }
             Axis::Y => [0.5, 0.5, 0.5, 0.5],
-        }
-    }
-}
-
-/// A slice's user-facing name (`geometry.SliceKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SliceKind {
-    /// Depth slice, [`Axis::Z`].
-    Depth,
-    /// East–west section (constant SW4 x, about constant grid north), [`Axis::X`].
-    Ew,
-    /// North–south section (constant SW4 y), [`Axis::Y`].
-    Ns,
-}
-
-impl SliceKind {
-    /// The plane normal of this kind.
-    pub const fn axis(self) -> Axis {
-        match self {
-            SliceKind::Depth => Axis::Z,
-            SliceKind::Ew => Axis::X,
-            SliceKind::Ns => Axis::Y,
         }
     }
 }
@@ -265,9 +237,9 @@ impl NodeGrid {
     }
 
     /// Inverse of [`Self::user_position_km`], with [`Self::plane_index`]'s rounding and
-    /// clamp: c = position_km·1000 along the kind's axis.
-    pub fn index_from_user(&self, kind: SliceKind, position_km: f64) -> Result<usize, CoreError> {
-        self.index_along(kind.axis(), position_km * M_PER_KM)
+    /// clamp: c = position_km·1000 along `axis`.
+    pub fn index_from_user(&self, axis: Axis, position_km: f64) -> Result<usize, CoreError> {
+        self.index_along(axis, position_km * M_PER_KM)
     }
 
     /// Pose of the plane image of `axis` = `index` (§3 table). Not range-checked: an
@@ -456,8 +428,8 @@ mod tests {
         // User positions and their inverse.
         assert_eq!(g.user_position_km(Axis::Z, 5), 1.0);
         assert_eq!(g.user_position_km(Axis::X, 1), 6.2);
-        assert_eq!(g.index_from_user(SliceKind::Depth, 1.0), Ok(5));
-        assert_eq!(g.index_from_user(SliceKind::Ns, 6.4), Ok(2));
+        assert_eq!(g.index_from_user(Axis::Z, 1.0), Ok(5));
+        assert_eq!(g.index_from_user(Axis::Y, 6.4), Ok(2));
         assert_eq!(g.try_user_position_km(Axis::Z, 19), Ok(3.8));
         assert!(g.try_user_position_km(Axis::Z, 20).is_err());
     }

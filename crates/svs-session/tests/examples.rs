@@ -189,7 +189,7 @@ fn command_variants_are_covered() {
 #[test]
 fn api_error_example() {
     round_trip::<ApiError>(
-        r#"{"code": "decode_failed", "message": "chunk 3", "detail": {"frame": 2}}"#,
+        r#"{"code": "unavailable", "message": "chunk 3", "detail": {"frame": 2}}"#,
     );
 }
 

@@ -9,79 +9,30 @@
 //! - the domain box, its centre and radius;
 //! - snapping a time to a frame (`SceneInfo` has frame times, svs-core no snapping).
 
-use crate::state::Orientation;
-use svs_core::{Axis, SceneInfo, SliceKind};
+use svs_core::{Axis, SceneInfo};
 
-/// An axis slice kind, in user terms; a thin wrapper over svs-core's [`SliceKind`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AxisKind {
-    /// Depth slice: index k, position = depth (km, positive down).
-    Depth,
-    /// East–west section: index i, position = world Y (km).
-    EastWest,
-    /// North–south section: index j, position = world X (km).
-    NorthSouth,
+/// Words for notes and labels.
+pub(crate) fn words(axis: Axis) -> &'static str {
+    match axis {
+        Axis::Z => "depth",
+        Axis::X => "E–W",
+        Axis::Y => "N–S",
+    }
 }
 
-impl AxisKind {
-    fn slice_kind(self) -> SliceKind {
-        match self {
-            AxisKind::Depth => SliceKind::Depth,
-            AxisKind::EastWest => SliceKind::Ew,
-            AxisKind::NorthSouth => SliceKind::Ns,
-        }
-    }
-
-    fn axis(self) -> Axis {
-        self.slice_kind().axis()
-    }
-
-    /// Index of this axis in `[i, j, k]`.
-    pub(crate) fn ijk(self) -> usize {
-        self.axis().index()
-    }
-
-    /// Words for notes and labels.
-    pub(crate) fn words(self) -> &'static str {
-        match self {
-            AxisKind::Depth => "depth",
-            AxisKind::EastWest => "E–W",
-            AxisKind::NorthSouth => "N–S",
-        }
-    }
-
-    /// Kind and index of an orientation.
-    pub(crate) fn of(o: &Orientation) -> (AxisKind, u32) {
-        match *o {
-            Orientation::Depth { k } => (AxisKind::Depth, k),
-            Orientation::EastWest { i } => (AxisKind::EastWest, i),
-            Orientation::NorthSouth { j } => (AxisKind::NorthSouth, j),
-        }
-    }
-
-    /// The orientation at `index`.
-    pub(crate) fn orientation(self, index: u32) -> Orientation {
-        match self {
-            AxisKind::Depth => Orientation::Depth { k: index },
-            AxisKind::EastWest => Orientation::EastWest { i: index },
-            AxisKind::NorthSouth => Orientation::NorthSouth { j: index },
-        }
-    }
-
-    /// A world point whose coordinate along this kind's normal is the user position
-    /// (depth positive down is world −Z; E–W is world Y; N–S is world X).
-    fn world_at(self, position_km: f64) -> [f64; 3] {
-        match self {
-            AxisKind::Depth => [0.0, 0.0, -position_km],
-            AxisKind::EastWest => [0.0, position_km, 0.0],
-            AxisKind::NorthSouth => [position_km, 0.0, 0.0],
-        }
+/// A world point whose coordinate along `axis` is the user position (depth positive down
+/// is world −Z; E–W is world Y; N–S is world X).
+fn world_at(axis: Axis, position_km: f64) -> [f64; 3] {
+    match axis {
+        Axis::Z => [0.0, 0.0, -position_km],
+        Axis::X => [0.0, position_km, 0.0],
+        Axis::Y => [position_km, 0.0, 0.0],
     }
 }
 
 /// Result of snapping a coordinate to a node index.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Snapped {
+pub struct Snapped {
     /// The clamped index.
     pub index: u32,
     /// Whether the rounded index was outside `[0, n − 1]`.
@@ -103,11 +54,11 @@ fn was_clamped(u: f64, index: usize) -> bool {
 /// Uses the checked `try_user_position_km`. The reducer only ever holds clamped
 /// indices, so the unchecked fallback (svs-core's linear extrapolation) is unreachable
 /// from reduced states; it exists so this function stays total.
-pub(crate) fn user_position_km(scene: &SceneInfo, kind: AxisKind, index: u32) -> f64 {
-    let (axis, i) = (kind.axis(), index as usize);
+pub(crate) fn user_position_km(scene: &SceneInfo, axis: Axis, index: u32) -> f64 {
+    let i = index as usize;
     // A multi-grid scene's k is the stacked scene layer; its depth is the owning
     // grid's (mean) layer depth.
-    if scene.multi_grid() && kind == AxisKind::Depth {
+    if scene.multi_grid() && axis == Axis::Z {
         let k = i.min(scene.grid.shape[2].saturating_sub(1));
         return svs_core::stack::depth_of_scene_k(&scene.grids, k) / 1000.0;
     }
@@ -119,13 +70,9 @@ pub(crate) fn user_position_km(scene: &SceneInfo, kind: AxisKind, index: u32) ->
 
 /// Index of the plane nearest a user position (svs-core `index_from_user` at level 0),
 /// with the clamp flag; `None` for non-finite input.
-pub(crate) fn index_from_user(
-    scene: &SceneInfo,
-    kind: AxisKind,
-    position_km: f64,
-) -> Option<Snapped> {
+pub(crate) fn index_from_user(scene: &SceneInfo, axis: Axis, position_km: f64) -> Option<Snapped> {
     // A depth snaps to the nearest layer of the grid that owns it.
-    if scene.multi_grid() && kind == AxisKind::Depth {
+    if scene.multi_grid() && axis == Axis::Z {
         if !position_km.is_finite() {
             return None;
         }
@@ -138,8 +85,8 @@ pub(crate) fn index_from_user(
         let clamped = z < grids[0].layer_depth_m[0] - half(&grids[0]) || z > bottom + half(last);
         return Some(Snapped { index: k as u32, clamped });
     }
-    let index = scene.grid.index_from_user(kind.slice_kind(), position_km).ok()?;
-    let u = scene.grid.fractional_index(kind.axis(), kind.world_at(position_km));
+    let index = scene.grid.index_from_user(axis, position_km).ok()?;
+    let u = scene.grid.fractional_index(axis, world_at(axis, position_km));
     Some(Snapped { index: index as u32, clamped: was_clamped(u, index) })
 }
 
@@ -190,7 +137,7 @@ fn snap_u(u: f64, n: usize) -> Option<Snapped> {
 ///
 /// Frames are uniform (t_n = t_first + n·dt), so u = (t − t_0)/dt with
 /// dt = (t_last − t_0)/(nt − 1). With one frame every time maps to it.
-pub(crate) fn frame_of_time(scene: &SceneInfo, time_s: f64) -> Option<Snapped> {
+pub fn frame_of_time(scene: &SceneInfo, time_s: f64) -> Option<Snapped> {
     let ft = &scene.frame_times_s;
     if !time_s.is_finite() || ft.is_empty() {
         return None;

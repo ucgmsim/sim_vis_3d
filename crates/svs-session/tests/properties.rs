@@ -121,7 +121,7 @@ fn random_command(r: &mut Rng, scene: &SceneInfo, other: &SceneInfo, s: &ViewSta
         },
         20 => r.pick(&[Command::ResetCamera, Command::FrameAll]),
         21 | 22 => Command::SetCut {
-            axis: r.pick(&[CutAxis::Depth, CutAxis::EastWest, CutAxis::NorthSouth]),
+            axis: r.pick(&[Axis::Z, Axis::X, Axis::Y]),
             side: r.pick(&[CutSide::Lo, CutSide::Hi]),
             to: SlicePosition::Index(r.below(50) as u32),
         },

@@ -11,12 +11,12 @@ publish.workspace = true
 svs-core.workspace = true
 svs-session.workspace = true
 svs-render.workspace = true
+svs-engine.workspace = true
 egui.workspace = true
 egui_plot.workspace = true
 glam.workspace = true
 
 [dev-dependencies]
-svs-engine.workspace = true
 svs-store.workspace = true
 
 [lints]

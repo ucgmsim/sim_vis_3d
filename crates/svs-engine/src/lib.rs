@@ -3,8 +3,8 @@
 //! turns it into store requests (block faces and free slices at their levels),
 //! decodes them on a worker pool off the render thread with decode-ahead, uploads
 //! what is resident and renders offscreen ([`Engine::tick`]), and renders screenshots with
-//! overlays ([`Engine::screenshot_rgba`]). Implements [`SessionHandle`] for the GUI and the
-//! server.
+//! overlays ([`Engine::screenshot_rgba`]). The GUI and the server reach the session
+//! through it.
 //!
 //! Threads: the decode workers are the only callers of the store. The thread that calls
 //! [`Engine::tick`] (the "render thread"; a driver thread when
@@ -59,10 +59,10 @@ use svs_render::{
     ResidentView, ResidentVolume, StaticScene, ViewInputs, upload,
 };
 use svs_session::{
-    ApiError, Applied, BoxFuture, CameraPatch, Command, CommandBatch, CommandError, ErrorCode,
-    FrameStats, LevelStatus, MemoryStatus, MomentRate, Origin, Pending, PlaneLevel, PlaybackStatus,
-    ScreenshotMeta, ScreenshotRequest, SessionHandle, Slice, SliceSource, SliceStatus, Snapshot,
-    Status, ViewState,
+    ApiError, Applied, CameraPatch, Command, CommandBatch, CommandError, ErrorCode, FrameStats,
+    LevelStatus, MemoryStatus, MomentRate, Origin, Pending, PlaneLevel, PlaybackStatus,
+    ScreenshotMeta, ScreenshotRequest, Slice, SliceSource, SliceStatus, Snapshot, Status,
+    ViewState,
 };
 use svs_store::{SceneStore, StaticField};
 use tokio::sync::{oneshot, watch};
@@ -323,17 +323,6 @@ pub(crate) fn render_state(state: &ViewState, plan: &Plan) -> (ViewState, DrawCl
     (rs, clips)
 }
 
-fn merge_camera(c: &Camera, p: &CameraPatch) -> Camera {
-    Camera {
-        target_km: p.target_km.unwrap_or(c.target_km),
-        yaw_deg: p.yaw_deg.unwrap_or(c.yaw_deg),
-        pitch_deg: p.pitch_deg.unwrap_or(c.pitch_deg).clamp(-90.0, 90.0),
-        distance_km: p.distance_km.unwrap_or(c.distance_km),
-        projection: p.projection.unwrap_or(c.projection),
-        vertical_exaggeration: p.vertical_exaggeration.unwrap_or(c.vertical_exaggeration),
-    }
-}
-
 impl Inner {
     fn snapshot(&self) -> Arc<Snapshot> {
         lock(&self.session).clone()
@@ -487,12 +476,9 @@ impl Inner {
         let upload_ms = t0.elapsed().as_secs_f64() * 1e3;
         let get = |k: &DataKey| core.gpu_tex.get(k);
         let mut resident = ResidentView::default();
-        if let Some(GpuTex::Volume(v)) = get(&keys[0]) {
-            resident.volume = Some(v.clone());
-        }
-        // The shown lower grids' coarsest volumes and statics.
-        for &(grid, level) in &p.lower {
-            let mut r = svs_render::ResidentGrid { grid, volume: None, peak: None, vs: None };
+        // The shown grids' coarsest volumes and statics.
+        for &(grid, level) in &p.volumes {
+            let mut r = svs_render::ResidentGrid { grid, ..Default::default() };
             if let Some(GpuTex::Volume(v)) =
                 get(&DataKey { grid, source: Source::Volume, level, frame })
             {
@@ -504,7 +490,7 @@ impl Inner {
                     match s {
                         StaticField::Vs => r.vs = Some(st.clone()),
                         StaticField::PeakMag => r.peak = Some(st.clone()),
-                        StaticField::SurfaceVs => {}
+                        StaticField::SurfaceVs => resident.surface_vs = Some(st.clone()),
                     }
                 }
             }
@@ -538,16 +524,6 @@ impl Inner {
                     }
                 }
                 _ => {}
-            }
-        }
-        for s in &p.statics {
-            let key = DataKey { grid: 0, source: Source::Static(*s), level: p.coarse, frame: 0 };
-            if let Some(GpuTex::Static(st)) = get(&key) {
-                match s {
-                    StaticField::Vs => resident.vs = Some(st.clone()),
-                    StaticField::PeakMag => resident.peak = Some(st.clone()),
-                    StaticField::SurfaceVs => resident.surface_vs = Some(st.clone()),
-                }
             }
         }
         let (rs, clips) = render_state(state, p);
@@ -669,7 +645,7 @@ impl Inner {
         // coarsest volumes (grid 0 and the shown lower grids) of the frame are resident, and
         // again as finer planes arrive. While playing, a new frame is shown only complete
         // (the advance waits for it), as before.
-        let coarse_ready = keys[..1 + p.lower.len()].iter().all(|k| core.cache.contains_key(k));
+        let coarse_ready = keys[..p.volumes.len()].iter().all(|k| core.cache.contains_key(k));
         let playing = snap.state.time.playing;
         if !(complete || (coarse_ready && (same_frame || !playing))) {
             return None;
@@ -713,14 +689,12 @@ impl Inner {
         }
         stats.levels.push(PlaneLevel {
             plane: "volume".into(),
-            level: p.coarse,
-            shown: Some(p.coarse),
+            level: p.volumes[0].1,
+            shown: Some(p.volumes[0].1),
         });
         for pl in &p.planes {
             // A plane not yet resident is drawn from its grid's coarsest volume.
-            let coarsest = |g: u8| {
-                if g == 0 { Some(p.coarse) } else { p.lower.iter().find(|l| l.0 == g).map(|l| l.1) }
-            };
+            let coarsest = |g: u8| p.volumes.iter().find(|l| l.0 == g).map(|l| l.1);
             let shown = match pl.source {
                 Some(source) => {
                     if core.cache.contains_key(&DataKey {
@@ -882,7 +856,8 @@ impl Inner {
             let snap = self.snapshot();
             let mut state = snap.state.clone();
             if let Some(c) = camera {
-                state.camera = merge_camera(&state.camera, c);
+                state.camera = c.apply(&state.camera);
+                state.camera.pitch_deg = state.camera.pitch_deg.clamp(-90.0, 90.0);
             }
             if let Some(f) = frame {
                 state.time.frame = f;
@@ -960,6 +935,9 @@ fn placeholder_companding() -> svs_store::Companding {
 fn overlay_flags(o: &svs_session::Overlays) -> OverlayFlags {
     OverlayFlags { colour_bar: o.colour_bar, compass: o.compass, time: o.time, labels: o.labels }
 }
+
+/// A boxed, sendable future (as `futures::future::BoxFuture`, without the dependency).
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 fn spawn_blocking<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
@@ -1069,8 +1047,15 @@ impl Engine {
             let h = std::thread::Builder::new()
                 .name("svs-render".into())
                 .spawn(move || {
+                    // Fixed rate: the period counts from the last deadline, not from the
+                    // end of the tick; a late tick moves the deadline to now (no bursts).
+                    let mut deadline = Instant::now();
                     loop {
-                        std::thread::sleep(period);
+                        deadline += period;
+                        match deadline.checked_duration_since(Instant::now()) {
+                            Some(wait) => std::thread::sleep(wait),
+                            None => deadline = Instant::now(),
+                        }
                         let Some(inner) = weak.upgrade() else { return };
                         if inner.shutdown.load(Ordering::Relaxed) {
                             return;
@@ -1285,20 +1270,31 @@ impl Drop for Engine {
     }
 }
 
-impl SessionHandle for Engine {
-    fn submit(&self, origin: Origin, batch: CommandBatch) -> Result<Applied, CommandError> {
+/// The session host as the GUI and the server see it.
+impl Engine {
+    /// Applies a batch atomically; on success the revision is incremented by 1 and a new
+    /// snapshot is published. Checks `if_revision`.
+    pub fn submit(&self, origin: Origin, batch: CommandBatch) -> Result<Applied, CommandError> {
         self.inner.submit(origin, batch)
     }
-    fn snapshot(&self) -> Arc<Snapshot> {
+
+    /// The latest snapshot (state + revision).
+    pub fn snapshot(&self) -> Arc<Snapshot> {
         self.inner.snapshot()
     }
-    fn status(&self) -> Arc<Status> {
+
+    /// The latest residency status.
+    pub fn status(&self) -> Arc<Status> {
         self.inner.status()
     }
-    fn scene(&self) -> &SceneInfo {
+
+    /// The open store, as the session sees it.
+    pub fn scene(&self) -> &SceneInfo {
         &self.inner.scene
     }
-    fn moment_rate(&self) -> Option<Arc<MomentRate>> {
+
+    /// The moment-rate curve; `None` without a rupture.
+    pub fn moment_rate(&self) -> Option<Arc<MomentRate>> {
         let store = &self.inner.store;
         self.inner
             .moment
@@ -1313,13 +1309,6 @@ impl SessionHandle for Engine {
             })
             .clone()
     }
-}
-
-/// The process's headless device with the default options (Vulkan unless
-/// `WGPU_BACKEND`): [`GpuContext::shared_headless`], so engines started one after another
-/// or side by side (tests) never destroy a device while another is in use.
-pub fn headless_gpu() -> Result<GpuContext, GpuError> {
-    GpuContext::shared_headless()
 }
 
 #[cfg(test)]

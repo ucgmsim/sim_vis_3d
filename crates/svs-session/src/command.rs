@@ -4,10 +4,10 @@
 //! and unknown fields are refused (`400 bad_request`).
 
 use crate::error::{CommandError, ErrorCode};
-use crate::state::{CutAxis, CutSide, LodPolicy, SliceLayer, Snapshot, ViewState};
+use crate::state::{CutSide, LayersPatch, LodPolicy, SliceLayer, Snapshot, ViewState};
 use serde::{Deserialize, Serialize};
 use svs_core::DisplayKind;
-use svs_core::{Projection, Scale, SceneInfo};
+use svs_core::{Axis, Camera, Projection, Scale, SceneInfo};
 
 /// One change to the session. Applied only through [`reduce`].
 //
@@ -128,7 +128,7 @@ pub enum Command {
     /// so that `lo ≤ hi`, with a note.
     SetCut {
         /// Which face family.
-        axis: CutAxis,
+        axis: Axis,
         /// Which end.
         side: CutSide,
         /// Where to.
@@ -265,46 +265,6 @@ pub enum SlicePosition {
     DeltaNodes(i32),
 }
 
-/// Partial [`crate::Layers`]: only present fields change.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-#[allow(missing_docs)]
-pub struct LayersPatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub surface: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rupture: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hypocentre: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub isochrones: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub domain_box: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub compass: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub colour_bar: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub labels: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub towns: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stations: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lakes: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub coast: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rivers: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub roads: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub basins: Option<bool>,
-    /// Grid depth-range outlines.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub grid_outlines: Option<bool>,
-}
-
 /// Partial [`crate::DisplayState`]. A missing key leaves a field alone; for the fields that
 /// are `Option` in the state, `null` resets to the default (see [`crate::patch`]).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -360,6 +320,20 @@ pub struct CameraPatch {
     pub projection: Option<Projection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vertical_exaggeration: Option<f64>,
+}
+
+impl CameraPatch {
+    /// `c` with the patched fields replaced (unchecked).
+    pub fn apply(&self, c: &Camera) -> Camera {
+        Camera {
+            target_km: self.target_km.unwrap_or(c.target_km),
+            yaw_deg: self.yaw_deg.unwrap_or(c.yaw_deg),
+            pitch_deg: self.pitch_deg.unwrap_or(c.pitch_deg),
+            distance_km: self.distance_km.unwrap_or(c.distance_km),
+            projection: self.projection.unwrap_or(c.projection),
+            vertical_exaggeration: self.vertical_exaggeration.unwrap_or(c.vertical_exaggeration),
+        }
+    }
 }
 
 /// A list of commands applied atomically (all or nothing), with optimistic concurrency.
@@ -435,7 +409,7 @@ pub struct Created {
     pub slices: Vec<u32>,
 }
 
-/// The outcome of an accepted batch, returned by [`crate::SessionHandle::submit`].
+/// The outcome of an accepted batch, returned by `svs_engine::Engine::submit`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Applied {
     /// The new revision.
@@ -470,7 +444,7 @@ pub fn reduce(
 /// [`reduce`] plus the revision rules, on a snapshot: checks `if_revision`
 /// (`409 conflict`, detail `{"revision": current}`), and on success returns the next
 /// snapshot (revision + 1, `last_origin = origin`) and the [`Applied`] report. What
-/// `SessionHandle::submit` does under its lock, minus publishing.
+/// `Engine::submit` does under its lock, minus publishing.
 ///
 /// An empty batch is accepted and still makes a new revision (every accepted batch
 /// does), so an agent can use `{"commands": []}` with `wait=ready` as a barrier.

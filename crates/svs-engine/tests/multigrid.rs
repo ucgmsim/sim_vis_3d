@@ -14,8 +14,7 @@ use std::time::Duration;
 use svs_core::{Axis, Projection};
 use svs_engine::{PlaneKind, Source, plan};
 use svs_session::{
-    CameraPatch, Command, CutAxis, CutSide, DisplayPatch, LayersPatch, SessionHandle, SliceLayer,
-    SlicePosition, ViewState,
+    CameraPatch, Command, CutSide, DisplayPatch, LayersPatch, SliceLayer, SlicePosition, ViewState,
 };
 use svs_store::SyntheticStore;
 
@@ -33,9 +32,9 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
         let pieces: Vec<_> = p.planes.iter().filter(|pl| pl.label() == face).collect();
         let summary: Vec<_> = pieces.iter().map(|pl| (pl.grid, pl.level, pl.k_range)).collect();
         assert_eq!(pieces.len(), 3, "{face}: {summary:?}");
-        assert_eq!(summary[0], (0, 0, Some([0.0, SLAB])), "{face}");
-        assert_eq!(summary[1], (0, 1, Some([SLAB, INTERFACE])), "{face}");
-        assert_eq!(summary[2], (1, 0, Some([INTERFACE, 27.0])), "{face}");
+        assert_eq!(summary[0], (0, 0, [0.0, SLAB]), "{face}");
+        assert_eq!(summary[1], (0, 1, [SLAB, INTERFACE]), "{face}");
+        assert_eq!(summary[2], (1, 0, [INTERFACE, 27.0]), "{face}");
         // Level 0 of each grid is a plane request; grid 0's level 1 is its coarsest,
         // sampled from the resident volume.
         assert!(matches!(pieces[0].source, Some(Source::Plane { .. })), "{face}");
@@ -47,7 +46,7 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
     assert_eq!(top.len(), 1);
     assert!(top[0].surface && top[0].source == Some(Source::Surface { crop: None }));
     // Both grids' coarsest volumes are wanted (grid 1 has one level).
-    assert_eq!(p.lower, vec![(1, 0)]);
+    assert_eq!(p.volumes[1..], [(1, 0)]);
     let keys = p.keys(0);
     assert!(keys.iter().any(|k| k.grid == 1 && k.source == Source::Volume));
 
@@ -60,19 +59,16 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
         j.iter().map(|p| (p.grid, p.level, p.k_range)).collect::<Vec<_>>()
     );
     assert_eq!(j[0].grid, 0);
-    assert_eq!(j[0].k_range.unwrap()[0], 0.0);
+    assert_eq!(j[0].k_range[0], 0.0);
     let last = j.last().unwrap();
-    assert_eq!(last.k_range.unwrap()[1], 27.0);
+    assert_eq!(last.k_range[1], 27.0);
     for w in j.windows(2) {
-        assert_eq!(w[0].k_range.unwrap()[1], w[1].k_range.unwrap()[0]);
+        assert_eq!(w[0].k_range[1], w[1].k_range[0]);
     }
 }
 
 fn cut(e: &svs_engine::Engine, side: CutSide, km: f64) {
-    submit(
-        e,
-        vec![Command::SetCut { axis: CutAxis::Depth, side, to: SlicePosition::PositionKm(km) }],
-    );
+    submit(e, vec![Command::SetCut { axis: Axis::Z, side, to: SlicePosition::PositionKm(km) }]);
 }
 
 #[test]
@@ -100,7 +96,7 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
     let top: Vec<_> = p.planes.iter().filter(|pl| pl.label() == "face:top").collect();
     assert_eq!(top.len(), 1);
     assert_eq!((top[0].grid, top[0].level), (1, 0));
-    assert_eq!(top[0].k_range, Some([20.0, 20.0]));
+    assert_eq!(top[0].k_range, [20.0, 20.0]);
     // Grid 1 has one level: drawn from its (resident) volume.
     assert_eq!(top[0].source, None);
     let keys = p.keys(e.snapshot().state.time.frame);
@@ -125,16 +121,8 @@ fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
     let views = [
         // The block as it opens, a depth cut inside the slab and one below it.
         vec![],
-        vec![Command::SetCut {
-            axis: CutAxis::Depth,
-            side: CutSide::Lo,
-            to: SlicePosition::Index(5),
-        }],
-        vec![Command::SetCut {
-            axis: CutAxis::Depth,
-            side: CutSide::Lo,
-            to: SlicePosition::Index(15),
-        }],
+        vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(5) }],
+        vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(15) }],
         vec![Command::SetDisplay {
             display: DisplayPatch { face_layer: Some(SliceLayer::Vs), ..Default::default() },
         }],
@@ -173,7 +161,7 @@ fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
     let calls = store.calls();
     assert!(!calls.is_empty());
     assert!(calls.iter().all(|c| c.grid == 0), "grid 1 cut away: {calls:?}");
-    assert!(e.current_plan().unwrap().lower.is_empty());
+    assert_eq!(e.current_plan().unwrap().volumes.len(), 1);
 
     // Uncut, seen from straight above: only the top face, no grid-1 request.
     submit(

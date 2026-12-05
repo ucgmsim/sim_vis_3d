@@ -24,10 +24,12 @@
 //!   at 2.7 km/s and a Hann slip-rate pulse of 1 s per cell (constants in [`rupture`]).
 //! - No receivers or series.
 
+use crate::h5::block_mean;
 use crate::{
     Companding, CostEstimate, Result, SceneStore, StaticField, StoreError, StoreMeta, TexBuf,
     TexFrame,
 };
+use crate::{Crop, crop_frame, sub_box};
 use half::f16;
 use std::collections::BTreeMap;
 use svs_core::colour::Luts;
@@ -204,42 +206,6 @@ fn idx(shape: [usize; 3], i: usize, j: usize, k: usize) -> usize {
     (i * shape[1] + j) * shape[2] + k
 }
 
-/// Mean of adjacent pairs along `axis`, repeating the last layer if odd
-/// (`ssi_store._pair_mean`).
-fn pair_mean(v: &[f64], shape: [usize; 3], axis: usize) -> (Vec<f64>, [usize; 3]) {
-    let n = shape[axis];
-    let mut out_shape = shape;
-    out_shape[axis] = n.div_ceil(2);
-    let mut out = vec![0.0; out_shape.iter().product()];
-    for i in 0..out_shape[0] {
-        for j in 0..out_shape[1] {
-            for k in 0..out_shape[2] {
-                let mut a = [i, j, k];
-                let m = a[axis];
-                a[axis] = 2 * m;
-                let even = v[idx(shape, a[0], a[1], a[2])];
-                a[axis] = (2 * m + 1).min(n - 1);
-                let odd = v[idx(shape, a[0], a[1], a[2])];
-                out[idx(out_shape, i, j, k)] = 0.5 * (even + odd);
-            }
-        }
-    }
-    (out, out_shape)
-}
-
-/// The block mean over cumulative per-axis `factors` (powers of two): successive pair
-/// means along each axis, one per halving (`ssi_store.block_mean` generalised).
-fn block_mean(v: Vec<f64>, shape: [usize; 3], factors: [u32; 3]) -> (Vec<f64>, [usize; 3]) {
-    let (mut v, mut shape) = (v, shape);
-    for (axis, f) in factors.into_iter().enumerate() {
-        debug_assert!(f.is_power_of_two());
-        for _ in 0..f.trailing_zeros() {
-            (v, shape) = pair_mean(&v, shape, axis);
-        }
-    }
-    (v, shape)
-}
-
 /// NumPy's default (linear) percentile of unsorted values.
 fn percentile(values: &[f64], q: f64) -> f64 {
     let mut a = values.to_vec();
@@ -284,10 +250,7 @@ fn companding_of(peaks: &[f64]) -> Companding {
 
 /// The k = 0 plane of a level-0 volume.
 fn surface_of(v: &[f64], shape: [usize; 3]) -> Vec<f64> {
-    (0..shape[0])
-        .flat_map(|i| (0..shape[1]).map(move |j| (i, j)))
-        .map(|(i, j)| v[idx(shape, i, j, 0)])
-        .collect()
+    sub_box(v, shape, [0; 3], [shape[0], shape[1], 1])
 }
 
 impl SyntheticStore {
@@ -353,7 +316,7 @@ impl SyntheticStore {
                 layout_json: String::new(),
                 time_stride: 1,
                 time_aggregate: "none".into(),
-                grids: vec![svs_core::GridInfo::single(
+                grids: vec![svs_core::GridInfo::new(
                     grid,
                     levels.clone(),
                     0,
@@ -408,7 +371,7 @@ impl SyntheticStore {
         assert!(usize::from(finest) < self.meta.levels.len() && level0_nk <= nk);
         self.meta.volume_finest_level = finest;
         self.level0_nk = if finest == 0 { nk } else { level0_nk };
-        let mut g = svs_core::GridInfo::single(
+        let mut g = svs_core::GridInfo::new(
             self.meta.grid,
             self.meta.levels.clone(),
             finest,
@@ -442,7 +405,7 @@ impl SyntheticStore {
         lower.volume_companding = top.volume_companding;
         top.meta.grids[0].depth_bottom_m = interface;
         let mut g1 =
-            svs_core::GridInfo::single(grid1, lower.meta.levels.clone(), 0, shape1[2], None, false);
+            svs_core::GridInfo::new(grid1, lower.meta.levels.clone(), 0, shape1[2], None, false);
         g1.n = 1;
         g1.k_offset = g0.shape[2];
         g1.depth_top_m = interface;
@@ -482,8 +445,8 @@ impl SyntheticStore {
         if nk >= shape[2] {
             return (v, shape);
         }
-        let out = v.chunks(shape[2]).flat_map(|c| c[..nk].iter().copied()).collect();
-        (out, [shape[0], shape[1], nk])
+        let dims = [shape[0], shape[1], nk];
+        (sub_box(&v, shape, [0; 3], dims), dims)
     }
 
     /// The small built-in context (world km; the analytic domain spans X 6–13,
@@ -879,27 +842,12 @@ impl SyntheticStore {
             StaticField::SurfaceVs => unreachable!("returned above"),
         };
         if nk < info.shape[2] {
-            let n = info.shape[2];
-            let keep = |i: usize| i % n < nk;
-            let (buf, dims) = match buf {
-                TexBuf::F16(v) => (
-                    TexBuf::F16(
-                        v.into_iter().enumerate().filter(|(i, _)| keep(*i)).map(|x| x.1).collect(),
-                    ),
-                    [info.shape[0], info.shape[1], nk],
-                ),
-                TexBuf::Codes { data, companding } => (
-                    TexBuf::Codes {
-                        data: data
-                            .into_iter()
-                            .enumerate()
-                            .filter(|(i, _)| keep(*i))
-                            .map(|x| x.1)
-                            .collect(),
-                        companding,
-                    },
-                    [info.shape[0], info.shape[1], nk],
-                ),
+            let dims = [info.shape[0], info.shape[1], nk];
+            let buf = match buf {
+                TexBuf::F16(v) => TexBuf::F16(sub_box(&v, info.shape, [0; 3], dims)),
+                TexBuf::Codes { data, companding } => {
+                    TexBuf::Codes { data: sub_box(&data, info.shape, [0; 3], dims), companding }
+                }
             };
             return Ok(TexFrame { dims, buf });
         }
@@ -922,7 +870,7 @@ impl SceneStore for SyntheticStore {
         &self.meta
     }
 
-    fn read_surface(&self, frame: usize, level: u8) -> Result<TexFrame> {
+    fn read_surface(&self, frame: usize, level: u8, crop: Option<Crop>) -> Result<TexFrame> {
         // Flat top grid: the free surface is the k = 0 plane, with its own pyramid and
         // companding.
         self.check_frame(frame)?;
@@ -930,7 +878,8 @@ impl SceneStore for SyntheticStore {
         let l0 = self.l0_shape();
         let top = surface_of(&self.l0_frame(frame), l0);
         let (v, dims) = block_mean(top, [l0[0], l0[1], 1], [fi, fj, 1]);
-        Ok(TexFrame { dims, buf: to_codes(&v, self.surface_companding) })
+        let t = TexFrame { dims, buf: to_codes(&v, self.surface_companding) };
+        Ok(crop_frame(t, Axis::Z, crop))
     }
 
     fn rupture(&self) -> Option<&RuptureData> {
@@ -959,8 +908,9 @@ impl SceneStore for SyntheticStore {
         index: usize,
         frame: usize,
         level: u8,
+        crop: Option<Crop>,
     ) -> Result<TexFrame> {
-        self.sub(grid)?.read_plane(axis, index, frame, level)
+        Ok(crop_frame(self.sub(grid)?.read_plane(axis, index, frame, level)?, axis, crop))
     }
 
     fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame> {
@@ -1072,18 +1022,13 @@ mod tests {
         svs_core::colour::slip_normaliser(s.rupture().unwrap().slip_max_m).unwrap();
     }
 
-    fn codes(t: &TexFrame) -> (&[u8], Companding) {
-        let TexBuf::Codes { data, companding } = &t.buf else { panic!("not codes") };
-        (data, *companding)
-    }
-
     #[test]
     fn synthetic_frames_planes_and_levels() {
         let s = SyntheticStore::analytic();
         let f = 12;
         let full = s.read_frame(0, f).unwrap();
         assert_eq!(full.dims, [40, 36, 20]);
-        let (data, c) = codes(&full);
+        let (data, c) = full.buf.codes().unwrap();
         assert_eq!(c, s.volume_companding);
         // [i][j][k], k fastest; the code of the physical mag.
         let node = [7, 30, 4];
@@ -1093,7 +1038,7 @@ mod tests {
         // Level 1 = factors [2, 2, 1]: the mean of the 2 × 2 × 1 block of physical values.
         let l1 = s.read_frame(1, f).unwrap();
         assert_eq!(l1.dims, [20, 18, 20]);
-        let (d1, _) = codes(&l1);
+        let (d1, _) = l1.buf.codes().unwrap();
         let mut sum = 0.0;
         for di in 0..2 {
             for dj in 0..2 {
@@ -1106,14 +1051,14 @@ mod tests {
         for level in 0..2u8 {
             let [ni, nj, nk] = s.level_shape(level);
             let vol = s.read_frame(level, f).unwrap();
-            let (dv, _) = codes(&vol);
+            let (dv, _) = vol.buf.codes().unwrap();
             for (axis, dims) in
                 [(Axis::Z, [ni, nj, 1]), (Axis::X, [1, nj, nk]), (Axis::Y, [ni, 1, nk])]
             {
                 let index = s.level_shape(level)[axis.index()] / 2;
                 let p = s.read_plane(axis, index, f, level).unwrap();
                 assert_eq!(p.dims, dims);
-                let (dp, _) = codes(&p);
+                let (dp, _) = p.buf.codes().unwrap();
                 assert_eq!(dp.len(), dims.iter().product::<usize>());
                 // Same codes as the volume's plane.
                 let mut node = [dims[0] - 1, dims[1] - 1, dims[2] - 1];
@@ -1125,9 +1070,9 @@ mod tests {
         // Surface pyramid: k = 0 with the level's (i, j) factors and its own companding.
         for level in 0..2u8 {
             let [ni, nj, _] = s.level_shape(level);
-            let t = s.read_surface(f, level).unwrap();
+            let t = s.read_surface(f, level, None).unwrap();
             assert_eq!(t.dims, [ni, nj, 1]);
-            let (ds, cs) = codes(&t);
+            let (ds, cs) = t.buf.codes().unwrap();
             assert_eq!(cs, s.surface_companding);
             let fac = s.meta().levels[usize::from(level)].factors;
             let mut sum = 0.0;
@@ -1149,8 +1094,8 @@ mod tests {
         assert!(matches!(s.read_plane(Axis::Y, 36, 0, 0), Err(StoreError::OutOfRange(_))));
         assert!(matches!(s.read_plane(Axis::Y, 18, 0, 1), Err(StoreError::OutOfRange(_))));
         assert!(matches!(s.read_plane(Axis::Y, 0, 0, 2), Err(StoreError::OutOfRange(_))));
-        assert!(matches!(s.read_surface(60, 0), Err(StoreError::OutOfRange(_))));
-        assert!(matches!(s.read_surface(0, 2), Err(StoreError::OutOfRange(_))));
+        assert!(matches!(s.read_surface(60, 0, None), Err(StoreError::OutOfRange(_))));
+        assert!(matches!(s.read_surface(0, 2, None), Err(StoreError::OutOfRange(_))));
         assert!(matches!(s.read_static(StaticField::Vs, 2), Err(StoreError::OutOfRange(_))));
     }
 
@@ -1171,7 +1116,7 @@ mod tests {
         let peak = (0..60).map(|f| s.mag(node, f)).fold(0.0, f64::max);
         assert!((s.peak_mag[idx([40, 36, 20], 3, 4, 5)] - peak).abs() < 1e-12);
         let t = s.read_static(StaticField::PeakMag, 0).unwrap();
-        let (d, c) = codes(&t);
+        let (d, c) = t.buf.codes().unwrap();
         assert_eq!(d[idx([40, 36, 20], 3, 4, 5)], c.encode(peak as f32));
     }
 

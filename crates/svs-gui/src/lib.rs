@@ -1,6 +1,6 @@
 //! The window's UI: side panel, 3D-view
-//! interaction, the moment-rate plot and the time bar. Talks to the session only through
-//! [`SessionHandle`]; keeps only ephemeral UI state (hover, drag, selection), never a
+//! interaction, the moment-rate plot and the time bar. Talks to the session through the
+//! [`Engine`]; keeps only ephemeral UI state (hover, drag, selection), never a
 //! second copy of `ViewState`. Every user action becomes a session [`Command`], submitted
 //! once per frame as one batch with [`Origin::Gui`], so the HTTP API sees the GUI's changes
 //! and the GUI shows the API's on its next frame.
@@ -30,10 +30,11 @@ use glam::DVec3;
 use interact::{Face, Hit, Target};
 use std::sync::Arc;
 use svs_core::{Axis, Camera, Luts, SceneInfo};
+use svs_engine::Engine;
 use svs_render::overlay::{OverlayExtras, OverlayFlags};
 use svs_session::{
-    CameraPatch, Command, CommandBatch, Origin, SessionHandle, SlicePosition, SliceSpec, Snapshot,
-    Status, ViewPreset,
+    CameraPatch, Command, CommandBatch, Origin, SlicePosition, SliceSpec, Snapshot, Status,
+    ViewPreset,
 };
 
 /// What the host (eframe app in `svs view`, or a test) provides for the 3D view.
@@ -72,13 +73,6 @@ pub struct GuiOptions {
     pub extras: OverlayExtras,
 }
 
-/// What is selected (Delete removes it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Selection {
-    /// A free slice.
-    Slice(u32),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum DragMode {
     Orbit,
@@ -96,7 +90,7 @@ struct Drag {
 
 /// The GUI state and drawing.
 pub struct Gui {
-    session: Arc<dyn SessionHandle>,
+    session: Arc<Engine>,
     opts: GuiOptions,
     out: Vec<Command>,
     drag_cmd: Option<Command>,
@@ -105,7 +99,8 @@ pub struct Gui {
     /// The name of a clicked town or station, for the status line.
     place_note: Option<String>,
     readout: Option<String>,
-    selection: Option<Selection>,
+    /// The selected free slice (Delete removes it).
+    selection: Option<u32>,
     message: Option<String>,
     view_rect: Rect,
     view_px: [u32; 2],
@@ -119,7 +114,7 @@ pub struct Gui {
 
 impl Gui {
     /// A GUI over a session.
-    pub fn new(session: Arc<dyn SessionHandle>, opts: GuiOptions) -> Self {
+    pub fn new(session: Arc<Engine>, opts: GuiOptions) -> Self {
         Gui {
             session,
             opts,
@@ -143,7 +138,7 @@ impl Gui {
     }
 
     /// The session.
-    pub fn session(&self) -> &Arc<dyn SessionHandle> {
+    pub fn session(&self) -> &Arc<Engine> {
         &self.session
     }
 
@@ -157,8 +152,8 @@ impl Gui {
         self.view_px
     }
 
-    /// The selection.
-    pub fn selection(&self) -> Option<Selection> {
+    /// The selected free slice.
+    pub fn selection(&self) -> Option<u32> {
         self.selection
     }
 
@@ -262,7 +257,7 @@ impl Gui {
                     self.message = Some(m);
                 }
                 if let Some(&id) = applied.created.slices.last() {
-                    self.selection = Some(Selection::Slice(id));
+                    self.selection = Some(id);
                 }
             }
             Err(e) => self.message = Some(e.message.clone()),
@@ -324,11 +319,10 @@ impl Gui {
     }
 
     fn delete_selected(&mut self, snap: &Snapshot) {
-        match self.selection.take() {
-            Some(Selection::Slice(id)) if snap.state.slices.iter().any(|s| s.id == id) => {
-                self.push(Command::RemoveSlice { id });
-            }
-            _ => {}
+        if let Some(id) = self.selection.take()
+            && snap.state.slices.iter().any(|s| s.id == id)
+        {
+            self.push(Command::RemoveSlice { id });
         }
     }
 
@@ -431,7 +425,8 @@ impl Gui {
 
     fn interact(&mut self, ctx: &egui::Context, resp: &egui::Response, snap: &Snapshot) {
         let state = &snap.state;
-        let scene = self.session.scene().clone();
+        let session = self.session.clone();
+        let scene = session.scene();
         let (hover_pos, press_origin, pointer, shift) = ctx.input(|i| {
             (
                 i.pointer.hover_pos(),
@@ -445,14 +440,14 @@ impl Gui {
         if self.drag.is_none() {
             self.hover = if resp.hovered() {
                 hover_pos
-                    .and_then(|p| interact::hit_test(&scene, state, &self.ray_at(&state.camera, p)))
+                    .and_then(|p| interact::hit_test(scene, state, &self.ray_at(&state.camera, p)))
             } else {
                 None
             };
-            self.readout = self.hover.map(|h| self.describe(&scene, state, &h));
+            self.readout = self.hover.map(|h| self.describe(scene, state, &h));
             // A town or station marker under the pointer names itself.
             if resp.hovered()
-                && let Some(name) = hover_pos.and_then(|p| self.place_under(&scene, state, p))
+                && let Some(name) = hover_pos.and_then(|p| self.place_under(scene, state, p))
             {
                 self.readout = Some(name);
             }
@@ -497,7 +492,7 @@ impl Gui {
             && let Some(origin) = press_origin
         {
             let primary = resp.drag_started_by(egui::PointerButton::Primary);
-            let hit = interact::hit_test(&scene, state, &self.ray_at(&state.camera, origin));
+            let hit = interact::hit_test(scene, state, &self.ray_at(&state.camera, origin));
             let mode = match hit {
                 Some(h) if primary && !shift => match h.target {
                     Target::Face(face) => DragMode::Face { face, grab: h.point_km },
@@ -505,7 +500,7 @@ impl Gui {
                         let o = state.slices.iter().find(|s| s.id == id).map(|s| s.orientation);
                         match o.map(|o| interact::slice_normal(&o)) {
                             Some((normal, axis)) => {
-                                self.selection = Some(Selection::Slice(id));
+                                self.selection = Some(id);
                                 DragMode::Slice { id, grab: h.point_km, normal, axis }
                             }
                             None => DragMode::Orbit,
@@ -566,8 +561,8 @@ impl Gui {
                         });
                         self.readout = Some(format!(
                             "{}: {km:.2} km {}",
-                            face.name(),
-                            face.position_meaning()
+                            face.label(),
+                            interact::axis_meaning(face.axis())
                         ));
                     }
                 }
@@ -594,7 +589,7 @@ impl Gui {
 
         // Clicking a town or station marker shows its name in the status line.
         if resp.clicked_by(egui::PointerButton::Primary)
-            && let Some(name) = hover_pos.and_then(|p| self.place_under(&scene, state, p))
+            && let Some(name) = hover_pos.and_then(|p| self.place_under(scene, state, p))
         {
             self.message = Some(name.clone());
             self.place_note = Some(name);
@@ -622,7 +617,7 @@ impl Gui {
                     self.push(Command::AddSlice { spec, label: None });
                 }
             } else if let Target::Slice(id) = hit.target {
-                self.selection = Some(Selection::Slice(id));
+                self.selection = Some(id);
             }
         }
     }
@@ -631,9 +626,9 @@ impl Gui {
         match h.target {
             Target::Face(face) => format!(
                 "{}: {:.2} km {}",
-                face.name(),
+                face.label(),
                 interact::face_position_km(&scene.grid, &state.block, face),
-                face.position_meaning()
+                interact::axis_meaning(face.axis())
             ),
             Target::Slice(id) => {
                 let label = state.slices.iter().find(|s| s.id == id).map(|s| {
@@ -686,13 +681,6 @@ pub(crate) enum CameraPreset {
     AlongEast,
     /// Straight down, grid north up.
     Down,
-}
-
-/// The time of the frame nearest to `t` (s).
-pub(crate) fn nearest_frame(scene: &SceneInfo, t: f64) -> u32 {
-    let ts = &scene.frame_times_s;
-    (0..ts.len()).min_by(|&a, &b| (ts[a] - t).abs().total_cmp(&(ts[b] - t).abs())).unwrap_or(0)
-        as u32
 }
 
 /// The loading state of the 3D view (before the first frame): the store's name, a

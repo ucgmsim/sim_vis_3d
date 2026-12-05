@@ -236,10 +236,7 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
                 svs_gui::GuiOptions {
                     title: title.clone(),
                     luts: engine.luts().clone(),
-                    extras: svs_render::overlay::OverlayExtras::of(
-                        svs_session::SessionHandle::scene(&*engine),
-                        &time_aggregate,
-                    ),
+                    extras: svs_render::overlay::OverlayExtras::of(engine.scene(), &time_aggregate),
                 },
             );
             let host = EngineHost { engine, render: rs, texture: None };

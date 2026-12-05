@@ -23,11 +23,10 @@ pub use camera::{Camera, Projection, Ray};
 pub use colour::{Lut, Luts, Normaliser, Scale};
 pub use companding::Companding;
 pub use context::{Context, ContextLine, ContextSummary, LineKind, Place, PlaceKind};
-pub use geometry::{Axis, NodeGrid, PlanePose, SliceKind, Sw4Georef, pyramid_factors};
+pub use geometry::{Axis, NodeGrid, PlanePose, Sw4Georef, pyramid_factors};
 pub use rupture::{Isochrones, RuptureData, RuptureSegment};
 pub use scene::{
     DisplayDefaults, LevelInfo, MomentPair, RuptureSummary, SceneInfo, SegmentSummary,
-    StoreFingerprint,
 };
 pub use stack::{GridInfo, Part};
 pub use svs_schema::{DisplayKind, LutName};

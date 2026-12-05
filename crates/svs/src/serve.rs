@@ -1,5 +1,5 @@
 //! `svs serve`: the session with no window: open the store, headless device
-//! (`svs_engine::headless_gpu`), `Engine::start`, `svs_server::serve` on a 2-worker tokio
+//! (`GpuContext::shared_headless`), `Engine::start`, `svs_server::serve` on a 2-worker tokio
 //! runtime; print the URL, token and discovery file as one JSON line; stop cleanly on
 //! SIGINT/SIGTERM (discovery file removed).
 //!
@@ -100,7 +100,7 @@ pub(crate) fn run(args: ServeArgs) -> ExitCode {
     // Open the store while the device is created (each ~0.2 s at production scale).
     let (synthetic, path) = (args.synthetic, args.store.clone());
     let opening = std::thread::spawn(move || open_store(synthetic, path.as_deref()));
-    let gpu = match svs_engine::headless_gpu() {
+    let gpu = match svs_render::GpuContext::shared_headless() {
         Ok(g) => Some(g),
         Err(e) => {
             eprintln!("svs serve: no GPU adapter ({e}); screenshots will be 503 unavailable");

@@ -68,8 +68,9 @@ pub struct GridInfo {
 }
 
 impl GridInfo {
-    /// A one-grid scene's only grid (scene k = level-0 k).
-    pub fn single(
+    /// Grid 0 of `grid` (scene k = level-0 k; `n` and `k_offset` are set by the caller
+    /// for lower grids). `layer_depth_m` defaults to the nominal layer depths.
+    pub fn new(
         grid: NodeGrid,
         levels: Vec<LevelInfo>,
         volume_finest_level: u8,
@@ -101,6 +102,12 @@ impl GridInfo {
     /// Level-0 spacing (m).
     pub fn h_m(&self) -> f64 {
         self.grid.h_m[0]
+    }
+
+    /// Whether the grid stores `level` (a whole volume, or level 0's slab).
+    pub fn stores(&self, level: u8) -> bool {
+        usize::from(level) < self.levels.len()
+            && (level >= self.volume_finest_level || (level == 0 && self.level0_nk > 0))
     }
 
     /// Whether level 0 is stored for only the leading layers (a slab).
@@ -163,13 +170,7 @@ impl Part {
     /// Whether `level` may be drawn in this part: level 0 only where it is stored, never a
     /// level the grid lacks.
     pub fn allows(&self, g: &GridInfo, level: u8) -> bool {
-        if usize::from(level) >= g.levels.len() {
-            return false;
-        }
-        if level == 0 {
-            return if g.has_slab() { self.slab } else { g.level0_nk > 0 };
-        }
-        level >= g.volume_finest_level
+        g.stores(level) && (level > 0 || self.slab || !g.has_slab())
     }
 
     /// The level this part draws for a wanted level: the wanted one if allowed, else the
@@ -369,7 +370,7 @@ mod tests {
 
     fn grid(n: u8, h: f64, origin: [f64; 3], shape: [usize; 3], k_offset: usize) -> GridInfo {
         let g = NodeGrid::isotropic(h, origin, shape);
-        let mut info = GridInfo::single(g, LevelInfo::pyramid(&g), 0, shape[2], None, false);
+        let mut info = GridInfo::new(g, LevelInfo::pyramid(&g), 0, shape[2], None, false);
         info.n = n;
         info.k_offset = k_offset;
         info.depth_top_m = origin[2] - h;
@@ -424,7 +425,7 @@ mod tests {
         let d0: Vec<f32> = (0..4).map(|k| (-mean0 + 300.0 * k as f64) as f32).collect();
         let w0 = vec![1.0f32, 0.8, 0.6, 0.4];
         let top = Topography::new(g0n, e0.clone(), d0.clone(), w0).unwrap();
-        let mut g0 = GridInfo::single(
+        let mut g0 = GridInfo::new(
             g0n,
             LevelInfo::pyramid(&g0n),
             0,
@@ -442,7 +443,7 @@ mod tests {
         let e1: Vec<f32> = e0s.iter().map(|e| (alpha * (e - m0) - 1500.0) as f32).collect();
         let w1 = vec![1.0f32, 0.5, 0.0];
         let d1 = vec![1500.0, 2000.0, 2500.0];
-        let mut g1 = GridInfo::single(g1n, LevelInfo::pyramid(&g1n), 0, 3, Some(d1.clone()), true);
+        let mut g1 = GridInfo::new(g1n, LevelInfo::pyramid(&g1n), 0, 3, Some(d1.clone()), true);
         g1.n = 1;
         g1.k_offset = 4;
         g1.depth_top_m = 1300.0;

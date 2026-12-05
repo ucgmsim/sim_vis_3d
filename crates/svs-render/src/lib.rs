@@ -435,9 +435,6 @@ impl RenderTarget {
 /// names `ResidentView` without fields.
 #[derive(Debug, Clone, Default)]
 pub struct ResidentView {
-    /// The wavefield volume at the shown level for the shown frame ( the coarsest
-    /// level is always resident).
-    pub volume: Option<ResidentVolume>,
     /// Plane textures of axis slices, at any level. An axis slice uses the finest resident
     /// plane whose `slice_id` matches and whose `index` is the slice's level-0 index mapped
     /// to the plane's level ([`upload::plane_index_at_level`]), else the volume.
@@ -445,24 +442,26 @@ pub struct ResidentView {
     /// The free surface frame from the surface pyramid (dims `[ni_L, nj_L, 1]`, factors
     /// `[fi, fj, 1]` of level `L`); else the surface samples the volume's top layer.
     pub surface: Option<ResidentVolume>,
-    /// Static peak texture (`peak_mag` kind; codes).
-    pub peak: Option<ResidentStatic>,
-    /// Static Vs texture (f16).
-    pub vs: Option<ResidentStatic>,
     /// The stored full-resolution surface Vs (f16 `[ni, nj, 1]`, level 0); the top
     /// face samples it instead of the volume's Vs when present.
     pub surface_vs: Option<ResidentStatic>,
-    /// The grids below the top (multi-grid stores): their coarsest volume and
-    /// statics. The fields above are grid 0's.
+    /// Each shown grid's coarsest volume and statics, grid 0 first.
     pub grids: Vec<ResidentGrid>,
 }
 
-/// What is resident of one grid below the top.
-#[derive(Debug, Clone)]
+impl ResidentView {
+    /// What is resident of grid `g`.
+    pub fn grid(&self, g: u8) -> Option<&ResidentGrid> {
+        self.grids.iter().find(|r| r.grid == g)
+    }
+}
+
+/// What is resident of one grid.
+#[derive(Debug, Clone, Default)]
 pub struct ResidentGrid {
-    /// Grid number (≥ 1).
+    /// Grid number.
     pub grid: u8,
-    /// Its coarsest volume for the shown frame.
+    /// Its coarsest volume for the shown frame (always resident for grid 0).
     pub volume: Option<ResidentVolume>,
     /// Its static peak (codes).
     pub peak: Option<ResidentStatic>,
@@ -1060,16 +1059,12 @@ impl Renderer {
         self.scene.grid.level_grid([fi, fj, 1])
     }
 
-    fn display_uniform(&self, state: &ViewState, resident: &ResidentView) -> DisplayU {
-        self.display_uniform_of(state, &resident.peak, &resident.vs, 0)
-    }
-
     /// The display uniform with grid `grid`'s statics.
     fn display_uniform_of(
         &self,
         state: &ViewState,
-        peak: &Option<ResidentStatic>,
-        vs: &Option<ResidentStatic>,
+        peak: Option<&ResidentStatic>,
+        vs: Option<&ResidentStatic>,
         grid: u8,
     ) -> DisplayU {
         let scene = &self.scene;
@@ -1080,7 +1075,7 @@ impl Renderer {
             Some([p1, p99]) if p1 > 0.0 && p99 > p1 => (p1.log10(), 1.0 / (p99 / p1).log10(), true),
             _ => (0.0, 1.0, false),
         };
-        let stat = |s: &Option<ResidentStatic>| match s {
+        let stat = |s: Option<&ResidentStatic>| match s {
             Some(st) => (
                 rows_f32(upload::layout_affine(
                     &st.texture,
@@ -1113,7 +1108,7 @@ impl Renderer {
     /// slice is drawn as one piece per part of the scene it crosses (`svs_core::stack`),
     /// each sampling its own grid's plane or volume; vertical pieces are the slice's quad
     /// cut at the parts' shared boundary depth, so they meet on the same edge; a depth
-    /// slice lies in one part; a single-part scene draws one piece per slice.
+    /// slice lies in one part.
     fn slice_draws(
         &self,
         state: &ViewState,
@@ -1121,18 +1116,12 @@ impl Renderer {
         clips: &DrawClips,
     ) -> Vec<(SliceDraw, Vec<DVec3>)> {
         let grid = &self.scene.grid;
-        let grids = self.scene.grid_list();
+        let grids = &self.scene.grids;
         let parts = self.scene.parts();
-        let single = parts.len() == 1;
         let far = [-1e30f32, -1e30, -1e30, 0.0];
         let far_hi = [1e30f32, 1e30, 1e30, 0.0];
         let volume_source = |g: u8| {
-            let v = if g == 0 {
-                resident.volume.as_ref()
-            } else {
-                resident.grids.iter().find(|r| r.grid == g).and_then(|r| r.volume.as_ref())
-            };
-            v.map(|v| {
+            resident.grid(g).and_then(|r| r.volume.as_ref()).map(|v| {
                 let dims = upload::texture_dims(&v.texture);
                 let m = upload::level_affine(&self.flat_level_grid(g, v.level), dims);
                 (upload::layout_affine(&v.texture, m), v.companding, v.texture.clone())
@@ -1148,7 +1137,8 @@ impl Renderer {
                 SliceLayer::Relief => (3, 0.0),
             };
             {
-                let (axis, index) = geom::axis_of(&slice.orientation);
+                let (axis, index) = slice.orientation.axis_index();
+                let index = index as usize;
                 let index = index.min(grid.shape[axis.index()].saturating_sub(1));
                 if axis == Axis::Z && index == 0 {
                     depth_at_top = true;
@@ -1165,9 +1155,7 @@ impl Renderer {
                 let mut first = true;
                 for part in &parts {
                     let g = &grids[usize::from(part.grid)];
-                    let piece = if single {
-                        quad
-                    } else if axis == Axis::Z {
+                    let piece = if axis == Axis::Z {
                         // A depth slice lies in the first part whose range holds it.
                         let k = index as f64;
                         let owner = parts
@@ -1182,7 +1170,11 @@ impl Renderer {
                         if zt - zb <= 1e-12 {
                             continue;
                         }
-                        clip_quad(&quad, [[-1e30, -1e30, zb], [1e30, 1e30, zt]])
+                        if zb <= zq[0] && zt >= zq[1] {
+                            quad
+                        } else {
+                            clip_quad(&quad, [[-1e30, -1e30, zb], [1e30, 1e30, zt]])
+                        }
                     };
                     // The finest resident plane of this slice in this part whose level
                     // index matches.
@@ -1219,18 +1211,8 @@ impl Renderer {
                     // course with the slab's lateral detail (v0 clamped at its last layer
                     // z_L), faded out over one coarse cell; so the 200 m / 400 m boundary
                     // shows neither a step nor a flat band (vertical slices only).
-                    let volume_level = |gn: u8| {
-                        if gn == 0 {
-                            resident.volume.as_ref().map(|v| v.level)
-                        } else {
-                            resident
-                                .grids
-                                .iter()
-                                .find(|r| r.grid == gn)
-                                .and_then(|r| r.volume.as_ref())
-                                .map(|v| v.level)
-                        }
-                    };
+                    let volume_level =
+                        |gn: u8| resident.grid(gn).and_then(|r| r.volume.as_ref()).map(|v| v.level);
                     let blend = if axis != Axis::Z && g.has_slab() {
                         let slab_part = parts.iter().find(|q| q.grid == part.grid && q.slab);
                         let rest_part = parts.iter().find(|q| q.grid == part.grid && !q.slab);
@@ -1324,13 +1306,9 @@ impl Renderer {
         out
     }
 
-    /// The level grid of grid `grid` at `level` in the flat scene space (the
-    /// renderer's [`Self::level_grid`] for a single-grid scene).
+    /// The level grid of grid `grid` at `level` in the flat scene space.
     pub(crate) fn flat_level_grid(&self, grid: u8, level: u8) -> NodeGrid {
-        if self.scene.grids.len() <= 1 && grid == 0 {
-            return self.level_grid(level);
-        }
-        self.scene.grid_list()[usize::from(grid)].flat_level(&self.scene.grid, level)
+        self.scene.grids[usize::from(grid)].flat_level(&self.scene.grid, level)
     }
 
     /// Turn a draw into a displaced height-field mesh (no-op without relief).
@@ -1496,14 +1474,13 @@ impl Renderer {
             })
         };
         let frame_buf = uniform("svs frame", bytemuck::bytes_of(&frame_u));
-        let static_view = |s: &Option<ResidentStatic>| {
-            s.as_ref().map(|s| s.texture.create_view(&Default::default()))
-        };
+        let static_view =
+            |s: Option<&ResidentStatic>| s.map(|s| s.texture.create_view(&Default::default()));
         // Group 0 of one grid: the frame, its display uniform (its statics' affines) and
         // its static textures (one per grid drawn; grid 0's for everything else).
-        let make_group0 = |display_u: &DisplayU,
-                           peak: &Option<ResidentStatic>,
-                           vs: &Option<ResidentStatic>| {
+        let make_group0 = |grid: u8, vs: Option<&ResidentStatic>| {
+            let peak = resident.grid(grid).and_then(|r| r.peak.as_ref());
+            let display_u = &self.display_uniform_of(state, peak, vs, grid);
             let display_buf = uniform("svs display", bytemuck::bytes_of(display_u));
             let (peak_v, vs_v) = (static_view(peak), static_view(vs));
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1535,21 +1512,16 @@ impl Renderer {
                 ],
             })
         };
-        let display_u = self.display_uniform(state, resident);
-        let group0 = make_group0(&display_u, &resident.peak, &resident.vs);
+        let vs_of = |g: u8| resident.grid(g).and_then(|r| r.vs.as_ref());
+        let group0 = make_group0(0, vs_of(0));
         // The top face's statics with the surface Vs (its affine puts the surface at
         // k = 0 of a one-layer block).
-        let surface_group = resident.surface_vs.as_ref().map(|_| {
-            let u = self.display_uniform_of(state, &resident.peak, &resident.surface_vs, 0);
-            make_group0(&u, &resident.peak, &resident.surface_vs)
-        });
+        let surface_group = resident.surface_vs.as_ref().map(|s| make_group0(0, Some(s)));
         let lower_groups: Vec<(u8, wgpu::BindGroup)> = resident
             .grids
             .iter()
-            .map(|r| {
-                let u = self.display_uniform_of(state, &r.peak, &r.vs, r.grid);
-                (r.grid, make_group0(&u, &r.peak, &r.vs))
-            })
+            .filter(|r| r.grid > 0)
+            .map(|r| (r.grid, make_group0(r.grid, r.vs.as_ref())))
             .collect();
 
         // The relief mesh resolution of this frame, from the screen.

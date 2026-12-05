@@ -27,19 +27,6 @@ pub const HEADER_ADAPTER: &str = "X-Svs-Adapter";
 /// `"api"`.
 pub const HEADER_CLIENT: &str = "X-Svs-Client";
 
-/// Encoding of numeric responses (`format=`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DataFormat {
-    /// JSON (default).
-    #[default]
-    Json,
-    /// CSV (moment rate).
-    Csv,
-    /// NumPy `.npy` v1.0, little-endian, C order.
-    Npy,
-}
-
 /// Whether a request waits for readiness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -163,7 +150,7 @@ impl GridSummary {
     /// The `/info` summary of each grid of a scene.
     pub fn of_scene(scene: &svs_core::SceneInfo) -> Vec<GridSummary> {
         scene
-            .grid_list()
+            .grids
             .iter()
             .map(|g| GridSummary {
                 grid: g.n,
@@ -307,14 +294,10 @@ pub struct WaitResponse {
 
 /// `GET /moment-rate` query.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[allow(missing_docs)]
 pub struct MomentRateQuery {
+    /// Response encoding; only `json` is served.
     #[serde(default)]
-    pub t0: Option<f64>,
-    #[serde(default)]
-    pub t1: Option<f64>,
-    #[serde(default)]
-    pub format: Option<DataFormat>,
+    pub format: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -403,4 +386,18 @@ pub struct DiscoveryFile {
     pub store: String,
     /// Start time, RFC 3339 UTC.
     pub started_utc: String,
+}
+
+/// The moment-rate curve (`GET /moment-rate`):
+/// `{"time_s", "rate_nm_s", "m0_nm", "units": "N m/s"}`. Time may be negative.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MomentRate {
+    /// Sample times (s).
+    pub time_s: Vec<f64>,
+    /// Moment rate (N m/s).
+    pub rate_nm_s: Vec<f64>,
+    /// Seismic moment with SW4's rigidity (N m).
+    pub m0_nm: f64,
+    /// `"N m/s"`.
+    pub units: String,
 }

@@ -9,7 +9,6 @@ use common::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use svs_session::SessionHandle;
 
 /// Aborts the process (a hang turned into a failure) unless dropped within `limit`;
 /// dropping it while unwinding counts.

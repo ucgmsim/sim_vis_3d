@@ -4,7 +4,7 @@
 
 use crate::command::Origin;
 use serde::{Deserialize, Serialize};
-use svs_core::{Camera, DisplayKind, Scale, SceneInfo};
+use svs_core::{Axis, Camera, DisplayKind, Scale, SceneInfo};
 
 /// The authoritative view of a session. Changed only by [`crate::reduce`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,20 +69,20 @@ impl ViewState {
     /// hypocentre (or the domain centre). Positions clamp to the grid; ids are 1 (depth),
     /// 2 (E–W), 3 (N–S).
     pub fn with_sections(scene: &SceneInfo) -> ViewState {
-        use crate::geom::{self, AxisKind};
+        use crate::geom;
         let through = scene
             .rupture
             .as_ref()
             .map(|r| r.hypocentre_km)
             .filter(|p| p.iter().all(|x| x.is_finite()))
             .unwrap_or_else(|| geom::domain_centre_km(scene));
-        let place = |kind: AxisKind, km: f64| {
-            kind.orientation(geom::index_from_user(scene, kind, km).map_or(0, |s| s.index))
+        let place = |axis: Axis, km: f64| {
+            Orientation::at(axis, geom::index_from_user(scene, axis, km).map_or(0, |s| s.index))
         };
         let orientations = [
-            place(AxisKind::Depth, INITIAL_DEPTH_KM),
-            place(AxisKind::EastWest, through[1]),
-            place(AxisKind::NorthSouth, through[0]),
+            place(Axis::Z, INITIAL_DEPTH_KM),
+            place(Axis::X, through[1]),
+            place(Axis::Y, through[0]),
         ];
         let mut s = ViewState::default();
         for o in orientations {
@@ -197,6 +197,26 @@ pub enum Orientation {
     },
 }
 
+impl Orientation {
+    /// The axis slice normal to `axis` at level-0 `index`.
+    pub fn at(axis: Axis, index: u32) -> Orientation {
+        match axis {
+            Axis::Z => Orientation::Depth { k: index },
+            Axis::X => Orientation::EastWest { i: index },
+            Axis::Y => Orientation::NorthSouth { j: index },
+        }
+    }
+
+    /// Normal axis and level-0 index.
+    pub fn axis_index(&self) -> (Axis, u32) {
+        match *self {
+            Orientation::Depth { k } => (Axis::Z, k),
+            Orientation::EastWest { i } => (Axis::X, i),
+            Orientation::NorthSouth { j } => (Axis::Y, j),
+        }
+    }
+}
+
 /// What a slice shows. Blending happens inside one shader (no coplanar quads).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -223,73 +243,109 @@ impl SliceLayer {
     }
 }
 
-/// Layer visibility.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Layers {
+/// Declares [`Layers`], [`LayersPatch`] and [`LAYER_TABLE`] from one list of
+/// `field = default, GUI label, GUI group;`.
+macro_rules! layers {
+    ($($(#[$m:meta])* $name:ident = $default:literal, $label:literal, $group:ident;)*) => {
+        /// Layer visibility.
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields, default)]
+        pub struct Layers {
+            $($(#[$m])* pub $name: bool,)*
+        }
+
+        impl Default for Layers {
+            fn default() -> Self {
+                Layers { $($name: $default,)* }
+            }
+        }
+
+        /// Partial [`Layers`]: only present fields change.
+        #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields, default)]
+        #[allow(missing_docs)]
+        pub struct LayersPatch {
+            $(#[serde(skip_serializing_if = "Option::is_none")] pub $name: Option<bool>,)*
+        }
+
+        impl LayersPatch {
+            /// Sets the present fields in `l`.
+            pub fn apply(&self, l: &mut Layers) {
+                $(if let Some(v) = self.$name { l.$name = v; })*
+            }
+        }
+
+        /// Every layer in field order, for the GUI's checkboxes.
+        pub const LAYER_TABLE: &[LayerRow] = &[$(LayerRow {
+            label: $label,
+            group: LayerGroup::$group,
+            get: |l| l.$name,
+            set: |p, v| p.$name = Some(v),
+        },)*];
+    };
+}
+
+layers! {
     /// Free surface.
-    pub surface: bool,
+    surface = true, "surface", Scene;
     /// Rupture mesh.
-    pub rupture: bool,
+    rupture = true, "rupture", Scene;
     /// Hypocentre star.
-    pub hypocentre: bool,
+    hypocentre = true, "hypocentre", Scene;
     /// Rupture isochrones.
-    pub isochrones: bool,
+    isochrones = false, "isochrones", Scene;
     /// Domain box.
-    pub domain_box: bool,
+    domain_box = true, "box", Scene;
     /// Compass overlay.
-    pub compass: bool,
+    compass = true, "compass", Scene;
     /// Colour bar overlay.
-    pub colour_bar: bool,
+    colour_bar = true, "colour bar", Scene;
     /// Slice labels.
-    pub labels: bool,
-    /// town markers and labels.
-    pub towns: bool,
-    /// seismic station markers and labels.
-    pub stations: bool,
-    /// lake outlines.
-    pub lakes: bool,
-    /// coastline.
-    pub coast: bool,
-    /// rivers.
-    pub rivers: bool,
-    /// roads.
-    pub roads: bool,
-    /// named basin outlines.
-    pub basins: bool,
-    /// light outlines of each grid's depth range (multi-grid stores only).
+    labels = true, "labels", Scene;
+    /// Town markers and labels.
+    towns = true, "towns", Context;
+    /// Seismic station markers and labels.
+    stations = true, "stations", Context;
+    /// Lake outlines.
+    lakes = true, "lakes", Context;
+    /// Coastline.
+    coast = true, "coast", Context;
+    /// Rivers.
+    rivers = false, "rivers", Context;
+    /// Roads.
+    roads = false, "roads", Context;
+    /// Named basin outlines.
+    basins = true, "basins", Context;
+    /// Light outlines of each grid's depth range (multi-grid stores only).
     /// Omitted from JSON when on (the default).
     #[serde(skip_serializing_if = "is_true")]
-    pub grid_outlines: bool,
+    grid_outlines = true, "grid outlines", Context;
+}
+
+/// Which GUI panel a layer's checkbox is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerGroup {
+    /// The scene layers.
+    Scene,
+    /// The geographic context panel.
+    Context,
+}
+
+/// One row of [`LAYER_TABLE`].
+#[derive(Clone, Copy)]
+pub struct LayerRow {
+    /// Checkbox label.
+    pub label: &'static str,
+    /// Panel.
+    pub group: LayerGroup,
+    /// The layer's value in a state.
+    pub get: fn(&Layers) -> bool,
+    /// Sets the layer in a patch.
+    pub set: fn(&mut LayersPatch, bool),
 }
 
 fn is_true(v: &bool) -> bool {
     *v
-}
-
-impl Default for Layers {
-    /// Surface, rupture, hypocentre, domain box, compass, colour bar, labels and most
-    /// context layers on; isochrones, rivers and roads off.
-    fn default() -> Self {
-        Layers {
-            surface: true,
-            rupture: true,
-            hypocentre: true,
-            isochrones: false,
-            domain_box: true,
-            compass: true,
-            colour_bar: true,
-            labels: true,
-            towns: true,
-            stations: true,
-            lakes: true,
-            coast: true,
-            rivers: false,
-            roads: false,
-            basins: true,
-            grid_outlines: true,
-        }
-    }
 }
 
 impl Layers {
@@ -435,31 +491,6 @@ impl BlockState {
             let hi = self.cuts[a][1].min(last);
             [self.cuts[a][0].min(hi), hi]
         })
-    }
-}
-
-/// Which family of block faces a cut moves, in the slice kinds' terms: `depth`
-/// moves the top/bottom faces (k), `east_west` the faces at fixed i (positions are world
-/// Y, as for E–W sections), `north_south` the faces at fixed j (world X).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CutAxis {
-    /// k: top (lo) and bottom (hi) faces.
-    Depth,
-    /// i: the faces at fixed i.
-    EastWest,
-    /// j: the faces at fixed j.
-    NorthSouth,
-}
-
-impl CutAxis {
-    /// Index of the axis in `[i, j, k]`.
-    pub fn ijk(self) -> usize {
-        match self {
-            CutAxis::EastWest => 0,
-            CutAxis::NorthSouth => 1,
-            CutAxis::Depth => 2,
-        }
     }
 }
 

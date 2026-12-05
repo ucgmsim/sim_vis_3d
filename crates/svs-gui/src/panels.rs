@@ -3,13 +3,13 @@
 //! with its time cursor and the time bar.
 
 use crate::interact::{self, Face};
-use crate::{CameraPreset, Gui, Selection};
+use crate::{CameraPreset, Gui};
 use egui::{Color32, RichText};
 use std::sync::Arc;
 use std::time::Instant;
 use svs_session::{
-    CameraPatch, Command, DisplayPatch, LayersPatch, MomentRate, Origin, SliceLayer, SlicePosition,
-    Snapshot, Status,
+    CameraPatch, Command, DisplayPatch, LAYER_TABLE, LayerGroup, Layers, LayersPatch, MomentRate,
+    Origin, SliceLayer, SlicePosition, Snapshot, Status,
 };
 
 /// Presented frames per second, from `FrameStats::presented` over the last second.
@@ -72,7 +72,8 @@ impl Gui {
 
     pub(crate) fn side_panel(&mut self, ui: &mut egui::Ui, snap: &Snapshot, status: &Status) {
         let state = &snap.state;
-        let scene = self.session.scene().clone();
+        let session = self.session.clone();
+        let scene = session.scene();
 
         egui::CollapsingHeader::new("Layers").default_open(true).show(ui, |ui| {
             let fl = state.display.face_layer;
@@ -118,58 +119,15 @@ impl Gui {
                     });
                 }
             }
-            let l = &state.layers;
-            let mut patch = LayersPatch::default();
-            let mut any = false;
-            let mut toggle = |ui: &mut egui::Ui, v: bool, name: &str, set: &mut Option<bool>| {
-                let mut x = v;
-                if ui.checkbox(&mut x, name).changed() {
-                    *set = Some(x);
-                    any = true;
-                }
-            };
-            ui.horizontal_wrapped(|ui| {
-                toggle(ui, l.rupture, "rupture", &mut patch.rupture);
-                toggle(ui, l.hypocentre, "hypocentre", &mut patch.hypocentre);
-                toggle(ui, l.isochrones, "isochrones", &mut patch.isochrones);
-                toggle(ui, l.surface, "surface", &mut patch.surface);
-                toggle(ui, l.domain_box, "box", &mut patch.domain_box);
-                toggle(ui, l.compass, "compass", &mut patch.compass);
-                toggle(ui, l.colour_bar, "colour bar", &mut patch.colour_bar);
-                toggle(ui, l.labels, "labels", &mut patch.labels);
-            });
-            if any {
-                self.out.push(Command::SetLayers { layers: patch });
-            }
+            ui.horizontal_wrapped(|ui| self.layer_toggles(ui, &state.layers, LayerGroup::Scene));
         });
 
         // Geographic context layers and the label density.
         if scene.context.is_some() {
             egui::CollapsingHeader::new("Context").default_open(true).show(ui, |ui| {
-                let l = &state.layers;
-                let mut patch = LayersPatch::default();
-                let mut any = false;
-                let mut toggle =
-                    |ui: &mut egui::Ui, v: bool, name: &str, set: &mut Option<bool>| {
-                        let mut x = v;
-                        if ui.checkbox(&mut x, name).changed() {
-                            *set = Some(x);
-                            any = true;
-                        }
-                    };
                 ui.horizontal_wrapped(|ui| {
-                    toggle(ui, l.towns, "towns", &mut patch.towns);
-                    toggle(ui, l.stations, "stations", &mut patch.stations);
-                    toggle(ui, l.lakes, "lakes", &mut patch.lakes);
-                    toggle(ui, l.coast, "coast", &mut patch.coast);
-                    toggle(ui, l.rivers, "rivers", &mut patch.rivers);
-                    toggle(ui, l.roads, "roads", &mut patch.roads);
-                    toggle(ui, l.basins, "basins", &mut patch.basins);
-                    toggle(ui, l.grid_outlines, "grid outlines", &mut patch.grid_outlines);
+                    self.layer_toggles(ui, &state.layers, LayerGroup::Context)
                 });
-                if any {
-                    self.out.push(Command::SetLayers { layers: patch });
-                }
                 let mut d = state.display.label_density;
                 if ui.add(egui::Slider::new(&mut d, 0.0..=2.0).text("label density")).changed() {
                     self.out.push(Command::SetDisplay {
@@ -181,7 +139,7 @@ impl Gui {
 
         egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| {
             let d = &state.display;
-            let (wave, _) = svs_render::wave_normalisers(&scene, state);
+            let (wave, _) = svs_render::wave_normalisers(scene, state);
             let mut vmax = wave.vmax;
             if ui.add(log_drag(&mut vmax, 1e-6, 100.0).text("vmax (m/s)")).changed() {
                 self.out.push(Command::SetDisplay {
@@ -209,7 +167,7 @@ impl Gui {
             egui::Grid::new("cuts").num_columns(2).show(ui, |ui| {
                 for face in Face::ALL {
                     let mut km = interact::face_position_km(&scene.grid, &state.block, face);
-                    ui.label(format!("{} ({})", face.name(), face.position_meaning()));
+                    ui.label(format!("{} ({})", face.label(), interact::axis_meaning(face.axis())));
                     let speed = scene.grid.h_m[face.axis().index()] / 1000.0 / 4.0;
                     if ui
                         .add(
@@ -248,13 +206,13 @@ impl Gui {
                             self.out.push(Command::SetSliceVisible { id: s.id, visible: vis });
                         }
                         let name = s.label.clone().unwrap_or_else(|| format!("slice {}", s.id));
-                        let sel = self.selection == Some(Selection::Slice(s.id));
+                        let sel = self.selection == Some(s.id);
                         if ui.selectable_label(sel, name).clicked() {
-                            self.selection = Some(Selection::Slice(s.id));
+                            self.selection = Some(s.id);
                         }
                         {
-                            let (axis, index) = svs_render::geom::axis_of(&s.orientation);
-                            let mut km = scene.grid.user_position_km(axis, index);
+                            let (axis, index) = s.orientation.axis_index();
+                            let mut km = scene.grid.user_position_km(axis, index as usize);
                             let speed = scene.grid.h_m[axis.index()] / 1000.0 / 4.0;
                             if ui
                                 .add(
@@ -342,6 +300,22 @@ impl Gui {
         });
     }
 
+    /// A checkbox per layer of `group`; one `set_layers` for whatever changed.
+    fn layer_toggles(&mut self, ui: &mut egui::Ui, layers: &Layers, group: LayerGroup) {
+        let mut patch = LayersPatch::default();
+        let mut any = false;
+        for row in LAYER_TABLE.iter().filter(|r| r.group == group) {
+            let mut on = (row.get)(layers);
+            if ui.checkbox(&mut on, row.label).changed() {
+                (row.set)(&mut patch, on);
+                any = true;
+            }
+        }
+        if any {
+            self.out.push(Command::SetLayers { layers: patch });
+        }
+    }
+
     pub(crate) fn time_bar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let t = &snap.state.time;
         let nt = self.session.scene().nt().max(1) as u32;
@@ -424,7 +398,7 @@ impl Gui {
             && let Some(pos) = r.interact_pointer_pos()
         {
             let t = resp.transform.value_from_position(pos).x;
-            let frame = crate::nearest_frame(self.session.scene(), t);
+            let frame = svs_session::frame_of_time(self.session.scene(), t).map_or(0, |s| s.index);
             if frame != state.time.frame {
                 self.drag_cmd = Some(Command::SetFrame { frame });
             }

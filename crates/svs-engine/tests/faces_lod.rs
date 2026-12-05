@@ -265,7 +265,7 @@ fn level_selection_at_production_dimensions() {
         .map(|(l, &f)| LevelInfo::of(&grid, l as u8, f))
         .collect();
     scene.volume_finest_level = 0;
-    scene.grids.clear();
+    scene.grids = vec![svs_core::GridInfo::new(grid, scene.levels.clone(), 0, 18, None, false)];
     scene.topography = None;
     let state = svs_session::ViewState::initial(&scene);
     let p = svs_engine::plan(&scene, &state, [1920, 1080]);

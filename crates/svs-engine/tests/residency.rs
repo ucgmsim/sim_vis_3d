@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use svs_core::Axis;
 use svs_engine::{Source, values_of};
-use svs_session::{Command, SessionHandle, SliceSpec};
+use svs_session::{Command, SliceSpec};
 
 /// A camera from the south-west (the initial one): faces i = lo, j = lo and the top.
 #[test]
@@ -74,7 +74,7 @@ fn back_faces_and_hidden_slices_are_never_requested() {
     submit(
         &e,
         vec![Command::SetCut {
-            axis: svs_session::CutAxis::Depth,
+            axis: svs_session::Axis::Z,
             side: svs_session::CutSide::Lo,
             to: svs_session::SlicePosition::Index(5),
         }],
@@ -255,7 +255,7 @@ fn absent_volume_levels_are_never_requested() {
     let views = [
         vec![Command::AddSlice { spec: SliceSpec::Depth { depth_km: 2.0 }, label: None }],
         vec![Command::SetCut {
-            axis: svs_session::CutAxis::Depth,
+            axis: svs_session::Axis::Z,
             side: svs_session::CutSide::Lo,
             to: svs_session::SlicePosition::Index(5),
         }],

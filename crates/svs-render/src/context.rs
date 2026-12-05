@@ -11,7 +11,7 @@
 //! mesh's own lattice ([`Ground`]), never dipping under a mesh triangle.
 
 use crate::geom;
-use glam::{DVec3, DVec4};
+use glam::DVec3;
 use svs_core::context::{Context, LineKind, Place, PlaceKind};
 use svs_core::{Axis, Camera, Projection, SceneInfo, Topography};
 use svs_session::{CONTEXT_LABEL_CAP, Layers, ViewState};
@@ -319,9 +319,9 @@ pub(crate) fn visible_places<'c>(
 /// Projects true-km world points to pixels (the [`Camera::project`] convention), with
 /// the camera's matrices computed once.
 pub struct Projector {
-    view_proj: glam::DMat4,
+    m: svs_core::camera::CameraMatrices,
     ve: f64,
-    size: [f64; 2],
+    size: [u32; 2],
     eye_km: DVec3,
     /// Unit direction towards the eye in the true frame (orthographic cameras).
     to_eye_true: Option<DVec3>,
@@ -337,24 +337,12 @@ impl Projector {
             Projection::Orthographic { .. } => Some(DVec3::new(-f.x, -f.y, -f.z / ve).normalize()),
             Projection::Perspective { .. } => None,
         };
-        Projector {
-            view_proj: m.view_proj,
-            ve,
-            size: [f64::from(size[0].max(1)), f64::from(size[1].max(1))],
-            eye_km: camera.eye_km(),
-            to_eye_true,
-        }
+        Projector { m, ve, size, eye_km: camera.eye_km(), to_eye_true }
     }
 
     /// Pixel of a world point and whether it is in front of the camera.
     pub fn px(&self, p: DVec3) -> ([f64; 2], bool) {
-        let c = self.view_proj * DVec4::new(p.x, p.y, p.z * self.ve, 1.0);
-        let ndc = c.truncate() / c.w;
-        let [w, h] = self.size;
-        (
-            [(ndc.x + 1.0) * 0.5 * w - 0.5, (1.0 - ndc.y) * 0.5 * h - 0.5],
-            c.w > 0.0 && (0.0..=1.0).contains(&ndc.z),
-        )
+        self.m.pixel_of(self.size, DVec3::new(p.x, p.y, p.z * self.ve))
     }
 
     /// Whether `p` (on the ground) is hidden from the eye by the ground inside `clip`:

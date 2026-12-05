@@ -2,8 +2,7 @@
 //! ("grid, levels, frame times, display defaults").
 //!
 //! The design names `SceneInfo` without fields. It holds exactly what the pure reducer
-//! needs (index clamping, time snapping, initial state, defaults, fingerprint matching for
-//! `LoadView`) plus what `GET /info` reports. The engine builds it once from the
+//! needs (index clamping, time snapping, initial state, defaults) plus what `GET /info` reports. The engine builds it once from the
 //! store (`svs_store::scene_info`). All types here serialise, so `/info` can embed them.
 
 use crate::DisplayKind;
@@ -16,8 +15,6 @@ use std::collections::BTreeMap;
 pub struct SceneInfo {
     /// Store path as opened.
     pub store_path: String,
-    /// Identity of the store's data, for saved views.
-    pub fingerprint: StoreFingerprint,
     /// Root attribute `format_version`.
     pub format_version: u32,
     /// Level-0 node grid.
@@ -59,33 +56,13 @@ pub struct SceneInfo {
     /// Counts and attribution of the context, for `/info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_summary: Option<crate::context::ContextSummary>,
-    /// The grids, top first ([`crate::stack`]). For a multi-grid
+    /// The grids, top first ([`crate::stack`]); at least one. For a multi-grid
     /// store `grid` is the stacked scene grid ([`crate::stack::scene_grid`]) and `levels`
-    /// describe grid 0. Empty means one grid described by `grid`, `levels` and
-    /// `volume_finest_level` without a slab ([`SceneInfo::grid_list`]).
-    #[serde(default)]
+    /// describe grid 0.
     pub grids: Vec<crate::stack::GridInfo>,
 }
 
 impl SceneInfo {
-    /// The grids, top first; one grid derived from `grid`, `levels` and
-    /// `volume_finest_level` when `grids` is empty.
-    pub fn grid_list(&self) -> std::borrow::Cow<'_, [crate::stack::GridInfo]> {
-        if self.grids.is_empty() {
-            let g = crate::stack::GridInfo::single(
-                self.grid,
-                self.levels.clone(),
-                self.volume_finest_level,
-                if self.volume_finest_level == 0 { self.grid.shape[2] } else { 0 },
-                None,
-                self.curvilinear,
-            );
-            std::borrow::Cow::Owned(vec![g])
-        } else {
-            std::borrow::Cow::Borrowed(&self.grids)
-        }
-    }
-
     /// Whether the store has more than one grid.
     pub fn multi_grid(&self) -> bool {
         self.grids.len() > 1
@@ -93,7 +70,7 @@ impl SceneInfo {
 
     /// The scene's parts, top down ([`crate::stack::parts`]).
     pub fn parts(&self) -> Vec<crate::stack::Part> {
-        crate::stack::parts(&self.grid_list())
+        crate::stack::parts(&self.grids)
     }
 
     /// Number of frames.
@@ -114,7 +91,7 @@ impl SceneInfo {
         let (v, s) = (self.volume_spacing_m(), self.grid.h_m[0]);
         // Grids and the level-0 slab, e.g. "volume 200 m to 2.9 km, 400 m below,
         // surface 200 m" or "3 grids 200/400/800 m to 5.8 km, surface 200 m".
-        let grids = self.grid_list();
+        let grids = &self.grids;
         if grids.len() > 1 {
             let hs: Vec<String> = grids
                 .iter()
@@ -185,38 +162,6 @@ pub struct DisplayDefaults {
     pub vmax: BTreeMap<DisplayKind, f64>,
     /// `surface_{kind}_vmax`.
     pub surface_vmax: BTreeMap<DisplayKind, f64>,
-}
-
-/// Identity of a store's data. Matching uses (`ssi_header_sha256`, `shape`,
-/// `h_m`, `nt`); `path` and `format_version` are informational.
-///
-/// Defined here (re-exported by svs-session) because `SceneInfo` carries the open
-/// store's fingerprint for the reducer's `LoadView` matching.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StoreFingerprint {
-    /// Store path (informational).
-    pub path: String,
-    /// Format version (informational).
-    pub format_version: u32,
-    /// Root attribute `ssi_header_sha256`.
-    pub ssi_header_sha256: String,
-    /// Level-0 shape (ni, nj, nk).
-    pub shape: [u32; 3],
-    /// Node spacing (m).
-    pub h_m: f64,
-    /// Number of frames.
-    pub nt: u32,
-}
-
-impl StoreFingerprint {
-    /// Whether two fingerprints name the same data.
-    pub fn matches(&self, other: &StoreFingerprint) -> bool {
-        self.ssi_header_sha256 == other.ssi_header_sha256
-            && self.shape == other.shape
-            && self.h_m == other.h_m
-            && self.nt == other.nt
-    }
 }
 
 /// Rupture summary for `/info`, `/rupture` and the reducer.

@@ -1,96 +1,12 @@
-//! 3D-view geometry for the mouse: the visible faces of the cut
-//! block, ray hits on faces and free slices, the closest point of the pointer ray to a
-//! drag axis, and the camera moves (orbit, pan, zoom towards the cursor). Pure f64 code
-//! in world km, testable without a window.
-//!
-//! The faces repeat `svs_engine::visible_faces`' rule (the engine is not a dependency of
-//! this crate): a face is visible when its outward normal points at the eye
-//! (orthographic: against the view direction) by more than [`FRONT_EPS`]. The block box runs
-//! between node positions, as the engine clips its faces.
+//! 3D-view geometry for the mouse: ray hits on the block's visible faces and free slices,
+//! the closest point of the pointer ray to a drag axis, and the camera moves (orbit, pan,
+//! zoom towards the cursor). Pure f64 code in world km, testable without a window.
 
 use glam::DVec3;
 use svs_core::{Axis, Camera, NodeGrid, Projection, Ray, SceneInfo};
+pub use svs_engine::{Face, visible_faces};
 use svs_render::geom;
-use svs_session::{BlockState, CutAxis, CutSide, Orientation, ViewState};
-
-/// As `svs_engine::FRONT_EPS`.
-pub const FRONT_EPS: f64 = 1e-9;
-
-/// One of the six block faces (as `svs_engine::Face`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Face {
-    /// i = lo (outward −Y, grid south).
-    ILo,
-    /// i = hi (outward +Y, grid north).
-    IHi,
-    /// j = lo (outward −X, grid west).
-    JLo,
-    /// j = hi (outward +X, grid east).
-    JHi,
-    /// k = lo, the top (outward +Z).
-    Top,
-    /// k = hi, the bottom (outward −Z).
-    Bottom,
-}
-
-impl Face {
-    /// All faces.
-    pub const ALL: [Face; 6] =
-        [Face::ILo, Face::IHi, Face::JLo, Face::JHi, Face::Top, Face::Bottom];
-
-    /// The face's normal axis.
-    pub fn axis(self) -> Axis {
-        match self {
-            Face::ILo | Face::IHi => Axis::X,
-            Face::JLo | Face::JHi => Axis::Y,
-            Face::Top | Face::Bottom => Axis::Z,
-        }
-    }
-
-    /// Whether the face sits at the high index end.
-    pub fn is_hi(self) -> bool {
-        matches!(self, Face::IHi | Face::JHi | Face::Bottom)
-    }
-
-    /// The `set_cut` axis and side that move this face.
-    pub fn cut(self) -> (CutAxis, CutSide) {
-        let axis = match self.axis() {
-            Axis::X => CutAxis::EastWest,
-            Axis::Y => CutAxis::NorthSouth,
-            Axis::Z => CutAxis::Depth,
-        };
-        (axis, if self.is_hi() { CutSide::Hi } else { CutSide::Lo })
-    }
-
-    /// Outward unit normal (world).
-    pub fn outward_normal(self) -> DVec3 {
-        match self {
-            Face::ILo => DVec3::NEG_Y,
-            Face::IHi => DVec3::Y,
-            Face::JLo => DVec3::NEG_X,
-            Face::JHi => DVec3::X,
-            Face::Top => DVec3::Z,
-            Face::Bottom => DVec3::NEG_Z,
-        }
-    }
-
-    /// Name in the GUI ("north face", ...; grid directions).
-    pub fn name(self) -> &'static str {
-        match self {
-            Face::ILo => "south face",
-            Face::IHi => "north face",
-            Face::JLo => "west face",
-            Face::JHi => "east face",
-            Face::Top => "top face",
-            Face::Bottom => "bottom face",
-        }
-    }
-
-    /// What the face's position means ("grid north", "grid east", "depth").
-    pub(crate) fn position_meaning(self) -> &'static str {
-        axis_meaning(self.axis())
-    }
-}
+use svs_session::{BlockState, Orientation, ViewState};
 
 /// What an axis plane's user position means (§3).
 pub(crate) fn axis_meaning(axis: Axis) -> &'static str {
@@ -118,61 +34,11 @@ pub fn user_position_of(axis: Axis, p: DVec3) -> f64 {
     if axis == Axis::Z { -v } else { v }
 }
 
-/// The block box between node positions: `(lo, hi)` world km and the clamped cuts.
-pub(crate) fn block_box(grid: &NodeGrid, block: &BlockState) -> (DVec3, DVec3, [[u32; 2]; 3]) {
-    let cuts = block.clamped(grid.shape);
-    let a = grid.node_world_km(cuts.map(|c| c[0] as usize));
-    let b = grid.node_world_km(cuts.map(|c| c[1] as usize));
-    (a.min(b), a.max(b), cuts)
-}
-
 /// The user position (km) of a face of the block.
 pub fn face_position_km(grid: &NodeGrid, block: &BlockState, face: Face) -> f64 {
     let cuts = block.clamped(grid.shape);
     let a = face.axis();
     grid.user_position_km(a, cuts[a.index()][usize::from(face.is_hi())] as usize)
-}
-
-/// A visible face: which, and its rectangle (world km, corner order around the edge).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VisibleFace {
-    /// Which face.
-    pub face: Face,
-    /// Corners.
-    pub corners: [DVec3; 4],
-}
-
-/// The faces of the cut block that point at the camera (at most three).
-pub fn visible_faces(grid: &NodeGrid, block: &BlockState, camera: &Camera) -> Vec<VisibleFace> {
-    let (lo, hi, _) = block_box(grid, block);
-    let eye = camera.eye_km();
-    let (_, _, forward) = camera.basis();
-    let ortho = matches!(camera.projection, Projection::Orthographic { .. });
-    Face::ALL
-        .into_iter()
-        .filter_map(|face| {
-            let n = face.outward_normal();
-            let p = if n.x + n.y + n.z > 0.0 { hi } else { lo };
-            let facing = if ortho { -forward.dot(n) } else { (eye - p).dot(n) };
-            (facing > FRONT_EPS).then(|| VisibleFace { face, corners: face_corners(face, lo, hi) })
-        })
-        .collect()
-}
-
-fn face_corners(face: Face, lo: DVec3, hi: DVec3) -> [DVec3; 4] {
-    let n = face.outward_normal();
-    let a = face.axis();
-    let c = world_component(a);
-    let fixed = if n[c] > 0.0 { hi[c] } else { lo[c] };
-    let free: Vec<usize> = (0..3).filter(|&k| k != c).collect();
-    let corner = |s: bool, t: bool| {
-        let mut p = lo;
-        p[c] = fixed;
-        p[free[0]] = if s { hi[free[0]] } else { lo[free[0]] };
-        p[free[1]] = if t { hi[free[1]] } else { lo[free[1]] };
-        p
-    };
-    [corner(false, false), corner(true, false), corner(true, true), corner(false, true)]
 }
 
 /// What the pointer is over.
@@ -215,8 +81,8 @@ fn hit_rect(ray: &Ray, c: &[DVec3; 4]) -> Option<f64> {
 
 /// The quad of a free slice (world km): its plane spans the cell box.
 pub(crate) fn slice_outline(grid: &NodeGrid, o: &Orientation) -> [DVec3; 4] {
-    let (axis, index) = geom::axis_of(o);
-    geom::axis_quad(grid, axis, index).corners()
+    let (axis, index) = o.axis_index();
+    geom::axis_quad(grid, axis, index as usize).corners()
 }
 
 /// The nearest visible face or free slice under `ray`. Within a hair of each other (a
@@ -304,17 +170,6 @@ pub(crate) fn drag_along(camera: &Camera, ray: &Ray, grab: DVec3, n: DVec3) -> O
     Some(s_ex / len)
 }
 
-/// km per physical pixel at the target's depth.
-pub(crate) fn km_per_pixel(camera: &Camera, height_px: u32) -> f64 {
-    let h = f64::from(height_px.max(1));
-    match camera.projection {
-        Projection::Perspective { fov_y_deg } => {
-            2.0 * camera.distance_km * (0.5 * fov_y_deg.to_radians()).tan() / h
-        }
-        Projection::Orthographic { height_km } => height_km / h,
-    }
-}
-
 /// Orbit sensitivity (degrees per logical point).
 pub const ORBIT_DEG_PER_POINT: f64 = 0.3;
 
@@ -330,7 +185,7 @@ pub fn orbit(start: &Camera, dx: f64, dy: f64) -> (f64, f64) {
 /// Pan from `start` by `(dx, dy)` physical pixels in a view `height_px` high: the target
 /// moves opposite to the pointer in the view plane, so the scene follows the pointer.
 pub fn pan(start: &Camera, dx_px: f64, dy_px: f64, height_px: u32) -> [f64; 3] {
-    let k = km_per_pixel(start, height_px);
+    let k = start.pixel_km_at_depth(start.distance_km, height_px);
     let (r, u, _) = start.basis();
     let t = exaggerate(start, DVec3::from_array(start.target_km));
     let moved = t - r * (dx_px * k) + u * (dy_px * k);
@@ -359,7 +214,7 @@ pub(crate) fn zoom_towards(camera: &Camera, ray: &Ray, factor: f64) -> ([f64; 3]
 
 /// The normal (unit world direction) a slice moves along, and its axis.
 pub(crate) fn slice_normal(o: &Orientation) -> (DVec3, Axis) {
-    let (axis, _) = geom::axis_of(o);
+    let (axis, _) = o.axis_index();
     let mut n = DVec3::ZERO;
     n[world_component(axis)] = 1.0;
     (n, axis)

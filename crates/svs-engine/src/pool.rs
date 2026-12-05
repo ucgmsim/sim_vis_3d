@@ -67,15 +67,11 @@ fn fetch(store: &dyn SceneStore, key: &DataKey) -> Result<TexFrame, StoreError> 
     let (l, f, g) = (key.level, key.frame as usize, key.grid);
     match key.source {
         Source::Volume => store.read_grid_frame(g, l, f),
-        Source::Plane { axis, index, crop: Some(c) } => {
-            store.read_grid_plane_crop(g, axis, index as usize, f, l, c)
-        }
-        Source::Plane { axis, index, crop: None } => {
-            store.read_grid_plane(g, axis, index as usize, f, l)
+        Source::Plane { axis, index, crop } => {
+            store.read_grid_plane(g, axis, index as usize, f, l, crop)
         }
         Source::Static(what) => store.read_grid_static(g, what, l),
-        Source::Surface { crop: Some(c) } => store.read_surface_crop(f, l, c),
-        Source::Surface { crop: None } => store.read_surface(f, l),
+        Source::Surface { crop } => store.read_surface(f, l, crop),
     }
 }
 
