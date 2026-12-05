@@ -26,9 +26,10 @@ which adds the multi-grid layout of DESIGN.md §32 (``/grids/{grid}/...``, see
   per-axis factors f; its node n sits at level-0 index f n + (f - 1) / 2.
 - Coded datasets are chunked in cubes (`VOLUME_CHUNK`, `SURFACE_CHUNK`, clipped
   to the extent) and compressed with zstd (`ZSTD_FILTER_ID`, level
-  `ZSTD_LEVEL`) after a wrapping u8 difference along k inside each chunk
-  (`PREDICTOR_K_DIFFERENCE`). HDF5 stores edge chunks whole: positions beyond
-  the extent hold 0 in the differenced codes and are ignored by readers.
+  `ZSTD_LEVEL`) after the predictor stages of the dataset's codec
+  (`ATTR_CODEC`, `parse_codec`, DESIGN.md §34), optionally on bin indices of
+  `ATTR_CODE_STEP`. HDF5 stores edge chunks whole: positions beyond the
+  extent hold 0 in the stored bytes and are ignored by readers.
 - Each coded dataset has a chunk table at ``CHUNK_TABLE_PREFIX + path``:
   ``(frames, chunks per frame, 2)`` `<u8` byte offset and stored size, in C
   order over the frame's chunk grid (one "frame" for the peak maps).
@@ -117,6 +118,11 @@ sum along k inside each chunk."""
 PREDICTOR_NONE: Final = "none"
 """Value of `ATTR_PREDICTOR` for datasets without a k axis (surfaces): codes
 are stored as they are."""
+
+PREDICTOR_CODEC: Final = "codec"
+"""Value of `ATTR_PREDICTOR` for every codec other than the two legacy ones
+(`CODEC_KDIFF_ZSTD`, `CODEC_ZSTD`): the predictor is the codec's own stage
+list (`parse_codec`, DESIGN.md §34)."""
 
 CHUNK_TABLE_PREFIX: Final = "/index"
 """Prefix of chunk tables: the table of coded dataset ``/vol0/mag`` is
@@ -492,20 +498,149 @@ ATTR_BITS: Final = "bits"
 ATTR_FORMULA: Final = "formula"
 """Coded-dataset attribute: `COMPANDING_FORMULA` (str)."""
 ATTR_PREDICTOR: Final = "predictor"
-"""Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str)."""
+"""Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or
+`PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str)."""
 ATTR_FACTORS: Final = "factors"
 """Coded-dataset attribute: cumulative per-axis factors (fi, fj, fk) of the
 dataset's level relative to level 0 (int[3]; fk = 1 for surfaces and peaks)."""
 
 ATTR_CODEC: Final = "codec"
-"""Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or
-`CODEC_ZSTD` (str), so a later codec needs no format break."""
+"""Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a
+``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY`
+(`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`."""
+CODEC_STAGES: Final = ("kdiff", "idiff", "jdiff", "lorenzo2")
+"""Predictor stages of a codec (DESIGN.md §34). Each acts inside one chunk on
+wrapping u8 values, on the chunk's spatial axes (i, j, k) of a dataset with a
+k axis or (i, j) without: ``idiff``, ``jdiff`` and ``kdiff`` store
+``(c[n] - c[n - 1]) mod 256`` along i, j or k, and the value itself at the
+chunk-local first index; ``lorenzo2`` is the 2-D Lorenzo predictor in (i, j),
+the same bytes as ``idiff`` then ``jdiff``. ``kdiff`` needs a k axis. The
+writer applies the stages in the listed order; readers undo them in reverse
+(wrapping cumulative sums), so a value depends only on chunk-local positions
+at or before it, and HDF5's zero padding of edge chunks never matters."""
+CODEC_ENTROPY: Final = "zstd"
+"""Last element of every codec: one zstd frame per chunk (`ZSTD_FILTER_ID`)."""
 CODEC_KDIFF_ZSTD: Final = "kdiff+zstd"
-"""Value of `ATTR_CODEC` with predictor `PREDICTOR_K_DIFFERENCE`."""
+"""Legacy codec (stores before §34) of datasets with a k axis
+(`PREDICTOR_K_DIFFERENCE`)."""
 CODEC_ZSTD: Final = "zstd"
-"""Value of `ATTR_CODEC` with predictor `PREDICTOR_NONE`."""
-CODECS: Final = {PREDICTOR_K_DIFFERENCE: CODEC_KDIFF_ZSTD, PREDICTOR_NONE: CODEC_ZSTD}
-"""`ATTR_CODEC` by `ATTR_PREDICTOR`."""
+"""Legacy codec of datasets without a k axis (`PREDICTOR_NONE`)."""
+CODEC_IDIFF_JDIFF_ZSTD: Final = "idiff+jdiff+zstd"
+"""Default codec of volume, peak and Vs-volume codes at code step 1."""
+CODEC_KDIFF_IDIFF_ZSTD: Final = "kdiff+idiff+zstd"
+"""Default codec of volume codes at code step > 1."""
+CODEC_LORENZO2_ZSTD: Final = "lorenzo2+zstd"
+"""Default codec of surface, surface-peak and surface-Vs codes."""
+CODECS: Final = (
+    CODEC_KDIFF_ZSTD,
+    CODEC_ZSTD,
+    CODEC_IDIFF_JDIFF_ZSTD,
+    CODEC_KDIFF_IDIFF_ZSTD,
+    CODEC_LORENZO2_ZSTD,
+)
+"""Codecs written by some version of `prepare` (any `parse_codec`-valid
+pipeline is readable)."""
+LEGACY_PREDICTORS: Final = {
+    CODEC_KDIFF_ZSTD: PREDICTOR_K_DIFFERENCE,
+    CODEC_ZSTD: PREDICTOR_NONE,
+}
+"""`ATTR_PREDICTOR` of the legacy codecs; every other codec has `PREDICTOR_CODEC`."""
+
+ATTR_CODE_STEP: Final = "code_step"
+"""Coded-dataset attribute (optional, absent means 1): the code quantisation
+step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor)
+are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and
+readers map them back with `code_table` (bin centres, code 0 exact, error at
+most (S - 1) / 2 codes). Peaks and Vs codes are always step 1."""
+CODE_STEPS: Final = (1, 3, 5)
+"""Allowed values of `ATTR_CODE_STEP`."""
+
+
+class CodecError(ValueError):
+    """A codec string that is not a valid pipeline, or a stage the data cannot take."""
+
+
+def parse_codec(codec: str, spatial_rank: int | None = None) -> tuple[str, ...]:
+    """The predictor stages of a codec, with ``lorenzo2`` kept as one stage.
+
+    Parameters
+    ----------
+    codec : str
+        A `ATTR_CODEC` value, e.g. ``"idiff+jdiff+zstd"``.
+    spatial_rank : int or None, optional
+        3 for a dataset with a k axis, 2 without; ``kdiff`` is refused for 2.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The stages in writer order (empty for `CODEC_ZSTD`).
+
+    Raises
+    ------
+    CodecError
+        If the codec does not end in `CODEC_ENTROPY`, has an unknown or empty
+        stage, or ``kdiff`` on a dataset without a k axis.
+    """
+    if not isinstance(codec, str):
+        raise CodecError(f"codec {codec!r} is not a string.")
+    parts = codec.split("+")
+    if parts[-1] != CODEC_ENTROPY:
+        raise CodecError(f"codec {codec!r} does not end in {CODEC_ENTROPY!r}.")
+    stages = tuple(parts[:-1])
+    for stage in stages:
+        if stage not in CODEC_STAGES:
+            raise CodecError(
+                f"codec {codec!r} has unknown stage {stage!r} (known: {CODEC_STAGES})."
+            )
+    if spatial_rank == 2 and "kdiff" in stages:
+        raise CodecError(f"codec {codec!r} has kdiff on a dataset without a k axis.")
+    return stages
+
+
+def predictor_of_codec(codec: str) -> str:
+    """`ATTR_PREDICTOR` of a codec (`LEGACY_PREDICTORS`, else `PREDICTOR_CODEC`)."""
+    return LEGACY_PREDICTORS.get(codec, PREDICTOR_CODEC)
+
+
+def default_codec(spatial_rank: int, code_step: int = 1) -> str:
+    """The codec `prepare` writes for a dataset of `spatial_rank` (2 or 3) at a code step."""
+    if spatial_rank == 2:
+        return CODEC_LORENZO2_ZSTD
+    return CODEC_IDIFF_JDIFF_ZSTD if code_step == 1 else CODEC_KDIFF_IDIFF_ZSTD
+
+
+def _check_step(step: int) -> int:
+    if int(step) not in CODE_STEPS:
+        raise CodecError(f"code step {step!r} is not one of {CODE_STEPS}.")
+    return int(step)
+
+
+def quantise_codes(codes: ArrayLike, step: int) -> NDArray[np.uint8]:
+    """Bin indices of codes at `ATTR_CODE_STEP` `step` (the codes for step 1)."""
+    step = _check_step(step)
+    codes = np.asarray(codes, dtype=np.uint8)
+    if step == 1:
+        return codes
+    return code_bins(step)[codes]
+
+
+def code_bins(step: int) -> NDArray[np.uint8]:
+    """The 256-entry code-to-bin-index table of `step`."""
+    step = _check_step(step)
+    c = np.arange(256)
+    return np.where(c == 0, 0, 1 + (c - 1) // step).astype(np.uint8)
+
+
+def code_table(step: int) -> NDArray[np.uint8]:
+    """The 256-entry bin-index-to-code table of `step`: ``0`` for index 0, else
+    ``min(S idx - (S - 1) / 2, 255)`` (the bin's centre); identity for step 1.
+    Indices above the last bin map to 255."""
+    step = _check_step(step)
+    n = np.arange(256)
+    return np.where(n == 0, 0, np.minimum(step * n - (step - 1) // 2, 255)).astype(
+        np.uint8
+    )
+
 
 CODED_ATTRS: Final = (
     ATTR_CODEC,
@@ -1224,6 +1359,7 @@ ATTR_TYPES: Final[Mapping[str, str]] = {
     ATTR_FORMULA: "str",
     ATTR_PREDICTOR: "str",
     ATTR_CODEC: "str",
+    ATTR_CODE_STEP: "int",
     ATTR_FACTORS: "int[3]",
     "p1": "float",
     "p99": "float",

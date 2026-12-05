@@ -448,6 +448,34 @@ fn fixture_equals_python_reader() {
     compare_with_python(&store, fixture_full_py());
 }
 
+/// §34: the default codecs (`fake_v2_slab`: idiff+jdiff / lorenzo2, slab and Vs codes),
+/// code step 3 (`fake_v2_step3`: kdiff+idiff on the indices, the code table) and the frozen
+/// pre-§34 store (`fake_v2_slab_r12`: kdiff / zstd, Vs codes without a codec attribute)
+/// read byte for byte as the Python reader.
+#[test]
+fn codec_fixtures_equal_python_reader() {
+    for name in ["fake_v2_slab", "fake_v2_step3", "fake_v2_slab_r12"] {
+        let path = root().join(format!("testdata/stores/{name}.svs.h5"));
+        let store = Hdf5Store::open(&path).unwrap();
+        let py = python(&path, "0,30,59", name);
+        assert!(!py["material"].is_null(), "{name} has Vs codes");
+        compare_with_python(&store, &py);
+    }
+    // The step-3 store differs from the lossless one by at most one code, 0 exactly.
+    let a = Hdf5Store::open(&root().join("testdata/stores/fake_v2_slab.svs.h5")).unwrap();
+    let b = Hdf5Store::open(&root().join("testdata/stores/fake_v2_step3.svs.h5")).unwrap();
+    for level in [0u8, 1] {
+        for f in [0, 30, 59] {
+            let (x, y) = (a.read_frame(level, f).unwrap(), b.read_frame(level, f).unwrap());
+            let (x, y) = (codes(&x), codes(&y));
+            assert_eq!(x.len(), y.len());
+            assert!(x.iter().zip(y).all(|(&p, &q)| p.abs_diff(q) <= 1 && (p == 0) == (q == 0)));
+            let (x, y) = (a.read_surface(f, level).unwrap(), b.read_surface(f, level).unwrap());
+            assert!(codes(&x).iter().zip(codes(&y)).all(|(&p, &q)| p.abs_diff(q) <= 1));
+        }
+    }
+}
+
 #[test]
 fn local_store_equals_python_reader() {
     let Some(path) = scratch("local.svs.h5") else { return };
@@ -628,6 +656,36 @@ fn corrupt_unknown_codec() {
     }
     let e = open_err(&p);
     assert!(matches!(&e, StoreError::Invalid(m) if m.contains("unknown codec")), "{e}");
+}
+
+/// §34: a misspelt stage, a wrong predictor and a bad code step are typed errors.
+#[test]
+fn corrupt_codec_stage_predictor_and_step() {
+    let set_str = |p: &Path, name: &str, value: &str| {
+        let f = hdf5::File::open_rw(p).unwrap();
+        let ds = f.dataset(&paths::volume(1, Field::Mag)).unwrap();
+        ds.delete_attr(name).unwrap();
+        let v: hdf5::types::VarLenUnicode = value.parse().unwrap();
+        ds.new_attr::<hdf5::types::VarLenUnicode>().create(name).unwrap().write_scalar(&v).unwrap();
+    };
+    let p = copy_fixture("stage");
+    set_str(&p, "codec", "idiff+jdif+zstd");
+    let e = open_err(&p);
+    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("unknown stage")), "{e}");
+    let p = copy_fixture("predictor");
+    // The copied fixture is fake_v2_full (legacy kdiff+zstd): "codec" is wrong for it.
+    set_str(&p, "predictor", "codec");
+    let e = open_err(&p);
+    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("predictor")), "{e}");
+    let p = copy_fixture("step");
+    {
+        let f = hdf5::File::open_rw(&p).unwrap();
+        let ds = f.dataset(&paths::volume(1, Field::Mag)).unwrap();
+        let _ = ds.delete_attr("code_step");
+        ds.new_attr::<i64>().create("code_step").unwrap().write_scalar(&4i64).unwrap();
+    }
+    let e = open_err(&p);
+    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("code_step")), "{e}");
 }
 
 #[test]

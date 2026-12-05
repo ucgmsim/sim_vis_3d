@@ -2,8 +2,8 @@
 
 `ViewStore` implements the `sim_vis_3d.store.api.VolumeStore` protocol over a
 ``*.svs.h5`` file written by ``prepare``. Coded datasets are read through
-HDF5's zstd filter, the k-difference predictor is undone
-(`sim_vis_3d.store.layout.k_cumsum`), and codes become magnitudes by the
+HDF5's zstd filter, the codec's predictor stages are undone and bin indices
+mapped back to codes (`read_coded`, DESIGN.md §34), and codes become magnitudes by the
 inverse companding (`sim_vis_3d.store.format.expand`). Callers that want what
 is on disk (the Rust reader uploads codes as R8 textures) use the raw-code
 accessors `ViewStore.codes`, `ViewStore.volume_codes` and
@@ -34,7 +34,7 @@ import math
 import os
 import re
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Final, Literal, Self
@@ -100,6 +100,69 @@ def _orient(block: NDArray, axis: Axis) -> NDArray:
         case Axis.Y:
             image = np.swapaxes(block[..., :, 0, :], -1, -2)[..., ::-1, :]
     return np.ascontiguousarray(image)
+
+
+def spatial_rank(path: str, ndim: int) -> int:
+    """Spatial rank of a coded or Vs-code dataset: 3 with a k axis, 2 without
+    (a 3-D dataset is a surface time series only under ``/surface{level}``)."""
+    if ndim == 4 or (ndim == 3 and not path.startswith("/surface")):
+        return 3
+    return 2
+
+
+def read_coded(
+    dataset: h5py.Dataset,
+    attrs: Mapping[str, Any],
+    boxes: Sequence[slice],
+    rank: int,
+) -> NDArray[np.uint8]:
+    """Codes of a box of a coded (or Vs-code) dataset, the codec undone (§34).
+
+    Each predicted axis is read from the chunk boundary at or before the box's
+    start, the predictor stages are undone (`layout.unpredict`), the box is cut
+    out and bin indices become codes (`format.code_table` of
+    `format.ATTR_CODE_STEP`).
+
+    Parameters
+    ----------
+    dataset : h5py.Dataset
+        The dataset.
+    attrs : Mapping[str, Any]
+        Its attributes (no `format.ATTR_CODEC` means `format.CODEC_ZSTD`).
+    boxes : Sequence[slice]
+        One slice per axis (step 1 on the predicted spatial axes).
+    rank : int
+        Spatial rank (`spatial_rank`).
+
+    Returns
+    -------
+    NDArray[np.uint8]
+        The codes of the box.
+
+    Raises
+    ------
+    format.CodecError
+        For an invalid codec or code step.
+    """
+    codec = str(attrs.get(fmt.ATTR_CODEC, fmt.CODEC_ZSTD))
+    step = int(attrs.get(fmt.ATTR_CODE_STEP, 1))
+    table = fmt.code_table(step)
+    chunks = dataset.chunks or dataset.shape
+    offset = dataset.ndim - rank
+    read = [slice(*b.indices(n)) for b, n in zip(boxes, dataset.shape, strict=True)]
+    keep = [slice(None)] * dataset.ndim
+    for spatial in lay.predicted_axes(codec, rank):
+        axis = offset + spatial
+        start, stop = read[axis].start, read[axis].stop
+        first = start - start % chunks[axis]
+        if read[axis].step != 1:
+            raise ValueError(f"{dataset.name}: a predicted axis is read with a step.")
+        read[axis] = slice(first, stop)
+        keep[axis] = slice(start - first, None)
+    values = dataset[tuple(read)]
+    if lay.predicted_axes(codec, rank):
+        values = lay.unpredict(values, chunks[offset:], codec)[tuple(keep)]
+    return table[values] if step != 1 else values
 
 
 def path_absent(coded: str, file: h5py.File, name: str) -> bool:
@@ -641,11 +704,7 @@ class ViewStore:
                 raise IndexError(f"{path}: index {index} is outside an axis of {n}.")
             index %= n
             boxes.append(slice(index, index + 1))
-        if attrs[fmt.ATTR_PREDICTOR] == fmt.PREDICTOR_K_DIFFERENCE:
-            stored = dataset[(*boxes[:-1], slice(None))]
-            values = lay.k_cumsum(stored, self.k_edge(path))[..., boxes[-1]]
-        else:
-            values = dataset[tuple(boxes)]
+        values = read_coded(dataset, attrs, boxes, spatial_rank(path, dataset.ndim))
         drop = tuple(
             n for n, item in enumerate(selection) if not isinstance(item, slice)
         )
@@ -895,9 +954,11 @@ class ViewStore:
             )
         box: list[slice] = [slice(None)] * 3
         box[position] = slice(index, index + 1)
-        values = dataset[tuple(box)]
         if path == coded:
+            values = read_coded(dataset, attrs, box, 3)
             values = fmt.vs_decode(values, float(attrs["min"]), float(attrs["max"]))
+        else:
+            values = dataset[tuple(box)]
         return _orient(values.astype(np.float32), Axis(axis))
 
     def surface_vs(self) -> NDArray[np.float32] | None:
@@ -912,8 +973,9 @@ class ViewStore:
         file = self._file()
         if fmt.MATERIAL_VS_SURFACE_CODE in file:
             dataset, attrs = self._dataset(fmt.MATERIAL_VS_SURFACE_CODE)
+            codes = read_coded(dataset, attrs, [slice(None)] * 2, 2)
             return fmt.vs_decode(
-                dataset[()], float(attrs["min"]), float(attrs["max"])
+                codes, float(attrs["min"]), float(attrs["max"])
             ).astype(np.float32)
         path = fmt.MATERIAL.format(name="vs")
         return file[path][:, :, 0].astype(np.float32) if path in file else None

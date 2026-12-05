@@ -140,7 +140,7 @@ def test_report(store: Prepared) -> None:
     assert report.compression_ratio > 1
     assert report.raw_input_bytes == 60 * 3 * 40 * 36 * 20 * 4
     assert report.peak_rss_bytes > 0 and report.mb_raw_per_cpu_s > 0
-    assert set(report.cpu_seconds) == {"prepass_workers", "main_pass_workers", "main"}
+    assert set(report.cpu_seconds) == {"range_workers", "main_pass_workers", "main"}
     assert {"/vol0", "/vol1", "/surface0", "/surface1", "/peak", "/index"} <= set(
         report.bytes_by_group
     )
@@ -170,9 +170,15 @@ def test_root_attributes_and_layout(store: Prepared) -> None:
         assert "/receivers" not in handle
         assert attrs[fmt.ATTR_SOURCE_H_M] == attrs[fmt.ATTR_H_M] == analytic.H_M
         assert list(attrs[fmt.ATTR_SOURCE_FACTORS]) == [1, 1, 1]
-        assert handle["/vol0/mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_KDIFF_ZSTD
-        assert handle["/peak/mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_KDIFF_ZSTD
-        assert handle["/surface0/mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_ZSTD
+        vol0 = handle["/vol0/mag"].attrs
+        assert vol0[fmt.ATTR_CODEC] == fmt.CODEC_IDIFF_JDIFF_ZSTD
+        assert vol0[fmt.ATTR_PREDICTOR] == fmt.PREDICTOR_CODEC
+        assert vol0[fmt.ATTR_CODE_STEP] == 1
+        assert handle["/peak/mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_IDIFF_JDIFF_ZSTD
+        assert handle["/surface0/mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_LORENZO2_ZSTD
+        assert (
+            handle["/peak/surface_mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_LORENZO2_ZSTD
+        )
 
 
 def test_store_validates_and_chunk_tables_match(store: Prepared) -> None:

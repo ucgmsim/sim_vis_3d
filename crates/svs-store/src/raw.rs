@@ -4,7 +4,7 @@
 //!
 //! Owner: WP-R2.
 
-use crate::codec::{Codec, Decoder, undo_kdiff};
+use crate::codec::{Codec, Decoder};
 use crate::{Companding, Result, StoreError};
 use rayon::prelude::*;
 use std::sync::Mutex;
@@ -90,6 +90,8 @@ pub(crate) struct Coded {
     pub grid: [usize; 3],
     /// Byte pipeline.
     pub codec: Codec,
+    /// Bin-index-to-code table of a `code_step` > 1 (§34); `None` for step 1.
+    pub code_table: Option<Box<[u8; 256]>>,
     /// Companding of the codes.
     pub companding: Companding,
     /// Chunk table, (nt, chunks per frame, 2) flattened: offset, size.
@@ -154,7 +156,8 @@ impl Coded {
         let n: [usize; 3] = std::array::from_fn(|a| chi[a] - clo[a]);
         let cpf = self.chunks_per_frame();
         let chunk_len = self.chunk_len();
-        let kd = self.codec.k_difference();
+        let axes = self.codec.axes();
+        let code_table = self.code_table.as_deref();
 
         // Chunks of the region, C order over the region's chunk grid.
         let mut ids = Vec::with_capacity(n.iter().product());
@@ -183,16 +186,19 @@ impl Coded {
             let a0: [usize; 3] = std::array::from_fn(|a| lo[a].max(base[a]) - base[a]);
             let a1: [usize; 3] = std::array::from_fn(|a| hi[a].min(base[a] + c[a]) - base[a]);
             let dims: [usize; 3] = std::array::from_fn(|a| a1[a] - a0[a]);
+            // Undo the predictor on the part of the chunk the box needs: from the chunk's
+            // first index on each predicted axis, the box's range elsewhere.
+            let u0: [usize; 3] = std::array::from_fn(|a| if axes[a] { 0 } else { a0[a] });
+            self.codec.undo(buf, c, u0, a1);
             let mut out = Vec::with_capacity(dims.iter().product());
             for i in a0[0]..a1[0] {
                 for j in a0[1]..a1[1] {
                     let start = (i * c[1] + j) * c[2];
-                    let line = &mut buf[start..start + c[2]];
-                    if kd {
-                        // Only the prefix up to the last k wanted needs summing.
-                        undo_kdiff(&mut line[..a1[2]]);
+                    let line = &buf[start + a0[2]..start + a1[2]];
+                    match code_table {
+                        Some(t) => out.extend(line.iter().map(|&b| t[usize::from(b)])),
+                        None => out.extend_from_slice(line),
                     }
-                    out.extend_from_slice(&line[a0[2]..a1[2]]);
                 }
             }
             let origin = std::array::from_fn(|a| base[a] + a0[a] - lo[a]);

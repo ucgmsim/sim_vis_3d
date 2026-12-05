@@ -64,6 +64,8 @@ pub(crate) mod names {
     pub const DECADES: &str = "decades";
     pub const BITS: &str = "bits";
     pub const PREDICTOR: &str = "predictor";
+    /// §34: optional code quantisation step of a coded dataset (absent: 1).
+    pub const CODE_STEP: &str = "code_step";
     pub const FACTORS: &str = "factors";
     #[cfg(test)]
     pub const CODED: [&str; 8] =
@@ -71,9 +73,15 @@ pub(crate) mod names {
 
     /// The one companding of format 2 (`format.COMPANDING_LOG`).
     pub const COMPANDING_LOG: &str = "log";
-    /// `format.PREDICTOR_K_DIFFERENCE` / `PREDICTOR_NONE`.
-    pub const PREDICTOR_K_DIFFERENCE: &str = "k_difference";
-    pub const PREDICTOR_NONE: &str = "none";
+    /// `format.PREDICTOR_K_DIFFERENCE`.
+    #[cfg(test)]
+    pub const PREDICTOR_K_DIFFERENCE: &str = crate::codec::PREDICTOR_K_DIFFERENCE;
+    /// `format.PREDICTOR_NONE`.
+    #[cfg(test)]
+    pub const PREDICTOR_NONE: &str = crate::codec::PREDICTOR_NONE;
+    /// `format.PREDICTOR_CODEC` (§34).
+    #[cfg(test)]
+    pub const PREDICTOR_CODEC: &str = crate::codec::PREDICTOR_CODEC;
 
     pub const VS: &str = "vs";
     pub const VP: &str = "vp";
@@ -288,14 +296,16 @@ fn load_coded(
     let codec = Codec::parse(&attr_str(&ds, path, names::CODEC)?)
         .map_err(|e| invalid(format!("{path}: {e}")))?;
     let predictor = attr_str(&ds, path, names::PREDICTOR)?;
-    let want =
-        if codec.k_difference() { names::PREDICTOR_K_DIFFERENCE } else { names::PREDICTOR_NONE };
-    if predictor != want || (codec.k_difference() && shape.len() == t + 2) {
+    if predictor != codec.predictor() || (codec.needs_k() && shape.len() == t + 2) {
         return Err(invalid(format!(
             "{path}: codec {codec:?} with predictor {predictor:?} on a {}-D dataset",
             shape.len() - t
         )));
     }
+    // §34: optional; absent means 1.
+    let step =
+        if has_attr(&ds, names::CODE_STEP) { attr_i64(&ds, path, names::CODE_STEP)? } else { 1 };
+    let code_table = crate::codec::code_table(step).map_err(|e| invalid(format!("{path}: {e}")))?;
     let comp = attr_str(&ds, path, names::COMPANDING)?;
     if comp != names::COMPANDING_LOG {
         return Err(invalid(format!("{path}: companding {comp:?}, expected log")));
@@ -339,6 +349,7 @@ fn load_coded(
         chunk: c,
         grid,
         codec,
+        code_table,
         companding,
         table,
     };
@@ -1283,6 +1294,16 @@ fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, 
     if filters.len() != 1 || Some(filters[0]) != zstd_filter_id() {
         return Err(invalid(format!("{path}: filter pipeline {filters:?}, expected zstd")));
     }
+    // §34: the Vs codes name their codec; a store before it has none (plain zstd).
+    let codec = if has_attr(ds, names::CODEC) {
+        Codec::parse(&attr_str(ds, path, names::CODEC)?)
+            .map_err(|e| invalid(format!("{path}: {e}")))?
+    } else {
+        Codec::ZSTD
+    };
+    if codec.needs_k() && shape.len() == 2 {
+        return Err(invalid(format!("{path}: codec {codec:?} on a 2-D dataset")));
+    }
     let pad = |v: &[usize]| std::array::from_fn::<usize, 3, _>(|a| v.get(a).copied().unwrap_or(1));
     let (s, c) = (pad(&shape), pad(&chunk));
     let n_chunks: usize = (0..3).map(|a| s[a].div_ceil(c[a])).product();
@@ -1295,7 +1316,7 @@ fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, 
         let src = map
             .get(addr..addr.saturating_add(size))
             .ok_or_else(|| invalid(format!("{path}: chunk {index} outside the file")))?;
-        let bytes = if info.filter_mask & 1 == 0 {
+        let mut bytes = if info.filter_mask & 1 == 0 {
             zstd::bulk::decompress(src, clen)
                 .map_err(|e| StoreError::Decode(format!("{path} chunk {index}: {e}")))?
         } else {
@@ -1304,6 +1325,7 @@ fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, 
         if bytes.len() != clen {
             return Err(StoreError::Decode(format!("{path} chunk {index}: {} bytes", bytes.len())));
         }
+        codec.undo(&mut bytes, c, [0; 3], c);
         let o = pad(&info.offset.iter().map(|&x| x as usize).collect::<Vec<_>>());
         let o = [o[0], o[1], if shape.len() == 2 { 0 } else { o[2] }];
         for i in 0..c[0].min(s[0].saturating_sub(o[0])) {
@@ -1514,8 +1536,10 @@ mod tests {
         assert!(svs_schema::enums::MATERIAL_NAMES.contains(&names::VP));
         assert_eq!(
             svs_schema::enums::PREDICTORS,
-            &[names::PREDICTOR_K_DIFFERENCE, names::PREDICTOR_NONE]
+            &[names::PREDICTOR_K_DIFFERENCE, names::PREDICTOR_NONE, names::PREDICTOR_CODEC]
         );
+        assert!(volume.attrs.contains(&names::CODE_STEP));
+        assert_eq!(svs_schema::enums::CODE_STEPS, &["1", "3", "5"]);
         let rupture = parent(paths::RUPTURE_SLIP_TIME_S.template);
         let (_, attrs) = svs_schema::GROUP_ATTRS.iter().find(|(g, _)| *g == rupture).unwrap();
         for n in names::RUPTURE {
@@ -1529,9 +1553,10 @@ mod tests {
         );
         // The codec attribute values, the chunk-table layout and the zstd filter id.
         assert_eq!(
-            layout_field(&["codec_of_predictor", names::PREDICTOR_K_DIFFERENCE]),
-            Some("kdiff+zstd")
+            layout_field(&["legacy_predictors", crate::codec::KDIFF_ZSTD]),
+            Some(names::PREDICTOR_K_DIFFERENCE)
         );
+        assert_eq!(layout_field(&["codec_stages", "entropy"]), Some(crate::codec::ENTROPY));
         assert!(chunk_table_prefix().starts_with('/') && chunk_table_prefix().len() > 1);
         assert_eq!(layout_field(&["chunk_table", "dtype"]), Some("<u8"));
         assert_eq!(zstd_filter_id(), Some(32015));

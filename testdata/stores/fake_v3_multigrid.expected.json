@@ -19,8 +19,8 @@
             0,
             0
           ],
-          "offset": 22262,
-          "size": 1910
+          "offset": 24428,
+          "size": 2727
         }
       ],
       "table": "/index/grids/0/vol0/mag"
@@ -44,8 +44,8 @@
             0,
             0
           ],
-          "offset": 26809,
-          "size": 854
+          "offset": 30902,
+          "size": 1250
         }
       ],
       "table": "/index/grids/0/vol1/mag"
@@ -69,8 +69,8 @@
             0,
             0
           ],
-          "offset": 34048,
-          "size": 545
+          "offset": 39696,
+          "size": 961
         }
       ],
       "table": "/index/grids/1/vol0/mag"
@@ -94,8 +94,8 @@
             0,
             0
           ],
-          "offset": 35396,
-          "size": 260
+          "offset": 42111,
+          "size": 480
         }
       ],
       "table": "/index/grids/2/vol0/mag"

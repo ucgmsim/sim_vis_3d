@@ -82,9 +82,9 @@
         {
           "constant": "ATTR_CODEC",
           "constraint": {
-            "enum": "codecs"
+            "rule": "codec"
           },
-          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -166,7 +166,7 @@
           "constraint": {
             "enum": "predictors"
           },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
           "fields": {},
           "name": "predictor",
           "required": true,
@@ -183,6 +183,18 @@
           "name": "factors",
           "required": true,
           "type": "int[3]",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODE_STEP",
+          "constraint": {
+            "enum": "code_steps"
+          },
+          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "fields": {},
+          "name": "code_step",
+          "required": false,
+          "type": "int",
           "units": null
         }
       ],
@@ -252,9 +264,9 @@
         {
           "constant": "ATTR_CODEC",
           "constraint": {
-            "enum": "codecs"
+            "rule": "codec"
           },
-          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -336,7 +348,7 @@
           "constraint": {
             "enum": "predictors"
           },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
           "fields": {},
           "name": "predictor",
           "required": true,
@@ -353,6 +365,18 @@
           "name": "factors",
           "required": true,
           "type": "int[3]",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODE_STEP",
+          "constraint": {
+            "enum": "code_steps"
+          },
+          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "fields": {},
+          "name": "code_step",
+          "required": false,
+          "type": "int",
           "units": null
         }
       ],
@@ -415,9 +439,9 @@
         {
           "constant": "ATTR_CODEC",
           "constraint": {
-            "enum": "codecs"
+            "rule": "codec"
           },
-          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -499,7 +523,7 @@
           "constraint": {
             "enum": "predictors"
           },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
           "fields": {},
           "name": "predictor",
           "required": true,
@@ -516,6 +540,18 @@
           "name": "factors",
           "required": true,
           "type": "int[3]",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODE_STEP",
+          "constraint": {
+            "enum": "code_steps"
+          },
+          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "fields": {},
+          "name": "code_step",
+          "required": false,
+          "type": "int",
           "units": null
         }
       ],
@@ -573,9 +609,9 @@
         {
           "constant": "ATTR_CODEC",
           "constraint": {
-            "enum": "codecs"
+            "rule": "codec"
           },
-          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -657,7 +693,7 @@
           "constraint": {
             "enum": "predictors"
           },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
           "fields": {},
           "name": "predictor",
           "required": true,
@@ -674,6 +710,18 @@
           "name": "factors",
           "required": true,
           "type": "int[3]",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODE_STEP",
+          "constraint": {
+            "enum": "code_steps"
+          },
+          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "fields": {},
+          "name": "code_step",
+          "required": false,
+          "type": "int",
           "units": null
         }
       ],
@@ -953,6 +1001,18 @@
           "required": true,
           "type": "float",
           "units": "m/s"
+        },
+        {
+          "constant": "ATTR_CODEC",
+          "constraint": {
+            "rule": "codec"
+          },
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "fields": {},
+          "name": "codec",
+          "required": false,
+          "type": "str",
+          "units": null
         }
       ],
       "class": "material_code",
@@ -1056,6 +1116,18 @@
           "required": true,
           "type": "float",
           "units": "m/s"
+        },
+        {
+          "constant": "ATTR_CODEC",
+          "constraint": {
+            "rule": "codec"
+          },
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "fields": {},
+          "name": "codec",
+          "required": false,
+          "type": "str",
+          "units": null
         }
       ],
       "class": "material_code",
@@ -1208,9 +1280,9 @@
         {
           "constant": "ATTR_CODEC",
           "constraint": {
-            "enum": "codecs"
+            "rule": "codec"
           },
-          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -1292,7 +1364,7 @@
           "constraint": {
             "enum": "predictors"
           },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
           "fields": {},
           "name": "predictor",
           "required": true,
@@ -1309,6 +1381,18 @@
           "name": "factors",
           "required": true,
           "type": "int[3]",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODE_STEP",
+          "constraint": {
+            "enum": "code_steps"
+          },
+          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "fields": {},
+          "name": "code_step",
+          "required": false,
+          "type": "int",
           "units": null
         }
       ],
@@ -1366,9 +1450,9 @@
         {
           "constant": "ATTR_CODEC",
           "constraint": {
-            "enum": "codecs"
+            "rule": "codec"
           },
-          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -1450,7 +1534,7 @@
           "constraint": {
             "enum": "predictors"
           },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
           "fields": {},
           "name": "predictor",
           "required": true,
@@ -1467,6 +1551,18 @@
           "name": "factors",
           "required": true,
           "type": "int[3]",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODE_STEP",
+          "constraint": {
+            "enum": "code_steps"
+          },
+          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "fields": {},
+          "name": "code_step",
+          "required": false,
+          "type": "int",
           "units": null
         }
       ],
@@ -1542,9 +1638,9 @@
         {
           "constant": "ATTR_CODEC",
           "constraint": {
-            "enum": "codecs"
+            "rule": "codec"
           },
-          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -1626,7 +1722,7 @@
           "constraint": {
             "enum": "predictors"
           },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
           "fields": {},
           "name": "predictor",
           "required": true,
@@ -1643,6 +1739,18 @@
           "name": "factors",
           "required": true,
           "type": "int[3]",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODE_STEP",
+          "constraint": {
+            "enum": "code_steps"
+          },
+          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "fields": {},
+          "name": "code_step",
+          "required": false,
+          "type": "int",
           "units": null
         }
       ],
@@ -1705,9 +1813,9 @@
         {
           "constant": "ATTR_CODEC",
           "constraint": {
-            "enum": "codecs"
+            "rule": "codec"
           },
-          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -1789,7 +1897,7 @@
           "constraint": {
             "enum": "predictors"
           },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
           "fields": {},
           "name": "predictor",
           "required": true,
@@ -1806,6 +1914,18 @@
           "name": "factors",
           "required": true,
           "type": "int[3]",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODE_STEP",
+          "constraint": {
+            "enum": "code_steps"
+          },
+          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "fields": {},
+          "name": "code_step",
+          "required": false,
+          "type": "int",
           "units": null
         }
       ],
@@ -1915,6 +2035,18 @@
           "required": true,
           "type": "float",
           "units": "m/s"
+        },
+        {
+          "constant": "ATTR_CODEC",
+          "constraint": {
+            "rule": "codec"
+          },
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "fields": {},
+          "name": "codec",
+          "required": false,
+          "type": "str",
+          "units": null
         }
       ],
       "class": "material_code",
@@ -3393,9 +3525,23 @@
       "offset",
       "size"
     ],
+    "code_steps": [
+      1,
+      3,
+      5
+    ],
+    "codec_stages": [
+      "kdiff",
+      "idiff",
+      "jdiff",
+      "lorenzo2"
+    ],
     "codecs": [
       "kdiff+zstd",
-      "zstd"
+      "zstd",
+      "idiff+jdiff+zstd",
+      "kdiff+idiff+zstd",
+      "lorenzo2+zstd"
     ],
     "context_line_kinds": [
       "coast",
@@ -3443,7 +3589,8 @@
     ],
     "predictors": [
       "k_difference",
-      "none"
+      "none",
+      "codec"
     ],
     "stats_measures": [
       "mag"
@@ -4006,7 +4153,7 @@
     "chunk_tables": "Every coded dataset has a table at layout.chunk_table.prefix + its path, of layout.chunk_table.dtype and shape (frames, chunks per frame, 2), frames = 1 for peaks.",
     "chunks": "Coded datasets are chunked as their class's rule, clipped to the extent.",
     "codec": "Each dataset has exactly one filter: zstd at layout.codecs.zstd.level for coded datasets and Vs codes, gzip at its level otherwise (empty datasets none).",
-    "coded_attrs": "Every coded dataset has vref, vclip and decades equal to the others', 0 < decades <= companding.decades (the noise-aware floor vref x 10^-decades), vclip > vref x 10^-decades, factors equal to its level's (fk = 1 for surfaces, (1, 1, 1) for the surface peak, volume_finest_level's for the peak), the predictor of its class and the codec of that predictor.",
+    "coded_attrs": "Every coded dataset has vref, vclip and decades equal to the others', 0 < decades <= companding.decades (the noise-aware floor vref x 10^-decades), vclip > vref x 10^-decades, factors equal to its level's (fk = 1 for surfaces, (1, 1, 1) for the surface peak, volume_finest_level's for the peak), a codec valid for its class's spatial rank (layout.codec_stages, no kdiff without a k axis), the predictor of that codec (layout.legacy_predictors, else 'codec') and a code step of enums.code_steps (absent means 1; the class's code_step if it has one). Vs codes have a valid codec too (absent means zstd).",
     "context_codes": "/context places kind indexes context_place_kinds; every source dataset indexes the sources list of the /context attribute sources; closed flags are 0 or 1.",
     "context_offsets": "In /context, every name_offsets and offsets array starts at 0, never decreases and ends at the length of its byte or vertex array; every name is valid UTF-8; a closed feature has at least 4 vertices and ends where it starts; each line kind present has all its datasets.",
     "frame_dt": "frame_dt_s equals time_stride x dump_interval x solver_dt_s (relative tolerance 1e-12).",
@@ -4044,9 +4191,16 @@
       ],
       "units": "B"
     },
-    "codec_of_predictor": {
-      "k_difference": "kdiff+zstd",
-      "none": "zstd"
+    "code_step_doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+    "codec_stages": {
+      "doc": "Predictor stages of a codec (DESIGN.md §34). Each acts inside one chunk on wrapping u8 values, on the chunk's spatial axes (i, j, k) of a dataset with a k axis or (i, j) without: ``idiff``, ``jdiff`` and ``kdiff`` store ``(c[n] - c[n - 1]) mod 256`` along i, j or k, and the value itself at the chunk-local first index; ``lorenzo2`` is the 2-D Lorenzo predictor in (i, j), the same bytes as ``idiff`` then ``jdiff``. ``kdiff`` needs a k axis. The writer applies the stages in the listed order; readers undo them in reverse (wrapping cumulative sums), so a value depends only on chunk-local positions at or before it, and HDF5's zero padding of edge chunks never matters.",
+      "entropy": "zstd",
+      "stages": [
+        "kdiff",
+        "idiff",
+        "jdiff",
+        "lorenzo2"
+      ]
     },
     "codecs": {
       "gzip": {
@@ -4065,7 +4219,8 @@
           64,
           32
         ],
-        "predictor": "k_difference",
+        "code_step": 1,
+        "spatial_rank": 3,
         "time_axis": false
       },
       "peak_level0": {
@@ -4074,7 +4229,8 @@
           64,
           32
         ],
-        "predictor": "k_difference",
+        "code_step": 1,
+        "spatial_rank": 3,
         "time_axis": false
       },
       "surface": {
@@ -4083,7 +4239,7 @@
           256,
           256
         ],
-        "predictor": "none",
+        "spatial_rank": 2,
         "time_axis": true
       },
       "surface_peak": {
@@ -4091,7 +4247,8 @@
           256,
           256
         ],
-        "predictor": "none",
+        "code_step": 1,
+        "spatial_rank": 2,
         "time_axis": false
       },
       "volume": {
@@ -4101,12 +4258,17 @@
           64,
           32
         ],
-        "predictor": "k_difference",
+        "spatial_rank": 3,
         "time_axis": true
       }
     },
+    "legacy_predictors": {
+      "kdiff+zstd": "k_difference",
+      "zstd": "none"
+    },
     "max_filters_per_dataset": 1,
     "predictors": {
+      "codec": "Value of `ATTR_PREDICTOR` for every codec other than the two legacy ones (`CODEC_KDIFF_ZSTD`, `CODEC_ZSTD`): the predictor is the codec's own stage list (`parse_codec`, DESIGN.md §34).",
       "k_difference": "Value of `ATTR_PREDICTOR` for datasets with a k axis: inside each chunk, the stored byte at chunk-local k > 0 is ``(c[k] - c[k - 1]) mod 256`` and at chunk-local k = 0 the code itself; readers undo it with a wrapping cumulative sum along k inside each chunk.",
       "none": "Value of `ATTR_PREDICTOR` for datasets without a k axis (surfaces): codes are stored as they are."
     },

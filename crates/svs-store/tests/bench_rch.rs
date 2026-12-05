@@ -7,6 +7,14 @@
 //! Each case runs once untimed over its frames (warm page cache), then 7 timed runs on
 //! frames 400..407 (median reported), on rayon pools of 1 and 8 threads. Chunks, values
 //! and MB are per run from `Hdf5Store::io_stats`.
+//!
+//! §34: `SVS_BENCH_STORES` (comma-separated paths, relative to the repository root) runs
+//! the same table on each store, e.g. the RCH store in the legacy codec, the lossless
+//! default and code step 3:
+//!
+//! ```text
+//! SVS_BENCH_STORES=.scratch/stores/rch_kdiff.svs.h5,.scratch/stores/rch.svs.h5,.scratch/stores/rch_step3.svs.h5
+//! ```
 #![cfg(feature = "hdf5")]
 
 use std::path::Path;
@@ -42,12 +50,22 @@ fn bench(store: &Hdf5Store, op: &dyn Fn(usize)) -> (f64, u64, u64, f64) {
 #[test]
 #[ignore = "benchmark on .scratch/stores/rch.svs.h5 (release build)"]
 fn bench_rch() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.scratch/stores/rch.svs.h5");
-    if !path.exists() {
-        eprintln!("skipping: {} absent", path.display());
-        return;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = std::env::var("SVS_BENCH_STORES")
+        .unwrap_or_else(|_| ".scratch/stores/rch.svs.h5".to_owned());
+    for rel in list.split(',').filter(|s| !s.is_empty()) {
+        let path = root.join(rel);
+        if !path.exists() {
+            eprintln!("skipping: {} absent", path.display());
+            continue;
+        }
+        println!("\n## {rel}");
+        bench_store(&path);
     }
-    let store = Hdf5Store::open(&path).unwrap();
+}
+
+fn bench_store(path: &Path) {
+    let store = Hdf5Store::open(path).unwrap();
     let s0 = store.level_shape(0);
     let s1 = store.level_shape(1);
     println!("RCH L0 {s0:?}, L1 {s1:?}, {} frames", store.meta().frame_times_s.len());

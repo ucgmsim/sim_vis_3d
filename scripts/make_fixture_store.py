@@ -67,14 +67,24 @@ VARIANTS = {
     "fake_v2": 1,
     "fake_v2_full": 0,
     "fake_v2_slab": 1,
+    "fake_v2_step3": 1,
     "fake_v3_multigrid": 1,
 }
 """Fixture name (store ``NAME.svs.h5``, sidecar ``NAME.expected.json``) to its
 ``volume_finest_level``."""
 MULTIGRID = "fake_v3_multigrid"
 MULTIGRID_SLAB_M = 600.0
-SLAB_M = {"fake_v2_slab": 3000.0}
+SLAB_M = {"fake_v2_slab": 3000.0, "fake_v2_step3": 3000.0}
 """Slab depth of the single-grid fixtures (0, the §31 layout, for the others)."""
+CODEC_OPTIONS: dict[str, dict[str, object]] = {
+    "fake_v2_full": {
+        "volume_codec": fmt.CODEC_KDIFF_ZSTD,
+        "surface_codec": fmt.CODEC_ZSTD,
+    },
+    "fake_v2_step3": {"code_step": 3},
+}
+"""Codec options (DESIGN.md §34): ``fake_v2_full`` keeps the legacy codecs,
+``fake_v2_step3`` is ``fake_v2_slab`` at code step 3; the rest use the defaults."""
 CHUNK_FRAME = 30
 
 
@@ -419,6 +429,7 @@ def generate(directory: Path, name: str) -> dict[str, object]:
             volume_finest_level=VARIANTS[name],
             slab_depth_m=SLAB_M.get(name, 0.0),
             overwrite=True,
+            **CODEC_OPTIONS.get(name, {}),  # type: ignore[arg-type]
         ),
     )
     context = _synthetic_context(store)

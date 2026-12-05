@@ -442,7 +442,8 @@ ATTR_CONSTRAINTS: Final[Mapping[str, Mapping[str, Any]]] = {
     fmt.ATTR_H_M: {"exclusive_min": 0},
     fmt.ATTR_SOURCE_H_M: {"exclusive_min": 0},
     fmt.ATTR_SOURCE_FACTORS: {"min": 1},
-    fmt.ATTR_CODEC: {"enum": "codecs"},
+    fmt.ATTR_CODEC: {"rule": "codec"},
+    fmt.ATTR_CODE_STEP: {"enum": "code_steps"},
     fmt.ATTR_DUMP_INTERVAL: {"min": 1},
     fmt.ATTR_TIME_STRIDE: {"min": 1},
     fmt.ATTR_TIME_AGGREGATE: {"enum": "time_aggregates"},
@@ -525,30 +526,34 @@ CODED_CLASSES: Final = {
     "volume": {
         "chunk": fmt.VOLUME_CHUNK,
         "time_axis": True,
-        "predictor": fmt.PREDICTOR_K_DIFFERENCE,
+        "spatial_rank": 3,
     },
     "surface": {
         "chunk": fmt.SURFACE_CHUNK,
         "time_axis": True,
-        "predictor": fmt.PREDICTOR_NONE,
+        "spatial_rank": 2,
     },
     "peak": {
         "chunk": fmt.PEAK_CHUNK,
         "time_axis": False,
-        "predictor": fmt.PREDICTOR_K_DIFFERENCE,
+        "spatial_rank": 3,
+        "code_step": 1,
     },
     "peak_level0": {
         "chunk": fmt.PEAK_CHUNK,
         "time_axis": False,
-        "predictor": fmt.PREDICTOR_K_DIFFERENCE,
+        "spatial_rank": 3,
+        "code_step": 1,
     },
     "surface_peak": {
         "chunk": fmt.SURFACE_PEAK_CHUNK,
         "time_axis": False,
-        "predictor": fmt.PREDICTOR_NONE,
+        "spatial_rank": 2,
+        "code_step": 1,
     },
 }
-"""Chunk rule, time axis and predictor of each coded dataset class."""
+"""Chunk rule, time axis, spatial rank (3 with a k axis) and, for the peaks,
+the only allowed code step of each coded dataset class."""
 
 ISOCHRONES: Final = fmt.RUPTURE_ISOCHRONES
 """The isochrone group, ``/rupture/isochrones``."""
@@ -595,8 +600,11 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "vref x 10^-decades), vclip > vref x 10^-decades, factors equal to its "
     "level's (fk = 1 "
     "for surfaces, (1, 1, 1) for the surface peak, volume_finest_level's for "
-    "the peak), the predictor of its class and the "
-    "codec of that predictor.",
+    "the peak), a codec valid for its class's spatial rank (layout.codec_stages, "
+    "no kdiff without a k axis), the predictor of that codec "
+    "(layout.legacy_predictors, else 'codec') and a code step of enums.code_steps "
+    "(absent means 1; the class's code_step if it has one). Vs codes have a valid "
+    "codec too (absent means zstd).",
     "isochrone_offsets": "Each segment's offsets start at 0, never decrease "
     "and end at P.",
     "triangle_indices": "Each segment's triangles index vertices below 4 Nc.",
@@ -749,7 +757,7 @@ def _attr_entry(
     }
 
 
-def _enums() -> dict[str, list[str]]:
+def _enums() -> dict[str, list[str] | list[int]]:
     """The schema's enums, from format.py's name tuples."""
     return {
         "fields": list(fmt.FIELDS),
@@ -762,8 +770,14 @@ def _enums() -> dict[str, list[str]]:
         "material_attrs": list(fmt.MATERIAL_ATTRS),
         "f_max_sources": list(fmt.F_MAX_SOURCES),
         "time_aggregates": list(fmt.TIME_AGGREGATES),
-        "predictors": [fmt.PREDICTOR_K_DIFFERENCE, fmt.PREDICTOR_NONE],
-        "codecs": list(fmt.CODECS.values()),
+        "predictors": [
+            fmt.PREDICTOR_K_DIFFERENCE,
+            fmt.PREDICTOR_NONE,
+            fmt.PREDICTOR_CODEC,
+        ],
+        "codecs": list(fmt.CODECS),
+        "codec_stages": list(fmt.CODEC_STAGES),
+        "code_steps": list(fmt.CODE_STEPS),
         "chunk_table_columns": list(fmt.CHUNK_TABLE_COLUMNS),
         "context_place_kinds": list(fmt.CONTEXT_PLACE_KINDS),
         "context_line_kinds": list(fmt.CONTEXT_LINE_KINDS),
@@ -799,6 +813,7 @@ def _dataset_attrs(
     attrs = [_attr_entry(fmt.ATTR_UNITS, True, docs, constants)]
     if template in fmt.CODED_DATASETS:
         attrs += [_attr_entry(a, True, docs, constants) for a in fmt.CODED_ATTRS]
+        attrs.append(_attr_entry(fmt.ATTR_CODE_STEP, False, docs, constants))
     if template == fmt.MATERIAL:
         attrs += [_attr_entry(a, True, docs, constants) for a in fmt.MATERIAL_ATTRS]
     if template in (
@@ -810,6 +825,7 @@ def _dataset_attrs(
             _attr_entry(a, True, docs, constants)
             for a in (*fmt.MATERIAL_ATTRS, fmt.ATTR_VP_MAX)
         ]
+        attrs.append(_attr_entry(fmt.ATTR_CODEC, False, docs, constants))
     return attrs
 
 
@@ -1048,8 +1064,15 @@ def build() -> dict[str, Any]:
             "predictors": {
                 fmt.PREDICTOR_K_DIFFERENCE: docs["PREDICTOR_K_DIFFERENCE"],
                 fmt.PREDICTOR_NONE: docs["PREDICTOR_NONE"],
+                fmt.PREDICTOR_CODEC: docs["PREDICTOR_CODEC"],
             },
-            "codec_of_predictor": dict(fmt.CODECS),
+            "codec_stages": {
+                "stages": list(fmt.CODEC_STAGES),
+                "entropy": fmt.CODEC_ENTROPY,
+                "doc": docs["CODEC_STAGES"],
+            },
+            "legacy_predictors": dict(fmt.LEGACY_PREDICTORS),
+            "code_step_doc": docs["ATTR_CODE_STEP"],
             "chunk_table": {
                 "prefix": fmt.CHUNK_TABLE_PREFIX,
                 "dtype": fmt.CHUNK_TABLE_DTYPE,
@@ -1655,15 +1678,19 @@ class _Validator:
             self.problem(
                 f"{dataset.name} factors are {found}, not {factors} (invariant coded_attrs)."
             )
-        if attrs.get("predictor") != spec["predictor"]:
+        codec = attrs.get("codec")
+        if self.check_codec_attr(dataset.name, codec, int(spec["spatial_rank"])):
+            layout = self.schema["layout"]
+            predictor = layout["legacy_predictors"].get(codec, fmt.PREDICTOR_CODEC)
+            if attrs.get("predictor") != predictor:
+                self.problem(
+                    f"{dataset.name} predictor is {attrs.get('predictor')!r}, not "
+                    f"{predictor!r} for codec {codec!r} (invariant coded_attrs)."
+                )
+        step = attrs.get("code_step", 1)
+        if "code_step" in spec and step != spec["code_step"]:
             self.problem(
-                f"{dataset.name} predictor is {attrs.get('predictor')!r}, not "
-                f"{spec['predictor']!r} (invariant coded_attrs)."
-            )
-        codec = self.schema["layout"]["codec_of_predictor"].get(spec["predictor"])
-        if attrs.get("codec") != codec:
-            self.problem(
-                f"{dataset.name} codec is {attrs.get('codec')!r}, not {codec!r} "
+                f"{dataset.name} code_step is {step!r}, not {spec['code_step']} "
                 "(invariant coded_attrs)."
             )
         try:
@@ -1695,6 +1722,21 @@ class _Validator:
                 "(invariant coded_attrs)."
             )
 
+    def check_codec_attr(self, name: str, codec: object, rank: int) -> bool:
+        """Check a codec attribute against the stages of the layout; True if valid."""
+        stages = self.schema["layout"]["codec_stages"]
+        parts = codec.split("+") if isinstance(codec, str) else [None]
+        problem = None
+        if parts[-1] != stages["entropy"]:
+            problem = f"does not end in {stages['entropy']!r}"
+        elif any(part not in stages["stages"] for part in parts[:-1]):
+            problem = f"has a stage not in {stages['stages']}"
+        elif rank == 2 and "kdiff" in parts:
+            problem = "has kdiff without a k axis"
+        if problem is not None:
+            self.problem(f"{name} codec {codec!r} {problem} (invariant coded_attrs).")
+        return problem is None
+
     def check_dataset(self, entry: Mapping[str, Any], binding: dict) -> None:
         """Check one concrete dataset of a template."""
         path = entry["template"].format(**binding)
@@ -1721,6 +1763,10 @@ class _Validator:
         self.check_codec(dataset, entry["codec"])
         self.check_chunks(dataset, entry)
         self.check_coded_attrs(dataset, entry, binding)
+        if entry["class"] == "material_code" and "codec" in dataset.attrs:
+            self.check_codec_attr(
+                path, dataset.attrs["codec"], 3 if dataset.ndim == 3 else 2
+            )
         self.check_chunk_table(dataset, entry)
 
     def check_chunk_table(self, dataset: h5py.Dataset, entry: Mapping) -> None:

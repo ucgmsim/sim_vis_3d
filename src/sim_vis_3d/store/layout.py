@@ -330,6 +330,93 @@ def k_cumsum(stored: NDArray[np.uint8], k_edge: int) -> NDArray[np.uint8]:
     return out
 
 
+_STAGE_AXES: Final = {"idiff": (0,), "jdiff": (1,), "kdiff": (2,), "lorenzo2": (0, 1)}
+"""Spatial axes (i = 0, j = 1, k = 2) differenced by each `format.CODEC_STAGES` stage."""
+
+
+def _stage_axes(codec: str, rank: int) -> list[int]:
+    """The spatial axes of a codec's stages, in writer order, for a spatial rank."""
+    stages = fmt.parse_codec(codec, rank)
+    return [a for stage in stages for a in _STAGE_AXES[stage]]
+
+
+def predict(
+    codes: NDArray[np.uint8], chunk: Sequence[int], codec: str
+) -> NDArray[np.uint8]:
+    """The writer side of a codec's predictor stages (`format.CODEC_STAGES`).
+
+    Parameters
+    ----------
+    codes : NDArray[np.uint8]
+        ``(..., *spatial)`` values whose last ``len(chunk)`` axes are the
+        dataset's spatial axes, starting at a chunk boundary on each.
+    chunk : Sequence[int]
+        The spatial chunk edges, (i, j, k) or (i, j).
+    codec : str
+        The codec.
+
+    Returns
+    -------
+    NDArray[np.uint8]
+        The bytes zstd compresses (a new array; `codes` itself for no stage).
+
+    Raises
+    ------
+    format.CodecError
+        For an invalid codec.
+    """
+    rank = len(chunk)
+    out = codes
+    for axis in _stage_axes(codec, rank):
+        src = np.moveaxis(out, axis - rank, 0)
+        diffed = src.copy()
+        diffed[1:] -= src[:-1]
+        diffed[:: chunk[axis]] = src[:: chunk[axis]]
+        out = np.moveaxis(diffed, 0, axis - rank)
+    return np.ascontiguousarray(out)
+
+
+def unpredict(
+    stored: NDArray[np.uint8], chunk: Sequence[int], codec: str
+) -> NDArray[np.uint8]:
+    """Undo `predict` (wrapping cumulative sums inside chunks, stages reversed).
+
+    Parameters
+    ----------
+    stored : NDArray[np.uint8]
+        ``(..., *spatial)`` stored bytes starting at a chunk boundary on each
+        predicted spatial axis.
+    chunk : Sequence[int]
+        The spatial chunk edges, (i, j, k) or (i, j).
+    codec : str
+        The codec.
+
+    Returns
+    -------
+    NDArray[np.uint8]
+        The values before the predictor.
+    """
+    rank = len(chunk)
+    out = stored
+    for axis in reversed(_stage_axes(codec, rank)):
+        src = np.moveaxis(out, axis - rank, 0)
+        summed = np.empty_like(src)
+        for n0 in range(0, src.shape[0], chunk[axis]):
+            np.cumsum(
+                src[n0 : n0 + chunk[axis]],
+                axis=0,
+                dtype=np.uint8,
+                out=summed[n0 : n0 + chunk[axis]],
+            )
+        out = np.moveaxis(summed, 0, axis - rank)
+    return np.ascontiguousarray(out)
+
+
+def predicted_axes(codec: str, rank: int) -> set[int]:
+    """Spatial axes a reader must read from a chunk boundary to undo `codec`."""
+    return set(_stage_axes(codec, rank))
+
+
 @dataclass(frozen=True)
 class Layout:
     """The physical layout of one store."""
@@ -589,39 +676,45 @@ def static_kwargs(shape: Sequence[int], dtype: np.dtype | str) -> dict[str, Any]
 def coded_attrs(
     vref: float,
     vclip: float,
-    predictor: str,
+    codec: str,
     factors: Sequence[int],
     decades: float = fmt.DECADES,
+    code_step: int = 1,
 ) -> dict[str, Any]:
-    """The attributes of a coded dataset (`format.CODED_ATTRS` and units).
+    """The attributes of a coded dataset (`format.CODED_ATTRS`, units, code step).
 
     Parameters
     ----------
     vref, vclip : float
         Companding parameters (m/s).
-    predictor : str
-        `format.PREDICTOR_K_DIFFERENCE` or `format.PREDICTOR_NONE`.
+    codec : str
+        The dataset's codec (`format.parse_codec`); its predictor attribute is
+        `format.predictor_of_codec`.
     factors : Sequence[int]
         Cumulative (fi, fj, fk).
     decades : float, optional
         Effective decades below vref (`format.effective_decades`).
+    code_step : int, optional
+        `format.ATTR_CODE_STEP`.
 
     Returns
     -------
     dict[str, Any]
         Attribute name to value.
     """
+    fmt.parse_codec(codec)
     return {
         fmt.ATTR_UNITS: fmt.UNITS_VELOCITY,
-        fmt.ATTR_CODEC: fmt.CODECS[predictor],
+        fmt.ATTR_CODEC: codec,
         fmt.ATTR_COMPANDING: fmt.COMPANDING_LOG,
         fmt.ATTR_VREF: float(vref),
         fmt.ATTR_VCLIP: float(vclip),
         fmt.ATTR_DECADES: float(decades),
         fmt.ATTR_BITS: int(fmt.BITS),
         fmt.ATTR_FORMULA: fmt.COMPANDING_FORMULA,
-        fmt.ATTR_PREDICTOR: predictor,
+        fmt.ATTR_PREDICTOR: fmt.predictor_of_codec(codec),
         fmt.ATTR_FACTORS: np.asarray(factors, dtype=np.int64),
+        fmt.ATTR_CODE_STEP: int(code_step),
     }
 
 

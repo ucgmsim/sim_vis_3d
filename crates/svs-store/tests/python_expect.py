@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from sim_vis_3d.store import format as fmt
-from sim_vis_3d.store.viewstore import ViewStore
+from sim_vis_3d.store.viewstore import ViewStore, read_coded
 
 
 def plane_indices(n: int, edge: int) -> list[int]:
@@ -114,7 +114,11 @@ def main() -> None:
             path = fmt.MATERIAL_VS_CODE.format(level=level)
             attrs = file[path].attrs
             data = (
-                fmt.vs_decode(file[path][()], float(attrs["min"]), float(attrs["max"]))
+                fmt.vs_decode(
+                    read_coded(file[path], dict(attrs), [slice(None)] * 3, 3),
+                    float(attrs["min"]),
+                    float(attrs["max"]),
+                )
                 .astype(np.float32)
                 .astype(np.float16)
                 .view(np.uint16)

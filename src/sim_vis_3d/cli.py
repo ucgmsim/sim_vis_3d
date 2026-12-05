@@ -123,6 +123,31 @@ def prepare(
         Path | None,
         typer.Option(help="Directory of the context tables (default: data/context)."),
     ] = None,
+    code_step: Annotated[
+        int,
+        typer.Option(
+            help="Code quantisation step of the volume and surface time series: 1"
+            " (lossless codes), 3 or 5 (at most 1 or 2 codes of error; DESIGN.md §34)."
+        ),
+    ] = 1,
+    volume_codec: Annotated[
+        str | None,
+        typer.Option(
+            help="Codec of the datasets with a k axis, e.g. idiff+jdiff+zstd"
+            " (default: chosen by --code-step)."
+        ),
+    ] = None,
+    surface_codec: Annotated[
+        str | None,
+        typer.Option(help="Codec of the surface datasets (default: lorenzo2+zstd)."),
+    ] = None,
+    exact_range: Annotated[
+        bool,
+        typer.Option(
+            help="Read every frame first for the exact vref and vclip (default:"
+            " estimate them from every 8th time block)."
+        ),
+    ] = False,
 ) -> None:
     """Convert an SW4 run into a scene store and print the report as JSON."""
     from sim_vis_3d.store.layout import Preset
@@ -151,6 +176,10 @@ def prepare(
         memory_gb=memory_gb,
         force=force,
         overwrite=overwrite,
+        code_step=code_step,
+        volume_codec=volume_codec,
+        surface_codec=surface_codec,
+        exact_range=exact_range,
     )
     try:
         report = run_prepare(
