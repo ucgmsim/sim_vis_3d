@@ -37,7 +37,7 @@ against the schema. All figures below are from `info` and the report files in
 | `--finest-spacing-m` | 200 | Finer input is low-pass decimated (centred [1,2,1]/4) to at least this spacing; 0 keeps it. |
 | `--volume-finest-level` | 1 | Finest stored volume level; 0 stores the whole volume at level 0 (the old layout). |
 | `--slab-depth-m` | 3000 | Level 0 kept down to this depth when the volume starts at level 1; 0 for no slab. |
-| `--code-step` | 1 | 1 lossless codes; 3 or 5 store at most 1 or 2 codes of error in the volume and surface time series (peaks and Vs stay exact). |
+| `--code-step` | 3 | 3 stores at most 1 code of error (86 levels, about ±2.9 % amplitude, code 0 exact) in the volume and surface time series; 1 lossless codes; 5 at most 2 codes. Peaks and Vs stay exact. |
 | `--volume-codec`, `--surface-codec` | `idiff+jdiff+zstd` (step 1), `kdiff+idiff+zstd` (step 3/5); surface `lorenzo2+zstd` | Predictor stages (`kdiff`, `idiff`, `jdiff`, `lorenzo2`) then `zstd`, all lossless. |
 | `--floor-decades` | noise-aware | Force the decades below vref. By default the floor is `max(vref·1e-4, ZFP tolerance of the .ssi)`. |
 | `--exact-range` | off | Read every frame first for exact vref and vclip; otherwise every 8th time block (all blocks under 32). |
@@ -55,20 +55,21 @@ Sizes from `sim-vis-3d info`; time, peak RSS and raw input from `*.report.json`.
 | Store | Layout | Frames | Size | Raw input | Time | Peak RSS |
 |---|---|---|---|---|---|---|
 | `local` | single grid 161×161×71, one level (volume at 200 m) | 250 × 0.1 s | 123 MB | 5.5 GB | 26 s (exact range) | 0.81 GB |
-| `rch` | single curvilinear grid 401×451×77, slab + 400 m | 900 × 0.1 s | 1008 MB | 150 GB (vel) | 252 s | 2.31 GB |
-| `rch_step3` | as `rch`, `--code-step 3` | 900 | 779 MB | 150 GB | 254 s | 2.28 GB |
+| `rch` | single curvilinear grid 401×451×77, slab + 400 m, code step 3 | 900 × 0.1 s | 779 MB | 150 GB (vel) | 347 s | 2.33 GB |
+| `rch_step3` | as `rch` (explicit `--code-step 3`, a duplicate) | 900 | 779 MB | 150 GB | 254 s | 2.28 GB |
 | `rch_small` | `--preset small`, older converter, no slab | 180 × 0.5 s max | 93 MB | 150 GB | 276 s | 2.34 GB |
 | `rch_allgrids` | 4 grids to 35.6 km (200/200/400/800 m) | 900 | 1226 MB | 62 GB (mag) | 200 s | 2.13 GB |
-| `rch_parent` | parent stack, 2 curvilinear + 2 Cartesian grids | 900 | 1218 MB | 22 GB (mag) | 110 s | 0.92 GB |
-| `rch_parent_step3` | as `rch_parent`, `--code-step 3` | 900 | 933 MB | 22 GB | 114 s | 0.85 GB |
+| `rch_parent` | parent stack, 2 curvilinear + 2 Cartesian grids, code step 3 | 900 | 933 MB | 22 GB (mag) | 141 s | 0.90 GB |
+| `rch_parent_step3` | as `rch_parent` (explicit `--code-step 3`, a duplicate) | 900 | 933 MB | 22 GB | 114 s | 0.85 GB |
 
-Where the RCH bytes go (`rch`): `/vol0` (the slab) 634 MB, `/vol1` 311 MB, surfaces 56 MB,
-everything else under 6 MB. In `rch_allgrids` grid 0 is 953 MB, the three lower grids
+Where the RCH bytes go (`rch`, code step 3): `/vol0` (the slab) 491 MB, `/vol1` 239 MB,
+surfaces 43 MB, everything else under 6 MB (lossless: 634, 311 and 56 MB). `local` and
+`rch_allgrids` were converted before §36 and are still at code step 1. In `rch_allgrids` grid 0 is 953 MB, the three lower grids
 213 MB together.
 
 How the RCH default store got here (DESIGN.md §31–§34): volume at level 0, 2525 MB
 (`rch_full.svs.h5`) → volume from level 1, 456 MB → level-0 slab to 3 km, 1212 MB → new
-lossless codecs, 1008 MB → code step 3, 779 MB. `small` was 92 MB before the slab, roughly
+lossless codecs, 1008 MB → code step 3 (the default since §36), 779 MB. `small` was 92 MB before the slab, roughly
 one fifth of the matching default store; it has not been re-measured with the slab.
 
 ## Storage policies at production scale
@@ -95,7 +96,8 @@ Measured with `.scratch/opts/policies.py` on the real natural-stack run
 frames across the record. "Production" scales the measured bytes per node to the
 production-dimension grids of `scripts/make_scale_store.py` and 1,500 frames; it assumes
 this run's energy everywhere, so it is pessimistic. The surface is always kept at 200 m.
-With `--code-step 3` every figure drops by about a quarter.
+The figures are at code step 1; the default code step 3 (DESIGN.md §36) drops every figure
+by about a quarter.
 
 | Policy | This run | Production, 0.1 s | Production, 0.5 s envelope |
 |---|---|---|---|

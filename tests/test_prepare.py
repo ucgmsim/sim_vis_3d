@@ -39,6 +39,7 @@ QUICK = pp.PrepareOptions(
     quantity_check_tail_s=0.0,
     pyramid_max_values=8000,
     volume_finest_level=0,
+    code_step=1,
 )
 """Options for the fake case: in-process, V1 run despite its 6 s record, and a
 pyramid bound that gives the 40 x 36 x 20 grid two levels."""

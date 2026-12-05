@@ -3,6 +3,7 @@ round trips, ``prepare --code-step``, the range estimate, the validator and the
 readers on new and legacy stores."""
 
 import dataclasses
+import inspect
 import shutil
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import h5py
 import numpy as np
 import pytest
 
+from sim_vis_3d import cli
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import layout as lay
 from sim_vis_3d.store import prepare as pp
@@ -28,6 +30,7 @@ QUICK = pp.PrepareOptions(
     quantity_check_tail_s=0.0,
     pyramid_max_values=8000,
     volume_finest_level=0,
+    code_step=1,
 )
 
 PIPELINES_3D = (
@@ -170,7 +173,7 @@ def _prepare(case: fake_sw4.FakeCase, out: Path, **options: object) -> pp.Prepar
 def lossless(
     fake_case: fake_sw4.FakeCase, tmp_path_factory: pytest.TempPathFactory
 ) -> Path:
-    """The fake case with the default (lossless) codecs."""
+    """The fake case with the default codecs at code step 1 (lossless codes)."""
     out = tmp_path_factory.mktemp("lossless") / "a.svs.h5"
     _prepare(fake_case, out)
     return out
@@ -217,6 +220,43 @@ def test_code_step_store(
             f["/vol0/mag"][()], f["/vol0/mag"].chunks[1:], fmt.CODEC_KDIFF_IDIFF_ZSTD
         )
         assert int(raw.max()) <= int(fmt.quantise_codes(np.uint8(255), step))
+
+
+def test_default_is_code_step_3(
+    lossless: Path, fake_case: fake_sw4.FakeCase, tmp_path: Path
+) -> None:
+    """Without --code-step the converter stores step 3 (DESIGN.md §36): the same
+    codecs and codes as an explicit step 3, at most 1 code from the lossless
+    store, code 0 exact, peaks exact."""
+    assert pp.PrepareOptions().code_step == 3
+    assert inspect.signature(cli.prepare).parameters["code_step"].default == 3
+    quick = {f: getattr(QUICK, f) for f in ("workers", "quantity_check_tail_s")}
+    default = dataclasses.replace(
+        pp.PrepareOptions(), pyramid_max_values=8000, volume_finest_level=0, **quick
+    )
+    out = tmp_path / "default.svs.h5"
+    report = pp.prepare(fake_case.input_path, fake_case.ssi_path, out, options=default)
+    explicit = _prepare(fake_case, tmp_path / "s3.svs.h5", code_step=3)
+    assert report.code_step == 3
+    assert dict(report.codecs) == dict(explicit.codecs)
+    assert report.codecs["volume"] == fmt.CODEC_KDIFF_IDIFF_ZSTD
+    assert report.codecs["surface"] == fmt.CODEC_LORENZO2_ZSTD
+    assert report.codecs["peak"] == report.codecs["vs"] == fmt.CODEC_IDIFF_JDIFF_ZSTD
+    assert validate_store(out) == []
+    exact, coarse = _all_codes(lossless), _all_codes(out)
+    same = _all_codes(tmp_path / "s3.svs.h5")
+    for path in (*CODED, "/peak/mag", "/peak/surface_mag"):
+        np.testing.assert_array_equal(coarse[path], same[path])
+    for path in CODED:
+        a, b = exact[path].astype(int), coarse[path].astype(int)
+        assert int(np.abs(a - b).max()) <= 1, path
+        np.testing.assert_array_equal(a == 0, b == 0)
+    for path in ("/peak/mag", "/peak/surface_mag"):
+        np.testing.assert_array_equal(exact[path], coarse[path])
+    with h5py.File(out) as f:
+        assert f["/vol0/mag"].attrs[fmt.ATTR_CODE_STEP] == 3
+        assert f["/surface0/mag"].attrs[fmt.ATTR_CODE_STEP] == 3
+        assert f["/peak/mag"].attrs[fmt.ATTR_CODE_STEP] == 1
 
 
 def test_codes_match_the_source_at_step_1(lossless: Path) -> None:

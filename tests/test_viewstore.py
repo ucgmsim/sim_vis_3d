@@ -43,6 +43,7 @@ def store_path(
             quantity_check_tail_s=0.0,
             pyramid_max_values=8000,
             volume_finest_level=0,
+            code_step=1,
         ),
     )
     return out

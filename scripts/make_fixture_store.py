@@ -84,7 +84,9 @@ CODEC_OPTIONS: dict[str, dict[str, object]] = {
     "fake_v2_step3": {"code_step": 3},
 }
 """Codec options (DESIGN.md §34): ``fake_v2_full`` keeps the legacy codecs,
-``fake_v2_step3`` is ``fake_v2_slab`` at code step 3; the rest use the defaults."""
+``fake_v2_step3`` is ``fake_v2_slab`` at code step 3; the rest use the default
+codecs at an explicit code step 1 (lossless codes, not the converter's default 3),
+so the Rust sidecar tests stay byte-stable."""
 CHUNK_FRAME = 30
 
 
@@ -391,6 +393,7 @@ def generate_multigrid(directory: Path, name: str) -> dict[str, object]:
             pyramid_max_values=1000,
             volume_finest_level=VARIANTS[name],
             slab_depth_m=MULTIGRID_SLAB_M,
+            code_step=1,
             overwrite=True,
         ),
     )
@@ -429,7 +432,7 @@ def generate(directory: Path, name: str) -> dict[str, object]:
             volume_finest_level=VARIANTS[name],
             slab_depth_m=SLAB_M.get(name, 0.0),
             overwrite=True,
-            **CODEC_OPTIONS.get(name, {}),  # type: ignore[arg-type]
+            **({"code_step": 1} | CODEC_OPTIONS.get(name, {})),  # type: ignore[arg-type]
         ),
     )
     context = _synthetic_context(store)

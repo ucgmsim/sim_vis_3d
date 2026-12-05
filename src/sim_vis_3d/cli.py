@@ -126,10 +126,11 @@ def prepare(
     code_step: Annotated[
         int,
         typer.Option(
-            help="Code quantisation step of the volume and surface time series: 1"
-            " (lossless codes), 3 or 5 (at most 1 or 2 codes of error; DESIGN.md §34)."
+            help="Code quantisation step of the volume and surface time series: 3"
+            " (the default: at most 1 code of error, code 0 exact), 1 (lossless"
+            " codes) or 5 (at most 2 codes of error); DESIGN.md §34, §36."
         ),
-    ] = 1,
+    ] = 3,
     volume_codec: Annotated[
         str | None,
         typer.Option(

@@ -177,9 +177,10 @@ class PrepareOptions:
     grids: str = "all"
     """``all``: every grid of an all-grid ``.ssi`` (a multi-grid store when it has
     more than one); ``top``: the top grid only (the single-grid layout)."""
-    code_step: int = 1
-    """`format.ATTR_CODE_STEP` of the volume and surface time series: 1
-    (lossless codes), 3 or 5 (DESIGN.md §34). Peaks and Vs codes stay at 1."""
+    code_step: int = 3
+    """`format.ATTR_CODE_STEP` of the volume and surface time series: 3 by
+    default (at most 1 code of error, code 0 exact; DESIGN.md §36), 1 (lossless
+    codes) or 5 (DESIGN.md §34). Peaks and Vs codes stay at 1."""
     volume_codec: str | None = None
     """Codec of every dataset with a k axis (volume time series, peaks, Vs
     codes); None uses `format.default_codec` (3, code_step) for the volume and

@@ -80,9 +80,9 @@ The wavefield is ground velocity for `rupturehdf5`/SRF sources even though SW4 l
 | Case | SW4 input | What | Store (`.scratch/stores/`, untracked) |
 |---|---|---|---|
 | local | `sw4_case/sw4_case.in` | Canterbury, flat surface, 161×161×71 at 200 m, 25 s | `local.svs.h5` (123 MB) |
-| rch | `sw4_case/rch/run.in` | Fiordland Mw 5.15, curvilinear top grid to 14 km, 90 s, top grid only | `rch.svs.h5` (1008 MB), `rch_step3.svs.h5`, `rch_small.svs.h5` |
+| rch | `sw4_case/rch/run.in` | Fiordland Mw 5.15, curvilinear top grid to 14 km, 90 s, top grid only | `rch.svs.h5` (779 MB), `rch_step3.svs.h5`, `rch_small.svs.h5` |
 | rch-allgrids | `sw4_case/rch-allgrids/run.in` | same event, four grids to 35.6 km, `grids=all mode=mag` | `rch_allgrids.svs.h5` (1226 MB) |
-| rch-allgrids parent | `sw4_case/rch-allgrids/run_parent.in` | the production grid stack (two curvilinear grids) | `rch_parent.svs.h5` (1218 MB), `rch_parent_step3.svs.h5` |
+| rch-allgrids parent | `sw4_case/rch-allgrids/run_parent.in` | the production grid stack (two curvilinear grids) | `rch_parent.svs.h5` (933 MB), `rch_parent_step3.svs.h5` |
 
 The large SW4 outputs are untracked; each case's README says where they came from.
 Regenerate the stores with the commands recorded on the first line of each
@@ -99,7 +99,9 @@ uv run sim-vis-3d prepare sw4_case/rch-allgrids/run_parent.in --ssi sw4_case/rch
     --material sw4_case/rch-allgrids/output_parent -o .scratch/stores/rch_parent.svs.h5 --workers 3 --memory-gb 8 --overwrite
 ```
 
-The `*_step3` stores add `--code-step 3`. `rch_small.svs.h5` has no logged command; its
+These commands use the default code step 3 (DESIGN.md §36); add `--code-step 1` for
+lossless codes. The `*_step3` stores were made with an explicit `--code-step 3` before it
+became the default and now duplicate `rch` and `rch_parent`. `rch_small.svs.h5` has no logged command; its
 report says `--preset small` on the rch inputs, made by an older converter (before the
 level-0 slab and the codec defaults). `rch_full`, `rch_kdiff` are older layouts kept for
 comparison, `scale.svs.h5` is a synthetic store at production dimensions
