@@ -115,7 +115,13 @@ known-first-party = ["sim_vis_3d"]
 [tool.npdlint]
 include = ["src/sim_vis_3d"]
 select = ["ALL"]
-ignore = ["ES01", "SA01", "EX01"]
-# Private helpers (a leading underscore) are documented by a one-line summary,
-# and constructors' parameters are documented on their class.
-exclude-object-patterns = ['\._[a-z]\w*$', '\.__init__$']
+# Public objects need a summary; Parameters, Returns and Yields list only the
+# entries that say more than the signature and its types.
+ignore = ["ES01", "SA01", "EX01", "PR01", "RT01", "YD01"]
+# Private objects (a leading underscore, or inside one), dunders and nested
+# functions are not linted: at most a one-line summary.
+exclude-object-patterns = ['\._\w+(\.|$)']
+
+[[tool.npdlint.scope]]
+match = { nested = true }
+skip = true

@@ -16,7 +16,7 @@ FakeFactory = Callable[..., fake_sw4.FakeCase]
 
 
 def _grid(shape: tuple[int, int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Index arrays of a patch."""
+    """Return the index arrays of a patch."""
     i, j, k = np.indices(shape)
     return i, j, k
 
@@ -130,8 +130,7 @@ def test_bad_precision(tmp_path: Path) -> None:
 
 
 def test_real_material(real_output: Path) -> None:
-    """The real Vs: one 200 m patch over the whole 221 x 221 x 101 domain,
-    plausible values, and the .ssi window is nodes 30..190 of it."""
+    """The real Vs: one 200 m patch over 221 x 221 x 101; the .ssi window is 30..190."""
     header, patches, z = read_volimage(real_output / "material.cycle=0000.s.3Dimg")
     assert (header["precision"], header["mode_name"], header["gridinfo"]) == (4, "s", 0)
     assert z is None

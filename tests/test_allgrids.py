@@ -288,17 +288,18 @@ def test_volume_finest_level_rule() -> None:
 
 
 def _corrupt(
-    store: Path, tmp_path: Path, edit: Callable[[h5py.File], None]
+    store: Path, copy_store: Callable[[Path], Path], edit: Callable[[h5py.File], None]
 ) -> list[str]:
     """Validate a copy of `store` changed by `edit(file)`."""
-    path = tmp_path / f"bad{len(list(tmp_path.iterdir()))}.svs.h5"
-    path.write_bytes(store.read_bytes())
+    path = copy_store(store)
     with h5py.File(path, "r+") as file:
         edit(file)
     return validate_store(path)
 
 
-def test_validator_multigrid_corruptions(multi: Path, tmp_path: Path) -> None:
+def test_validator_multigrid_corruptions(
+    multi: Path, copy_store: Callable[[Path], Path]
+) -> None:
     """Missing grid datasets, broken tiling, slab and version are reported."""
 
     def drop_peak(f: h5py.File) -> None:
@@ -319,16 +320,16 @@ def test_validator_multigrid_corruptions(multi: Path, tmp_path: Path) -> None:
     def stray(f: h5py.File) -> None:
         f.create_dataset("/grids/1/extra", data=[1])
 
-    problems = _corrupt(multi, tmp_path, drop_peak)
+    problems = _corrupt(multi, copy_store, drop_peak)
     assert any("/grids/1/peak/mag is missing" in p for p in problems)
-    assert any("depth_top_m" in p for p in _corrupt(multi, tmp_path, gap))
-    assert any("level0_nk" in p for p in _corrupt(multi, tmp_path, slab))
-    assert any("format version" in p for p in _corrupt(multi, tmp_path, version))
-    problems = _corrupt(multi, tmp_path, interface)
+    assert any("depth_top_m" in p for p in _corrupt(multi, copy_store, gap))
+    assert any("level0_nk" in p for p in _corrupt(multi, copy_store, slab))
+    assert any("format version" in p for p in _corrupt(multi, copy_store, version))
+    problems = _corrupt(multi, copy_store, interface)
     assert any("interface_layer is missing" in p for p in problems)
     assert any(
         "Unexpected dataset /grids/1/extra" in p
-        for p in _corrupt(multi, tmp_path, stray)
+        for p in _corrupt(multi, copy_store, stray)
     )
 
 
@@ -336,21 +337,12 @@ def test_validator_multigrid_corruptions(multi: Path, tmp_path: Path) -> None:
 
 
 @pytest.fixture(scope="module")
-def slab_store(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def slab_store(make_store: Callable[..., pp.PrepareReport]) -> Path:
     """The default one-grid fake case with the default 3000 m slab."""
-    directory = tmp_path_factory.mktemp("slab")
-    case = fake_sw4.write_fake_case(directory / "case")
-    out = directory / "slab.svs.h5"
-    pp.prepare(
-        case.input_path,
-        case.ssi_path,
-        out,
-        options=dataclasses.replace(OPTIONS, pyramid_max_values=8000),
-    )
-    return out
+    return make_store(slab_depth_m=3000.0, code_step=3).output
 
 
-def test_single_grid_slab(slab_store: Path, tmp_path: Path) -> None:
+def test_single_grid_slab(slab_store: Path, copy_store: Callable[[Path], Path]) -> None:
     """vol0, Vs codes and the level-0 peak hold the 16 layers down to 3000 m."""
     assert pp.PrepareOptions().slab_depth_m == 3000.0
     assert validate_store(slab_store) == []
@@ -386,22 +378,7 @@ def test_single_grid_slab(slab_store: Path, tmp_path: Path) -> None:
     def wrong(f: h5py.File) -> None:
         f["/grids/0"].attrs[fmt.ATTR_LEVEL0_NK] = 12
 
-    assert any("level0_nk" in p for p in _corrupt(slab_store, tmp_path, wrong))
-
-
-def test_no_slab(tmp_path: Path) -> None:
-    """--slab-depth-m 0 writes no volume level 0."""
-    case = fake_sw4.write_fake_case(tmp_path / "case")
-    out = tmp_path / "noslab.svs.h5"
-    pp.prepare(
-        case.input_path,
-        case.ssi_path,
-        out,
-        options=dataclasses.replace(OPTIONS, pyramid_max_values=8000, slab_depth_m=0.0),
-    )
-    with h5py.File(out, "r") as file:
-        assert fmt.GRIDS_VOLUME.format(grid=0, level=0) not in file
-        assert fmt.ATTR_LEVEL0_NK not in file["/grids/0"].attrs
+    assert any("level0_nk" in p for p in _corrupt(slab_store, copy_store, wrong))
 
 
 # --- real conversions ---------------------------------------------------------------

@@ -1,25 +1,8 @@
-"""Write a small SW4 case in the layout SW4 writes, for tests.
+"""Write a small SW4 case (``.ssi``, volimages, input) the way SW4 writes it.
 
-Each writer copies SW4's own (``/home/jake/src/sw4/src``, ucgmsim fork), not
-this package's readers, so tests can use these files as an independent
-oracle:
-
-- ``.ssi`` (`write_ssi`): ``ESSI3D.C`` and ``ESSI3DHDF5.C``. Six header
-  datasets of float64 at the root, then ``vel_0 ijk layout``, ``vel_1 ijk
-  layout`` and ``vel_2 ijk layout`` of shape ``(nt, ni, nj, nk)`` (k fastest),
-  and with topography ``z coordinates`` of shape ``(ni, nj, nk)``. No groups and
-  no attributes. Uncompressed datasets are contiguous; compressed ones are
-  chunked ``(bufferInterval, cx, cy, nk)``, with cx, cy the largest window any
-  MPI rank holds, rounded down to a multiple of 4 when above 4
-  (``init_write_vel``).
-- volimage (`write_volimage`): ``Image3D::write_image``. A 61-byte header, a
-  40-byte record per patch (grid), then each patch's values with i fastest,
-  then the z of every curvilinear patch when ``gridinfo`` is 1.
-- The input file (`write_sw4_input`): the commands `write_fake_case` needs.
-
-With a slip-rate rupture SW4's solution u, which it calls displacement, is
-ground velocity, so the fake case writes the plane-wave `analytic.velocity`
-(also for the point sources, whose cases only test the source classification).
+Each writer copies SW4's own code (``ESSI3D*.C``, ``Image3D::write_image``),
+not this package's readers, so the files are an independent oracle. With a
+rupture SW4's "displacement" is velocity, so `analytic.velocity` is written.
 """
 
 import dataclasses
@@ -92,20 +75,6 @@ def sw4_box_indices(
 
     This is ``ESSI3D::setup``: start = floor(lo / h) + 1, end = ceil(hi / h) + 1,
     each clamped to [1, n_global].
-
-    Parameters
-    ----------
-    lo_m, hi_m : float
-        The box's ends (m).
-    h_m : float
-        Grid spacing (m).
-    n_global : int
-        Nodes along the axis in the whole grid.
-
-    Returns
-    -------
-    tuple[int, int]
-        First and last 1-based node index, inclusive.
     """
     start = math.floor(lo_m / h_m) + 1
     end = math.ceil(hi_m / h_m) + 1
@@ -113,20 +82,7 @@ def sw4_box_indices(
 
 
 def rank_ranges(n_global: int, n_ranks: int) -> list[tuple[int, int]]:
-    """Split 1-based nodes 1..n_global into contiguous, balanced rank ranges.
-
-    Parameters
-    ----------
-    n_global : int
-        Nodes along the axis.
-    n_ranks : int
-        Ranks along the axis.
-
-    Returns
-    -------
-    list[tuple[int, int]]
-        Each rank's first and last node, inclusive.
-    """
+    """Split 1-based nodes 1..n_global into contiguous, balanced rank ranges."""
     edges = np.linspace(0, n_global, n_ranks + 1).round().astype(int)
     return [(int(a) + 1, int(b)) for a, b in itertools.pairwise(edges)]
 
@@ -142,22 +98,6 @@ def sw4_chunk_shape(
     ``ESSI3DHDF5::init_write_vel``: the maximum over ranks of each rank's
     window of the box, along x and y, rounded down to a multiple of 4 when
     above 4; all of k; and ``bufferInterval`` frames.
-
-    Parameters
-    ----------
-    box : Sequence[tuple[int, int]]
-        The box's 1-based node range along x and y.
-    n_global : Sequence[int]
-        Nodes along x and y in the whole grid.
-    nk : int
-        Nodes along z in the box.
-    buffer_interval : int
-        SW4's effective ``bufferInterval``.
-
-    Returns
-    -------
-    tuple[int, int, int, int]
-        The chunk shape ``(t, i, j, k)``.
     """
     edges = []
     for (lo, hi), n, ranks in zip(box, n_global, RANKS, strict=True):
@@ -183,38 +123,7 @@ def write_ssi(
     precision: int = 4,
     z_coordinates: npt.NDArray[np.floating] | None = None,
 ) -> Path:
-    """Write an SW4 ``ssioutput`` file.
-
-    Parameters
-    ----------
-    path : Path
-        The ``.ssi`` file.
-    values : np.ndarray
-        ``(nt, ni, nj, nk, 3)`` solution, in SW4 components x, y, z.
-    h_m : float
-        Grid spacing (m).
-    origin_m : Sequence[float]
-        SW4 (x, y, z) of node (0, 0, 0) (m).
-    azimuth_deg : float
-        Grid azimuth (degrees).
-    lon_lat : Sequence[float]
-        Longitude and latitude of SW4 (x, y) = (0, 0).
-    dt_s : float
-        Solver time step (s); also the ``time start`` SW4 records.
-    chunks : tuple[int, int, int, int] | None
-        Chunk shape; None for SW4's contiguous, uncompressed layout.
-    compression : Mapping[str, object] | None
-        An hdf5plugin filter, used with `chunks`.
-    precision : int
-        4 for float32, 8 for float64.
-    z_coordinates : np.ndarray | None
-        ``(ni, nj, nk)`` z of the curvilinear top grid's nodes, or None.
-
-    Returns
-    -------
-    Path
-        The written file.
-    """
+    """Write an SW4 ``ssioutput`` file."""
     dtype = np.dtype("<f4") if precision == 4 else np.dtype("<f8")
     with h5py.File(path, "w", libver="latest") as handle:
         for name, data in (
@@ -262,26 +171,7 @@ def write_volimage(
     precision: int = 4,
     time_s: float = 0.0,
 ) -> Path:
-    """Write an SW4 volimage (``.3Dimg``) file.
-
-    Parameters
-    ----------
-    path : Path
-        The file.
-    mode : int
-        SW4's ``Image3DMode`` code.
-    patches : Sequence[Patch]
-        The grids, coarsest (deepest) first and the top grid last.
-    precision : int
-        4 for float32, 8 for float64.
-    time_s : float
-        The image's simulation time (s).
-
-    Returns
-    -------
-    Path
-        The written file.
-    """
+    """Write an SW4 volimage (``.3Dimg``) file."""
     gridinfo = int(any(patch.z_m is not None for patch in patches))
     value = "<f4" if precision == 4 else "<f8"
     created = b"Sat Dec  5 08:32:31 2026\n"
@@ -306,20 +196,7 @@ def write_volimage(
 
 
 def write_sw4_input(path: Path, commands: Sequence[str]) -> Path:
-    """Write an SW4 input file, one command per line, after a comment header.
-
-    Parameters
-    ----------
-    path : Path
-        The input file.
-    commands : Sequence[str]
-        The command lines.
-
-    Returns
-    -------
-    Path
-        The written file.
-    """
+    """Write an SW4 input file, one command per line, after a comment header."""
     header = ["# Fake SW4 case for sim_vis_3d tests.", ""]
     path.write_text("\n".join([*header, *commands, ""]))
     return path
@@ -344,34 +221,10 @@ def write_fake_case(
     """Write a complete fake SW4 case: input, ``.ssi`` and volimages.
 
     The ``.ssi`` covers `analytic`'s NI x NJ x NK nodes from `analytic.ORIGIN_M`
-    over NT frames, inside a domain of `analytic.DOMAIN_M`.
-
-    Parameters
-    ----------
-    directory : Path
-        Where to write; the input file is ``case.in`` and outputs go in
-        ``output/``.
-    zfp : {"reversible", "accuracy"} | None
-        ZFP mode of the ``.ssi`` (``zfp-reversible=1`` or
-        ``zfp-accuracy=ZFP_ACCURACY_M_S``), or None for uncompressed.
-    topography : bool
-        Write a curvilinear top grid (``z coordinates`` and a curvilinear
-        volimage patch). Implies two patches.
-    source : {"rupture", "point_step", "point_pulse"}
-        The source command: ``rupturehdf5``, or a point ``source`` with a
-        step-like (``GaussianInt``) or pulse-like (``Gaussian``) time function.
-    patches : int
-        Volimage patches: 1 (one grid) or 2 (mesh refinement at
-        `analytic.REFINEMENT_Z_M`).
-    precision : int
-        4 or 8 bytes per value.
-    buffer_interval : int
-        ``bufferInterval`` of the ``ssioutput`` command.
-
-    Returns
-    -------
-    FakeCase
-        What was written.
+    over NT frames, inside a domain of `analytic.DOMAIN_M`. Writes ``case.in``
+    and ``output/``. `source` "point_step" is a ``GaussianInt`` point source
+    and "point_pulse" a ``Gaussian`` one; `topography` implies two patches,
+    the second below `analytic.REFINEMENT_Z_M`.
     """
     if topography:
         patches = 2
@@ -497,13 +350,7 @@ def write_fake_case(
 
 
 def analytic_material() -> dict[str, Callable[..., npt.NDArray[np.float64]]]:
-    """Return the material functions the fake volimages hold, by SW4 mode name.
-
-    Returns
-    -------
-    dict[str, Callable]
-        ``s`` (Vs), ``p`` (Vp) and ``rho``, each a function of SW4 x, y, z.
-    """
+    """Return the material functions the fake volimages hold, by SW4 mode name."""
     return {"s": analytic.vs, "p": analytic.vp, "rho": analytic.rho}
 
 
@@ -670,33 +517,6 @@ def write_fake_allgrids_case(
     the root (with the root's grid attributes), every other grid g in group
     ``grid<g>`` (g = SW4 index, 0 the coarsest and deepest), each window
     snapped to the grid's own nodes, interface layers written in both grids.
-
-    Parameters
-    ----------
-    directory : Path
-        Where to write (``case.in`` and ``output/``).
-    stack : Sequence[GridSpec], optional
-        The grids from the top down.
-    topography : bool, optional
-        A Gaussian hill (`analytic.topography_z`) on the free surface; needs
-        a curvilinear top grid.
-    mode : {"vel", "mag"}, optional
-        Three components or |u| only.
-    zfp : bool, optional
-        Compress with ZFP accuracy `ZFP_ACCURACY_M_S`, chunked as SW4 does.
-    nt : int, optional
-        Frames.
-    depth_m : float or None, optional
-        ``ssioutput depth``; the bottom of the stack by default.
-    buffer_interval : int, optional
-        SW4's ``bufferInterval`` (the time edge of compressed chunks).
-    with_volimages : bool, optional
-        Also write the s, p and rho volimages of every grid.
-
-    Returns
-    -------
-    FakeAllGridsCase
-        What was written.
     """
     output = directory / "output"
     output.mkdir(parents=True, exist_ok=True)

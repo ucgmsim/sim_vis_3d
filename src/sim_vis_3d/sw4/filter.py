@@ -1,35 +1,18 @@
-"""SW4's source prefilter, replicated.
+"""SW4's source prefilter (``Filter.C``), replicated.
 
-SW4's ``prefilter`` command filters every source time function with a
-Butterworth filter (``Filter.C``):
+A Butterworth cascade (``computeSOS``): one first-order section for an odd
+order's real pole plus one second-order section per conjugate pair (two for a
+bandpass), bilinear-transformed with pre-warped corners tan(pi fc dt). Each
+section runs in direct form I with its state started as if the series had
+always held its first value (``evaluate``); ``passes=2`` adds a backward pass.
 
-- ``order`` is the number of poles of the analog prototype. Poles sit at
-  angles pi - pi / (2 order), pi - 3 pi / (2 order), ... and are realised as
-  one first-order section for the real pole of an odd order plus one
-  second-order section per conjugate pair (two per pair for a bandpass)
-  (``computeSOS``).
-- The digital filter is the bilinear transform with pre-warped corners,
-  omega_c = tan(pi fc dt) (``a2d``), where dt is the sample interval of the
-  series being filtered.
-- Each section is run in direct form I. Its state starts as if the series had
-  always held its first value (``evaluate``), which for a series that starts
-  at zero is the zero state.
-- ``passes=2`` runs the cascade forwards, then backwards over the result: a
-  zero-phase filter.
-
-For a discrete time function, as every subfault of a rupture is
-(``Source::prepareTimeFunc``), SW4 designs the filter at the series' **own**
-sample interval (the rupture file's ``DT``, not the solver step), pads the
-series with ``ceil(precursor / dt)`` zeros on both sides, where the precursor
-is 12 over the slowest pole's decay rate (``estimatePrecursor``; 0 for one
-pass), filters it, and for a two-pass bandpass tapers its first 23 samples.
-The padded series starts that many samples earlier: this is the acausal
-precursor SW4's pre-roll steps cover. Analytic time functions are instead
-filtered at the solver step, without padding (not replicated here).
-
-The filter is linear and the same for every subfault, so filtering a moment
-rate binned on the subfaults' common sample grid equals summing the filtered
-subfault moment rates, up to that binning (`prefilter_moment_rate`).
+For a discrete time function such as a rupture subfault
+(``Source::prepareTimeFunc``), SW4 designs the filter at the series' own
+sample interval (the rupture file's ``DT``, not the solver step), pads
+``ceil(precursor / dt)`` zeros on both sides (precursor = 12 / slowest pole
+decay rate, 0 for one pass) and tapers a two-pass bandpass's first 23 samples.
+The filter is linear and the same for every subfault, so filtering the binned
+moment rate equals summing the filtered subfault moment rates.
 """
 
 import cmath
@@ -42,15 +25,13 @@ from scipy import signal as sps
 from sim_vis_3d.sw4.case import PrefilterSpec
 
 PRECURSOR_DECAYS = 12.0
-"""Decay times of the slowest pole SW4 allows for the acausal precursor of a
-two-pass filter (``Filter::estimatePrecursor``)."""
+"""Decay times of the slowest pole in a two-pass precursor (``estimatePrecursor``)."""
 
 RAMP_START = 3
-"""First non-zero sample (1-based, as in SW4) of the taper SW4 applies to a
-two-pass bandpass-filtered discrete time function."""
+"""First non-zero sample (1-based, as in SW4) of the two-pass bandpass taper."""
 
 RAMP_LENGTH = 20
-"""Number of samples over which that taper rises from 0 to 1."""
+"""Samples over which that taper rises from 0 to 1."""
 
 
 def _a2d(
@@ -71,7 +52,7 @@ def _a2d(
 
 
 def _design(spec: PrefilterSpec, dt_s: float) -> tuple[NDArray[np.float64], float]:
-    """SW4's second-order sections and slowest pole decay rate (``computeSOS``)."""
+    """Return SW4's sections and slowest pole decay rate (``computeSOS``)."""
     if spec.kind not in ("lowpass", "bandpass"):
         raise ValueError(
             f"SW4 prefilter kind must be lowpass or bandpass, not {spec.kind}."
@@ -79,7 +60,6 @@ def _design(spec: PrefilterSpec, dt_s: float) -> tuple[NDArray[np.float64], floa
     if spec.order < 1:
         raise ValueError(f"A prefilter needs at least one pole, not {spec.order}.")
     if spec.passes not in (1, 2):
-        # SW4's processPrefilter refuses these too.
         raise ValueError(f"SW4 prefilter passes must be 1 or 2, not {spec.passes}.")
     corners = [spec.fc2_hz] if spec.kind == "lowpass" else [spec.fc1_hz, spec.fc2_hz]
     for fc in corners:
@@ -132,18 +112,11 @@ def _design(spec: PrefilterSpec, dt_s: float) -> tuple[NDArray[np.float64], floa
 def sos_sections(spec: PrefilterSpec, dt_s: float) -> NDArray[np.float64]:
     """Return SW4's second-order sections for a prefilter at a sample interval.
 
-    Parameters
-    ----------
-    spec : PrefilterSpec
-        The prefilter.
-    dt_s : float
-        Sample interval of the series to filter (s).
-
     Returns
     -------
     NDArray[np.float64]
-        ``(nsections, 6)`` rows (b0, b1, b2, 1, a1, a2), in SW4's order and with
-        SW4's per-section gains; scipy's ``sos`` layout.
+        ``(nsections, 6)`` rows (b0, b1, b2, 1, a1, a2) in SW4's order and
+        per-section gains; scipy's ``sos`` layout.
 
     Raises
     ------
@@ -155,20 +128,7 @@ def sos_sections(spec: PrefilterSpec, dt_s: float) -> NDArray[np.float64]:
 
 
 def precursor_s(spec: PrefilterSpec, dt_s: float) -> float:
-    """Return the length of the acausal precursor SW4 allows for (s).
-
-    Parameters
-    ----------
-    spec : PrefilterSpec
-        The prefilter.
-    dt_s : float
-        Sample interval of the series to filter (s).
-
-    Returns
-    -------
-    float
-        12 over the slowest pole's decay rate for two passes, else 0.
-    """
+    """Return the acausal precursor SW4 allows for (s); 0 for one pass."""
     slowest = _design(spec, dt_s)[1]
     if spec.passes == 2 and slowest > 0:
         return PRECURSOR_DECAYS / slowest
@@ -178,7 +138,7 @@ def precursor_s(spec: PrefilterSpec, dt_s: float) -> float:
 def _section(
     row: NDArray[np.float64], values: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """One direct-form-I section whose state starts at the series' first value."""
+    """Run one direct-form-I section whose state starts at the series' first value."""
     b, a = row[:3], row[3:]
     if values.size == 0:
         return values
@@ -190,22 +150,7 @@ def _section(
 def sw4_filter(
     signal: ArrayLike, dt_s: float, spec: PrefilterSpec
 ) -> NDArray[np.float64]:
-    """Filter a series exactly as SW4's ``Filter::evaluate`` does.
-
-    Parameters
-    ----------
-    signal : ArrayLike
-        ``(n,)`` samples at interval `dt_s`.
-    dt_s : float
-        Sample interval (s), at which the filter is designed.
-    spec : PrefilterSpec
-        The prefilter.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(n,)`` filtered samples, not padded.
-    """
+    """Filter ``(n,)`` samples as SW4's ``Filter::evaluate`` does (unpadded)."""
     values = np.asarray(signal, dtype=np.float64).copy()
     sections = sos_sections(spec, dt_s)
     for row in sections:
@@ -227,10 +172,6 @@ def sw4_prefilter(
     ----------
     signal : ArrayLike
         ``(n,)`` samples at interval `dt_s`, the first at some start time t0.
-    dt_s : float
-        Sample interval (s) of the series; SW4 designs the filter at it.
-    spec : PrefilterSpec
-        The prefilter.
 
     Returns
     -------
@@ -248,8 +189,7 @@ def sw4_prefilter(
         and spec.kind == "bandpass"
         and RAMP_START + RAMP_LENGTH <= filtered.size
     ):
-        # SW4's 1-based samples 1 .. RAMP_START - 1 become 0, and samples
-        # RAMP_START .. RAMP_START + RAMP_LENGTH are scaled by a C3 ramp.
+        # 1-based samples RAMP_START .. RAMP_START + RAMP_LENGTH get a C3 ramp.
         filtered[: RAMP_START - 1] = 0.0
         xi = np.arange(RAMP_LENGTH + 1) / RAMP_LENGTH
         weight = xi**4 * (35 - 84 * xi + 70 * xi**2 - 20 * xi**3)
@@ -269,8 +209,6 @@ def prefilter_moment_rate(
         slip-rate sample grid (the rupture file's ``DT``).
     rate : ArrayLike
         ``(n,)`` moment rate (N m/s).
-    spec : PrefilterSpec
-        The prefilter.
 
     Returns
     -------

@@ -1,8 +1,6 @@
 """The colour tables the converter stores in ``/display/lut/{name}``.
 
-Each table has 256 sRGB entries; entry n is the colour at a normalised value
-of ``n / 255``. The viewer reads the tables from the store rather than
-rebuilding them.
+Each has 256 sRGB entries; entry n is the colour at normalised value n / 255.
 """
 
 from collections.abc import Mapping
@@ -17,7 +15,6 @@ LUT_SIZE: Final = 256
 
 
 def _ramp(anchors: ArrayLike) -> NDArray[np.uint8]:
-    """A table from evenly spaced sRGB anchors, interpolated per channel."""
     anchors = np.asarray(anchors, dtype=np.float64)
     shade = np.linspace(0.0, 1.0, LUT_SIZE)
     x = np.linspace(0.0, 1.0, len(anchors))
@@ -60,10 +57,11 @@ _MAGMA_33: Final = (
     (252, 240, 178),
     (252, 253, 191),
 )
-"""Matplotlib's magma (van der Walt and Smith, CC0) over [0.12, 1] at 33 even
-anchors, rounded to 8 bits; within 2 levels of magma once interpolated. Its
-near-black start is dropped, as in shake_movie, so weak motion is not read as
-a hole."""
+"""Matplotlib's magma (CC0) over [0.12, 1] at 33 anchors, 8-bit.
+
+The near-black start is dropped, as in shake_movie, so weak motion does not
+read as a hole.
+"""
 
 _VIRIDIS_33: Final = (
     (68, 1, 84),
@@ -100,15 +98,11 @@ _VIRIDIS_33: Final = (
     (236, 229, 27),
     (253, 231, 37),
 )
-"""Matplotlib's viridis (van der Walt and Smith, CC0) at 33 even anchors,
-rounded to 8 bits; within 3 levels of viridis once interpolated."""
+"""Matplotlib's viridis (CC0) at 33 anchors, 8-bit."""
 
 
 def _hot() -> NDArray[np.uint8]:
-    """rupture_generator's ``view.HOT``: red, green, blue ramps in turn."""
-    # Copied from rupture_generator/view.py (ucgmsim/rupture_generator), so
-    # slip looks as it does there: each channel ramps linearly from 0 to 255
-    # over [start, start + span] of the scale.
+    """Return rupture_generator's ``view.HOT`` (copied): R, G, B ramps in turn."""
     shade = np.linspace(0.0, 1.0, LUT_SIZE)
     rgb = np.stack(
         [
@@ -121,7 +115,6 @@ def _hot() -> NDArray[np.uint8]:
 
 
 def _frozen(table: NDArray[np.uint8]) -> NDArray[np.uint8]:
-    """``table``, made read-only."""
     table.setflags(write=False)
     return table
 
@@ -133,7 +126,4 @@ LUTS: Final[Mapping[str, NDArray[np.uint8]]] = MappingProxyType(
         "slip": _frozen(_hot()),
     }
 )
-"""The colour tables, ``(256, 3)`` read-only u8 sRGB, keyed by
-``format.LUT_NAMES``: ``magnitude`` (magma from 0.12) for speeds, ``vs`` (viridis) for
-shear-wave speed, ``slip`` (rupture_generator's hot) for slip. ``prepare``
-writes these to ``/display/lut/{name}``."""
+"""The ``(256, 3)`` read-only u8 sRGB tables, keyed by ``format.LUT_NAMES``."""

@@ -8,14 +8,12 @@ import os
 import shutil
 import struct
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 
 import fake_rupture as fake
 import numpy as np
 import pyproj
 import pytest
-import scipy.signal
 from numpy.typing import NDArray
 
 from sim_vis_3d import rupture as rp
@@ -40,23 +38,7 @@ FAKE_GEOREF = Sw4Georef(lon=172.62, lat=-43.66, azimuth_deg=30.0, projection=PRO
 """A georeference with a large azimuth, so the de-rotation matters."""
 
 
-@dataclass(frozen=True)
-class Prefilter:
-    """A stand-in for ``sw4.case.PrefilterSpec``."""
-
-    fc2_hz: float
-    """Upper corner (Hz)."""
-    order: int
-    """Poles."""
-    passes: int
-    """Passes."""
-    kind: str = "lowpass"
-    """Type."""
-    fc1_hz: float | None = None
-    """Lower corner (Hz)."""
-
-
-CASE_PREFILTER = Prefilter(fc2_hz=0.558235, order=4, passes=2)
+CASE_PREFILTER = PrefilterSpec(None, 0.558235, 4, 2, "lowpass")
 """The test case's ``prefilter order=4 passes=2 fc2=0.558235 type=lowpass``."""
 
 
@@ -66,19 +48,13 @@ CASE_PREFILTER = Prefilter(fc2_hz=0.558235, order=4, passes=2)
 
 
 @pytest.fixture
-def fields(tmp_path: Path) -> fake.FakeFields:
-    """The fake two-segment fields file."""
-    return fake.write_fake_fields(tmp_path / "fields.h5")
-
-
-@pytest.fixture
 def rupture(fields: fake.FakeFields) -> rp.Rupture:
     """The fake rupture, read."""
     return rp.read_rupture(fields.path)
 
 
 def expected_world_km(points_km: NDArray, crs_wkt: str, georef: Sw4Georef) -> NDArray:
-    """'s chain, written out independently of the module under test.
+    """The file-CRS-to-world chain, written out independently of `rupture`.
 
     File CRS -> SW4 projection (pyproj), de-rotated about the grid origin by
     x = de sin(az) + dn cos(az), y = de cos(az) - dn sin(az), then world
@@ -535,67 +511,6 @@ def test_sw4_rigidity_refuses_bad_material(rupture: rp.Rupture) -> None:
 
 
 # --------------------------------------------------------------------------
-# Prefilter
-# --------------------------------------------------------------------------
-
-
-@pytest.fixture
-def smooth_rate() -> tuple[NDArray, NDArray]:
-    """A moment-rate-like signal on a 5 ms grid starting off zero."""
-    time_s = 0.4 + np.arange(1400) * 0.005
-    rate = np.exp(-(((time_s - 2.5) / 0.6) ** 2)) * 1e17 + np.where(
-        (time_s > 4.0) & (time_s < 4.3), 3e16, 0.0
-    )
-    return time_s, rate
-
-
-@pytest.mark.parametrize("order", [3, 4])
-@pytest.mark.parametrize("passes", [1, 2])
-def test_prefilter_is_sw4s_filter(
-    smooth_rate: tuple[NDArray, NDArray], order: int, passes: int
-) -> None:
-    """The wrapper is `sw4.filter`'s replica of SW4 (tested there against a
-    transcription of Filter.C), padded only for two passes."""
-    time_s, rate = smooth_rate
-    filtered_time, filtered = rp.prefilter_moment_rate(
-        time_s, rate, fc_hz=0.558235, order=order, passes=passes
-    )
-    spec = PrefilterSpec(None, 0.558235, order, passes, "lowpass")
-    expected_time, expected = sw4_filter.prefilter_moment_rate(time_s, rate, spec)
-    np.testing.assert_array_equal(filtered, expected)
-    np.testing.assert_array_equal(filtered_time, expected_time)
-    pad = math.ceil(sw4_filter.precursor_s(spec, 0.005) / 0.005) if passes == 2 else 0
-    assert filtered.size == rate.size + 2 * pad
-    np.testing.assert_allclose(filtered_time[pad : pad + time_s.size], time_s)
-    np.testing.assert_allclose(np.diff(filtered_time), 0.005)
-    # A zero-phase two-pass filter keeps the integral, and so the moment.
-    if passes == 2:
-        assert filtered.sum() == pytest.approx(rate.sum(), rel=1e-3)
-
-
-def test_prefilter_is_not_sosfiltfilts_default(
-    smooth_rate: tuple[NDArray, NDArray],
-) -> None:
-    """Odd-extension padding (sosfiltfilt's default) gives another answer at the start."""
-    time_s, rate = smooth_rate
-    _, filtered = rp.prefilter_moment_rate(time_s, rate, fc_hz=0.558235, order=4)
-    pad = (filtered.size - rate.size) // 2
-    sos = scipy.signal.butter(4, 0.558235, fs=200.0, output="sos")
-    default = scipy.signal.sosfiltfilt(sos, rate)
-    assert np.abs(filtered[pad : pad + rate.size] - default).max() > 1e-3 * rate.max()
-
-
-def test_prefilter_refuses_bad_input() -> None:
-    """Too short a signal, or passes other than 1 and 2."""
-    with pytest.raises(ValueError, match="two samples"):
-        rp.prefilter_moment_rate(np.array([0.0]), np.array([1.0]), fc_hz=1.0, order=2)
-    with pytest.raises(ValueError, match="passes"):
-        rp.prefilter_moment_rate(
-            np.arange(4.0), np.ones(4), fc_hz=0.1, order=2, passes=3
-        )
-
-
-# --------------------------------------------------------------------------
 # Hypocentre
 # --------------------------------------------------------------------------
 
@@ -763,12 +678,8 @@ def test_rupture_products(fields: fake.FakeFields, rupture: rp.Rupture) -> None:
         products.m0_nm["sw4"], rel=1e-3
     )
     time_s, rate = rp.moment_rate(rupture, sw4_mu)
-    expected_time, expected = rp.prefilter_moment_rate(
-        time_s,
-        rate,
-        fc_hz=CASE_PREFILTER.fc2_hz,
-        order=CASE_PREFILTER.order,
-        passes=CASE_PREFILTER.passes,
+    expected_time, expected = sw4_filter.prefilter_moment_rate(
+        time_s, rate, CASE_PREFILTER
     )
     np.testing.assert_array_equal(products.moment_rate, expected)
     np.testing.assert_array_equal(products.moment_time_s, expected_time)
@@ -809,34 +720,20 @@ def test_rupture_products_without_sw4(rupture: rp.Rupture) -> None:
 def test_rupture_products_with_a_bandpass(rupture: rp.Rupture) -> None:
     """A bandpass prefilter is SW4's; it removes the DC part, so the curve
     carries next to no net moment."""
-    bandpass = Prefilter(fc2_hz=1.0, order=2, passes=2, kind="bandpass", fc1_hz=0.1)
+    spec = PrefilterSpec(0.1, 1.0, 2, 2, "bandpass")
     rigidity = generator_rigidity(rupture)
     products = rp.rupture_products(
         rupture,
         FAKE_GEOREF,
         frame_dt_s=0.1,
         sw4_rigidity=rigidity,
-        prefilter=bandpass,
+        prefilter=spec,
     )
     time_s, rate = rp.moment_rate(rupture, rigidity)
-    spec = PrefilterSpec(0.1, 1.0, 2, 2, "bandpass")
     expected_time, expected = sw4_filter.prefilter_moment_rate(time_s, rate, spec)
     np.testing.assert_array_equal(products.moment_time_s, expected_time)
     np.testing.assert_array_equal(products.moment_rate, expected)
     assert abs(products.moment_rate.sum()) < 1e-3 * rate.sum()
-
-
-def test_rupture_products_refuse_an_unknown_prefilter(rupture: rp.Rupture) -> None:
-    """A prefilter type SW4 does not have is refused."""
-    highpass = Prefilter(fc2_hz=1.0, order=2, passes=2, kind="highpass")
-    with pytest.raises(ValueError, match="lowpass or bandpass"):
-        rp.rupture_products(
-            rupture,
-            FAKE_GEOREF,
-            frame_dt_s=0.1,
-            sw4_rigidity=generator_rigidity(rupture),
-            prefilter=highpass,
-        )
 
 
 # --------------------------------------------------------------------------

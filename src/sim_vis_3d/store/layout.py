@@ -1,18 +1,10 @@
-"""The physical layout of one grid of a display store, for its two presets.
+"""The physical layout of one grid of a display store.
 
-`sim_vis_3d.store.format` names what a store holds; this module computes the
-rest: the pyramid's per-axis factors and extents, chunk shapes, the 2x block
-mean between levels, the codecs' predictor stages and their inverse, the
-HDF5 creation arguments, and chunk-offset tables.
-
-A `Layout` is resolved for one run's grid by `Layout.create` and written as
-JSON to the grid's attribute `format.ATTR_LAYOUT` (`Layout.to_json`), so a
-reader never infers it from the data (`Layout.from_json`).
-
-Presets (`Preset`): ``default`` keeps every SW4 frame;
-``small`` stores one frame per `SMALL_WINDOW_S` holding the per-node maximum
-of the magnitude over that window of SW4 frames (`window_max`). Every level
-covers the full depth in both.
+Pyramid factors and extents, chunk shapes, the 2x block mean between levels,
+the codecs' predictor stages, HDF5 creation arguments and chunk tables. A
+`Layout` is written as JSON to the grid's `format.ATTR_LAYOUT`, so readers
+never infer it from the data. The ``small`` preset stores one frame per
+`SMALL_WINDOW_S`: the per-node maximum over that window (`window_max`).
 """
 
 from __future__ import annotations
@@ -33,8 +25,7 @@ from numpy.typing import NDArray
 from sim_vis_3d.store import format as fmt
 
 SMALL_WINDOW_S: Final = 0.5
-"""Length of the ``small`` preset's time window (s): the window holds
-round(SMALL_WINDOW_S / SW4 frame interval) SW4 frames."""
+"""Length of the ``small`` preset's time window (s)."""
 
 AGGREGATE_NONE: Final = "none"
 """`Layout.time_aggregate` of the ``default`` preset: every SW4 frame as is."""
@@ -54,20 +45,9 @@ class Preset(StrEnum):
 def window_max(
     mag: NDArray[np.float32], starts: Sequence[int] | NDArray[np.intp]
 ) -> NDArray[np.float32]:
-    """Per-node maximum over time windows (the ``small`` preset's frames).
+    """Take the per-node maximum over time windows starting at `starts` (axis 0).
 
-    Parameters
-    ----------
-    mag : NDArray[np.float32]
-        ``(nf, ...)`` magnitudes.
-    starts : Sequence[int] or NDArray[np.intp]
-        Increasing first frames of the windows (relative to `mag`); window w
-        is ``[starts[w], starts[w + 1])``, the last ends at ``nf``.
-
-    Returns
-    -------
-    NDArray[np.float32]
-        ``(len(starts), ...)`` window maxima.
+    Window w is ``[starts[w], starts[w + 1])``; the last ends at ``len(mag)``.
     """
     if len(starts) == mag.shape[0]:
         return mag
@@ -78,8 +58,9 @@ def pyramid_factors(
     shape: Sequence[int],
     max_values: int = fmt.PYRAMID_MAX_VALUES,
     min_levels: int = 1,
+    min_extent: int = fmt.PYRAMID_MIN_EXTENT,
 ) -> list[tuple[int, int, int]]:
-    """Cumulative per-axis factors of every pyramid level.
+    """Compute the cumulative per-axis factors of every pyramid level.
 
     Parameters
     ----------
@@ -88,20 +69,19 @@ def pyramid_factors(
     max_values : int, optional
         The coarsest level is the first with at most this many nodes.
     min_levels : int, optional
-        At least this many levels, while some axis can still halve (a grid
-        below the top whose volume starts at level N gets N + 1).
+        At least this many levels, while some axis can still halve.
+    min_extent : int, optional
+        An axis halves (``n -> ceil(n / 2)``) only while it keeps this many nodes.
 
     Returns
     -------
     list[tuple[int, int, int]]
-        Factors (fi, fj, fk) of levels 0..Lmax; level 0 is (1, 1, 1). An axis
-        halves (``n -> ceil(n / 2)``) while the result keeps at least
-        `format.PYRAMID_MIN_EXTENT` nodes.
+        Factors (fi, fj, fk) of levels 0..Lmax; level 0 is (1, 1, 1).
     """
     factors = [(1, 1, 1)]
     extent = [int(n) for n in shape]
     while math.prod(extent) > max_values or len(factors) < min_levels:
-        step = [2 if -(-n // 2) >= fmt.PYRAMID_MIN_EXTENT else 1 for n in extent]
+        step = [2 if -(-n // 2) >= min_extent else 1 for n in extent]
         if step == [1, 1, 1]:
             break
         extent = [-(-n // s) for n, s in zip(extent, step, strict=True)]
@@ -111,116 +91,66 @@ def pyramid_factors(
 
 
 def level_extent(shape: Sequence[int], factors: Sequence[int]) -> tuple[int, ...]:
-    """Extents ``ceil(n / f)`` of a level.
-
-    Parameters
-    ----------
-    shape : Sequence[int]
-        Level-0 extents.
-    factors : Sequence[int]
-        The level's cumulative factors, one per axis of `shape`.
-
-    Returns
-    -------
-    tuple[int, ...]
-        The level's extents.
-    """
+    """Compute the extents ``ceil(n / f)`` of a level."""
     return tuple(-(-int(n) // int(f)) for n, f in zip(shape, factors, strict=True))
 
 
 def halve(values: NDArray, step: Sequence[int]) -> NDArray[np.float32]:
-    """Block mean over 2 nodes along each of the last three axes with step 2.
+    """Block-mean 2 nodes along each of the last three axes whose `step` is 2.
 
-    An odd extent is padded by repeating its last node. The mean is taken one
-    axis at a time, i then j then k, as ``(a + b) * 0.5`` in float32.
-
-    Parameters
-    ----------
-    values : NDArray
-        ``(..., ni, nj, nk)`` physical values.
-    step : Sequence[int]
-        1 or 2 for each of the last three axes.
-
-    Returns
-    -------
-    NDArray[np.float32]
-        The coarser values.
+    An odd extent repeats its last node. Axes go i, j, k, each as
+    ``(a + b) * 0.5`` in float32.
     """
     out = np.asarray(values, dtype=np.float32)
     for offset, s in enumerate(step):
         if s == 1:
             continue
         axis = out.ndim - 3 + offset
-        if out.shape[axis] % 2:
-            last = np.take(out, [-1], axis=axis)
-            out = np.concatenate([out, last], axis=axis)
-        even = np.take(out, np.arange(0, out.shape[axis], 2), axis=axis)
-        odd = np.take(out, np.arange(1, out.shape[axis], 2), axis=axis)
-        out = (even + odd) * np.float32(0.5)
+        v = np.moveaxis(out, axis, 0)
+        odd = v[1::2]
+        if v.shape[0] % 2:
+            odd = np.concatenate([odd, v[-1:]])
+        out = np.moveaxis((v[0::2] + odd) * np.float32(0.5), 0, axis)
+    return out
+
+
+def halve_centred(values: NDArray, step: Sequence[int]) -> NDArray[np.float32]:
+    """Keep every second node of each axis with step 2, low-passed on the kept node.
+
+    Output node m is ``x[2m-1]/4 + x[2m]/2 + x[2m+1]/4`` (indices clamped), so
+    it sits on source node 2m, unlike `halve`'s mean between two nodes.
+    """
+    out = np.asarray(values, dtype=np.float32)
+    for offset, s in enumerate(step):
+        if s == 1:
+            continue
+        axis = out.ndim - 3 + offset
+        v = np.moveaxis(out, axis, 0)
+        middle = v[0::2]
+        upper = v[1::2]
+        if v.shape[0] % 2:
+            upper = np.concatenate([upper, v[-1:]])
+        lower = np.concatenate([v[:1], v[1::2][: middle.shape[0] - 1]])
+        out = (lower + upper) * np.float32(0.25) + middle * np.float32(0.5)
+        out = np.moveaxis(out, 0, axis)
     return out
 
 
 def source_factor(h_m: float, finest_spacing_m: float) -> int:
-    """The smallest power of two f with ``h_m * f >= finest_spacing_m``.
-
-    Parameters
-    ----------
-    h_m : float
-        The input's node spacing (m).
-    finest_spacing_m : float
-        The finest spacing to store (m); at or below `h_m` keeps the input's.
-
-    Returns
-    -------
-    int
-        The decimation factor, the same on every axis (1 for none).
-    """
+    """Find the smallest power of two f with ``h_m * f >= finest_spacing_m``."""
     factor = 1
     while h_m * factor < finest_spacing_m * (1 - 1e-9):
         factor *= 2
     return factor
 
 
-def halve_centred(values: NDArray, step: Sequence[int]) -> NDArray[np.float32]:
-    """Keep every second node of each axis with step 2, low-passed on the kept node.
-
-    Node m of the output is ``x[2m-1]/4 + x[2m]/2 + x[2m+1]/4`` (indices clamped to
-    the axis), so it sits exactly on source node 2m, unlike `halve`,
-    whose mean sits half-way between two nodes.
-
-    Parameters
-    ----------
-    values : NDArray
-        ``(..., ni, nj, nk)`` physical values.
-    step : Sequence[int]
-        1 or 2 for each of the last three axes.
-
-    Returns
-    -------
-    NDArray[np.float32]
-        ``ceil(n / 2)`` nodes along each halved axis.
-    """
-    out = np.asarray(values, dtype=np.float32)
-    for offset, s in enumerate(step):
-        if s == 1:
-            continue
-        axis = out.ndim - 3 + offset
-        n = out.shape[axis]
-        centre = np.arange(0, n, 2)
-        lower = np.take(out, np.maximum(centre - 1, 0), axis=axis)
-        upper = np.take(out, np.minimum(centre + 1, n - 1), axis=axis)
-        middle = np.take(out, centre, axis=axis)
-        out = (lower + upper) * np.float32(0.25) + middle * np.float32(0.5)
-    return out
-
-
 def subsample(values: NDArray, factor: int, *, k: bool = True) -> NDArray:
-    """Every `factor`-th node of the last three axes (node positions, not fields).
+    """Take every `factor`-th node of the last three axes (the nodes `decimate` keeps).
 
     Parameters
     ----------
     values : NDArray
-        ``(..., ni, nj, nk)``.
+        ``(..., ni, nj, nk)`` node positions, not fields.
     factor : int
         Power-of-two factor of every axis.
     k : bool, optional
@@ -229,8 +159,7 @@ def subsample(values: NDArray, factor: int, *, k: bool = True) -> NDArray:
     Returns
     -------
     NDArray
-        ``(..., ceil(ni / f), ceil(nj / f), ceil(nk / f))``: the nodes `decimate`
-        centres its values on.
+        ``(..., ceil(ni / f), ceil(nj / f), ceil(nk / f))``.
     """
     return values[..., ::factor, ::factor, :: factor if k else 1]
 
@@ -238,24 +167,10 @@ def subsample(values: NDArray, factor: int, *, k: bool = True) -> NDArray:
 def decimate(values: NDArray, factor: int, *, k: bool = True) -> NDArray[np.float32]:
     """Decimate by a power-of-two `factor`: `halve_centred` repeated.
 
-    Stored node m is source node ``m * factor`` (low-passed by the repeated
-    ``[1, 2, 1] / 4`` filter, a triangle of half-width `factor`), so a decimated
-    grid keeps the source origin and its nodes lie on source nodes
-    (unlike a block mean, which would offset them by ``(f - 1) h / 2``).
-
-    Parameters
-    ----------
-    values : NDArray
-        ``(..., ni, nj, nk)`` physical values.
-    factor : int
-        Power-of-two factor of every axis (1 returns float32 `values`).
-    k : bool, optional
-        False keeps the k axis (surfaces, given as ``(..., ni, nj, 1)``).
-
-    Returns
-    -------
-    NDArray[np.float32]
-        ``(..., ceil(ni / f), ceil(nj / f), ceil(nk / f))``.
+    Stored node m is source node ``m * factor``, low-passed by the repeated
+    ``[1, 2, 1] / 4`` filter, so a decimated grid keeps the source origin
+    (a block mean would offset it by ``(f - 1) h / 2``). ``k=False`` keeps the
+    k axis (surfaces, given as ``(..., ni, nj, 1)``).
     """
     out = np.asarray(values, dtype=np.float32)
     while factor > 1:
@@ -265,20 +180,7 @@ def decimate(values: NDArray, factor: int, *, k: bool = True) -> NDArray[np.floa
 
 
 def clipped(chunk: Sequence[int], shape: Sequence[int]) -> tuple[int, ...]:
-    """A chunk shape with each edge clipped to the extent (at least 1).
-
-    Parameters
-    ----------
-    chunk : Sequence[int]
-        The rule's chunk shape.
-    shape : Sequence[int]
-        The dataset's shape.
-
-    Returns
-    -------
-    tuple[int, ...]
-        The clipped chunk shape.
-    """
+    """Clip each chunk edge to the dataset's extent (at least 1)."""
     return tuple(max(1, min(int(c), int(n))) for c, n in zip(chunk, shape, strict=True))
 
 
@@ -287,15 +189,14 @@ _STAGE_AXES: Final = {"idiff": (0,), "jdiff": (1,), "kdiff": (2,), "lorenzo2": (
 
 
 def _stage_axes(codec: str, rank: int) -> list[int]:
-    """The spatial axes of a codec's stages, in writer order, for a spatial rank."""
-    stages = fmt.parse_codec(codec, rank)
-    return [a for stage in stages for a in _STAGE_AXES[stage]]
+    """The spatial axes of a codec's stages, in writer order."""
+    return [a for stage in fmt.parse_codec(codec, rank) for a in _STAGE_AXES[stage]]
 
 
 def predict(
     codes: NDArray[np.uint8], chunk: Sequence[int], codec: str
 ) -> NDArray[np.uint8]:
-    """The writer side of a codec's predictor stages (`format.CODEC_STAGES`).
+    """Apply the writer side of a codec's predictor stages (`format.CODEC_STAGES`).
 
     Parameters
     ----------
@@ -310,7 +211,7 @@ def predict(
     Returns
     -------
     NDArray[np.uint8]
-        The bytes zstd compresses (a new array; `codes` itself for no stage).
+        The bytes zstd compresses (`codes` itself for no stage).
 
     Raises
     ------
@@ -331,23 +232,7 @@ def predict(
 def unpredict(
     stored: NDArray[np.uint8], chunk: Sequence[int], codec: str
 ) -> NDArray[np.uint8]:
-    """Undo `predict` (wrapping cumulative sums inside chunks, stages reversed).
-
-    Parameters
-    ----------
-    stored : NDArray[np.uint8]
-        ``(..., *spatial)`` stored bytes starting at a chunk boundary on each
-        predicted spatial axis.
-    chunk : Sequence[int]
-        The spatial chunk edges, (i, j, k) or (i, j).
-    codec : str
-        The codec.
-
-    Returns
-    -------
-    NDArray[np.uint8]
-        The values before the predictor.
-    """
+    """Undo `predict`: wrapping cumulative sums inside chunks, stages reversed."""
     rank = len(chunk)
     out = stored
     for axis in reversed(_stage_axes(codec, rank)):
@@ -365,33 +250,28 @@ def unpredict(
 
 
 def predicted_axes(codec: str, rank: int) -> set[int]:
-    """Spatial axes a reader must read from a chunk boundary to undo `codec`."""
+    """List the spatial axes a reader must read from a chunk boundary to undo `codec`."""
     return set(_stage_axes(codec, rank))
 
 
 @dataclass(frozen=True)
 class Layout:
-    """The physical layout of one store."""
+    """The physical layout of one grid."""
 
     preset: str
-    """`Preset` value."""
     shape: tuple[int, int, int]
-    """Level-0 extents (ni, nj, nk) of the run."""
+    """Level-0 extents (ni, nj, nk)."""
     time_stride: int
-    """SW4 frames per stored frame (the window length; the last window may be
-    shorter)."""
+    """SW4 frames per stored frame (the last window may be shorter)."""
     time_aggregate: str
-    """How a window's frames make a stored frame: `AGGREGATE_NONE` (stride 1)
-    or `AGGREGATE_MAX`."""
+    """`AGGREGATE_NONE` (stride 1) or `AGGREGATE_MAX`."""
     level0_nk: int
-    """k extent of ``/vol0``: always nk (kept so readers need not change)."""
+    """k extent of level 0: the slab's layers with a slab, else nk."""
     pyramid_max_values: int
-    """The top-level rule's bound (`pyramid_factors`)."""
     factors: tuple[tuple[int, int, int], ...]
     """Cumulative factors of each level, level 0 first."""
     volume_finest_level: int = 0
-    """Finest pyramid level of the stored volume (`format.ATTR_VOLUME_FINEST_LEVEL`):
-    ``/vol{L}`` exists for L >= this; the surface pyramid always starts at 0."""
+    """Finest stored volume level (`format.ATTR_VOLUME_FINEST_LEVEL`)."""
 
     @classmethod
     def create(
@@ -416,14 +296,12 @@ class Layout:
             Time between SW4 frames (s); sets the ``small`` window length
             ``max(1, round(SMALL_WINDOW_S / frame_dt_s))``.
         pyramid_max_values : int, optional
-            The top-level rule's bound.
+            Bound of `pyramid_factors`.
         volume_finest_level : int, optional
-            Finest stored volume level; clamped to the coarsest level that
-            exists (a single-level grid stores its volume at level 0).
+            Clamped to the coarsest level that exists.
         force_levels : bool, optional
             Add levels (halving only the axes that can) until
-            `volume_finest_level` exists, instead of clamping it: a grid below
-            the top is never stored finer than the volume above it.
+            `volume_finest_level` exists instead of clamping it.
 
         Returns
         -------
@@ -465,60 +343,26 @@ class Layout:
         """Number of pyramid levels."""
         return len(self.factors)
 
+    def step(self, level: int) -> tuple[int, int, int]:
+        """Get the per-axis halving step (1 or 2) from level - 1 to `level` > 0."""
+        f, p = self.factors[level], self.factors[level - 1]
+        return (f[0] // p[0], f[1] // p[1], f[2] // p[2])
+
     def volume_shape(self, level: int) -> tuple[int, int, int]:
-        """Extents of ``/vol{level}`` without the time axis.
-
-        Parameters
-        ----------
-        level : int
-            Pyramid level.
-
-        Returns
-        -------
-        tuple[int, int, int]
-            (ni_L, nj_L, nk_L), with nk_0 = `level0_nk`.
-        """
+        """Get the (ni_L, nj_L, nk_L) of a volume level, with nk_0 = `level0_nk`."""
         ni, nj, nk = level_extent(self.shape, self.factors[level])
         return (ni, nj, self.level0_nk if level == 0 else nk)
 
     def window_starts(self, nt: int) -> NDArray[np.intp]:
-        """First SW4 frame of each stored frame's window.
-
-        Parameters
-        ----------
-        nt : int
-            SW4 frames in the ``.ssi``.
-
-        Returns
-        -------
-        NDArray[np.intp]
-            0, stride, 2 stride, ... (< nt); the last window may be partial.
-        """
+        """Get the first SW4 frame of each stored frame's window (of `nt` frames)."""
         return np.arange(0, nt, self.time_stride)
 
     def stored_frames(self, nt: int) -> NDArray[np.intp]:
-        """The SW4 frame whose time each stored frame carries: its window's last.
-
-        Parameters
-        ----------
-        nt : int
-            SW4 frames in the ``.ssi``.
-
-        Returns
-        -------
-        NDArray[np.intp]
-            min((n + 1) stride, nt) - 1 for stored frame n (n for stride 1).
-        """
+        """Get the SW4 frame whose time each stored frame carries: its window's last."""
         return np.minimum(self.window_starts(nt) + self.time_stride, nt) - 1
 
     def to_json(self) -> str:
-        """The layout as the JSON of `format.ATTR_LAYOUT`.
-
-        Returns
-        -------
-        str
-            A JSON object, keys sorted, with the codec and chunk rules added.
-        """
+        """Write the `format.ATTR_LAYOUT` JSON: the fields plus codec and chunk rules."""
         record: dict[str, Any] = asdict(self)
         record |= {
             "codec": {
@@ -533,18 +377,7 @@ class Layout:
 
     @classmethod
     def from_json(cls, text: str) -> Layout:
-        """Read a layout written by `to_json`.
-
-        Parameters
-        ----------
-        text : str
-            The JSON.
-
-        Returns
-        -------
-        Layout
-            The layout.
-        """
+        """Read a layout written by `to_json`."""
         record = json.loads(text)
         return cls(
             preset=str(record["preset"]),
@@ -564,21 +397,7 @@ class Layout:
 
 
 def coded_kwargs(shape: Sequence[int], chunk_rule: Sequence[int]) -> dict[str, Any]:
-    """``create_dataset`` arguments of a coded (u1, zstd) dataset.
-
-    Parameters
-    ----------
-    shape : Sequence[int]
-        The dataset's shape.
-    chunk_rule : Sequence[int]
-        `format.VOLUME_CHUNK`, `format.SURFACE_CHUNK`, `format.PEAK_CHUNK` or
-        `format.SURFACE_PEAK_CHUNK`.
-
-    Returns
-    -------
-    dict[str, Any]
-        shape, dtype, chunks and the zstd filter.
-    """
+    """Build the ``create_dataset`` arguments of a coded (u1, zstd) dataset."""
     return {
         "shape": tuple(int(n) for n in shape),
         "dtype": np.uint8,
@@ -588,20 +407,7 @@ def coded_kwargs(shape: Sequence[int], chunk_rule: Sequence[int]) -> dict[str, A
 
 
 def static_kwargs(shape: Sequence[int], dtype: np.dtype | str) -> dict[str, Any]:
-    """``create_dataset`` arguments of any other dataset (gzip).
-
-    Parameters
-    ----------
-    shape : Sequence[int]
-        The dataset's shape.
-    dtype : numpy.dtype or str
-        Its dtype.
-
-    Returns
-    -------
-    dict[str, Any]
-        shape, dtype and gzip, or no filter for an empty dataset.
-    """
+    """Build the ``create_dataset`` arguments of any other dataset (gzip unless empty)."""
     kwargs: dict[str, Any] = {"shape": tuple(shape), "dtype": np.dtype(dtype)}
     if math.prod(shape) > 0:
         kwargs |= {"compression": "gzip", "compression_opts": fmt.GZIP_LEVEL}
@@ -616,14 +422,14 @@ def coded_attrs(
     decades: float = fmt.DECADES,
     code_step: int = 1,
 ) -> dict[str, Any]:
-    """The attributes of a coded dataset (`format.CODED_ATTRS`, units, code step).
+    """Build the attributes of a coded dataset (`format.CODED_ATTRS`, units).
 
     Parameters
     ----------
     vref, vclip : float
         Companding parameters (m/s).
     codec : str
-        The dataset's codec (`format.parse_codec`).
+        The dataset's codec (validated).
     factors : Sequence[int]
         Cumulative (fi, fj, fk).
     decades : float, optional
@@ -652,36 +458,12 @@ def coded_attrs(
 
 
 def chunk_table_path(path: str) -> str:
-    """The chunk table of a coded dataset.
-
-    Parameters
-    ----------
-    path : str
-        The dataset's absolute path.
-
-    Returns
-    -------
-    str
-        `format.CHUNK_TABLE_PREFIX` + path.
-    """
+    """Get the chunk table path of a coded dataset's absolute `path`."""
     return fmt.CHUNK_TABLE_PREFIX + path
 
 
 def chunk_offsets(shape: Sequence[int], chunks: Sequence[int]) -> list[tuple[int, ...]]:
-    """List the offsets of every chunk of a dataset, in C order.
-
-    Parameters
-    ----------
-    shape : Sequence[int]
-        The dataset's shape.
-    chunks : Sequence[int]
-        Its chunk shape.
-
-    Returns
-    -------
-    list[tuple[int, ...]]
-        The first index of each chunk along every axis.
-    """
+    """List the first index of every chunk of a dataset, in C order."""
     ranges = [range(0, int(n), int(c)) for n, c in zip(shape, chunks, strict=True)]
     return [tuple(offset) for offset in itertools.product(*ranges)]
 
@@ -710,22 +492,26 @@ def build_chunk_table(dataset: h5py.Dataset, *, time_axis: bool) -> NDArray[np.u
     chunks = dataset.chunks
     if chunks is None or (time_axis and chunks[0] != 1):
         raise ValueError(f"{dataset.name} is not chunked one frame deep.")
-    shape = dataset.shape[1:] if time_axis else dataset.shape
-    frame = chunk_offsets(shape, chunks[1:] if time_axis else chunks)
-    position = {offset: n for n, offset in enumerate(frame)}
+    lead = 1 if time_axis else 0
+    edges = np.asarray(chunks[lead:], dtype=np.int64)
+    grid = level_extent(dataset.shape[lead:], chunks[lead:])
     frames = dataset.shape[0] if time_axis else 1
-    table = np.zeros((frames, len(frame), 2), dtype=fmt.CHUNK_TABLE_DTYPE)
-    seen = np.zeros(table.shape[:2], dtype=bool)
+    offsets: list[tuple[int, ...]] = []
+    entries: list[tuple[int, int]] = []
 
     def record(info: h5py.h5d.StoreInfo) -> None:
-        """Place one chunk's offset and size."""
-        offset = tuple(info.chunk_offset)
-        t, rest = (offset[0], offset[1:]) if time_axis else (0, offset)
-        n = position[rest]
-        table[t, n] = (info.byte_offset, info.size)
-        seen[t, n] = True
+        offsets.append(info.chunk_offset)
+        entries.append((info.byte_offset, info.size))
 
     dataset.id.chunk_iter(record)
+    table = np.zeros((frames, math.prod(grid), 2), dtype=fmt.CHUNK_TABLE_DTYPE)
+    seen = np.zeros(table.shape[:2], dtype=bool)
+    if offsets:
+        where = np.asarray(offsets, dtype=np.int64).reshape(len(offsets), -1)
+        t = where[:, 0] if time_axis else 0
+        n = np.ravel_multi_index(tuple((where[:, lead:] // edges).T), grid)
+        table[t, n] = entries
+        seen[t, n] = True
     if not seen.all():
         missing = int((~seen).sum())
         raise ValueError(f"{dataset.name} lacks {missing} of its {seen.size} chunks.")

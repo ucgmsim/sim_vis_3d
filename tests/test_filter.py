@@ -1,11 +1,8 @@
 """`sim_vis_3d.sw4.filter` replicates SW4's source prefilter (``Filter.C``).
 
-The oracles are independent of the module: scipy's Butterworth design for
-the frequency response and the analog poles, a literal transcription of SW4's
-direct-form-I loop (``Filter::evaluate``), SW4's lowpass section formulas
-transcribed here, a second, self-contained transcription of the lowpass
-(``computeSOS`` then ``evaluate``, `sw4_filter_reference`), and the real run's
-log.
+Oracles independent of the module: scipy's Butterworth design, transcriptions
+of SW4's ``Filter::evaluate`` loop and lowpass ``computeSOS``, and the real
+run's log.
 """
 
 import math
@@ -95,13 +92,7 @@ def _sw4_lowpass_sections(order: int, fc: float, dt: float) -> np.ndarray:
 def sw4_filter_reference(
     signal: NDArray, fc_hz: float, order: int, dt_s: float, passes: int
 ) -> NDArray:
-    """SW4's ``Filter.C`` lowpass, transcribed: ``computeSOS`` then ``evaluate``.
-
-    Analog sections H(s) = omc^2 / (s^2 - 2 omc cos(alpha) s + omc^2) for the
-    complex pairs (and omc / (s + omc) for a real pole), omc = tan(pi dt fc),
-    mapped by ``a2d``; each pass runs section by section in direct form I,
-    with every tap starting at the first sample.
-    """
+    """Run SW4's ``Filter.C`` lowpass, transcribed: ``computeSOS`` then ``evaluate``."""
     omc = math.tan(math.pi * dt_s * fc_hz)
     step = math.pi / order
     sections = []
@@ -140,13 +131,7 @@ def sw4_filter_reference(
 
 
 def reference_padding(spec: PrefilterSpec, dt: float) -> int:
-    """SW4's padding, ceil(precursor / dt), from the analog poles.
-
-    ``estimatePrecursor`` gives 12 over the slowest pole's decay rate for two
-    passes and nothing for one; each section's estimate (``realPoleLP``,
-    ``realPoleBP``, ``complexConjugatedPoles*``) is |Re s| 2 / dt for the
-    poles s of the pre-warped analog prototype, taken here from scipy.
-    """
+    """Return SW4's padding, ceil(12 / min |Re s| 2 / dt), from scipy's analog poles."""
     if spec.passes == 1:
         return 0
     if spec.kind == "lowpass":
@@ -197,8 +182,7 @@ def test_lowpass_sections_are_sw4s(order: int) -> None:
     "spec", [_lowpass(4), _lowpass(3, passes=1), _bandpass(2), _bandpass(3, passes=1)]
 )
 def test_filter_is_sw4_evaluate(spec: PrefilterSpec) -> None:
-    """On a series that does not start or end at zero, including SW4's
-    initial-state rule, the output equals the transcribed loop."""
+    """On a series not starting at zero, the output equals the transcribed loop."""
     rng = np.random.default_rng(5)
     t = np.arange(800) * 0.01
     series = 1.0 + np.sin(2 * np.pi * 0.3 * t) + 0.1 * rng.standard_normal(t.size)
@@ -209,12 +193,10 @@ def test_filter_is_sw4_evaluate(spec: PrefilterSpec) -> None:
 
 
 def test_zero_padded_equals_forward_backward_sosfilt() -> None:
-    """On a zero-padded series, SW4's filter is scipy's sosfilt forwards and
-    backwards with zero state, not sosfiltfilt's padding.
+    """On a zero-padded series, SW4's filter is nearly sosfilt forwards then backwards.
 
-    Only nearly: SW4 starts the backward pass from the forward pass's last
-    value, which after SW4's padding of 12 decay times is about e^-12 of the
-    peak, and that value persists through the backward pass's tail.
+    Only to e^-12 of the peak: SW4 starts the backward pass from the forward
+    pass's last value.
     """
     dt = 0.005
     pad = math.ceil(precursor_s(REAL, dt) / dt)
@@ -229,8 +211,7 @@ def test_zero_padded_equals_forward_backward_sosfilt() -> None:
 
 
 def test_real_precursor(real_case: Path) -> None:
-    """The precursor is the run log's, and the padding at the 5 ms slip-rate
-    step reaches the log's -8.94 s for a subfault starting at t = 0."""
+    """The precursor and the 5 ms padding (-8.94 s) match the run log."""
     log = real_case.parent / "logs" / "sw4_run.log"
     if not log.exists():
         pytest.skip("the real run's log is absent")
@@ -330,9 +311,7 @@ def smooth_rate() -> tuple[NDArray, NDArray]:
 def test_moment_rate_is_the_transcription(
     smooth_rate: tuple[NDArray, NDArray], order: int, passes: int
 ) -> None:
-    """The prefiltered moment rate equals the self-contained Filter.C
-    transcription on the zero-padded signal, including SW4's initial state on
-    a signal that does not start at zero (one pass)."""
+    """The prefiltered moment rate equals the Filter.C transcription on the padded signal."""
     time_s, rate = smooth_rate
     spec = _lowpass(order, passes)
     filtered_time, filtered = prefilter_moment_rate(time_s, rate, spec)
@@ -347,9 +326,7 @@ def test_moment_rate_is_the_transcription(
 
 
 def test_real_moment_rate_is_the_transcription(real_case: Path) -> None:
-    """On the real rupture's moment rate with the real case's prefilter: the
-    transcription's values,'s grid (-8.94 s, 5024 samples) and
-    the moment kept."""
+    """The real moment rate and prefilter match the transcription, grid and moment."""
     if not REAL_FIELDS.exists():
         pytest.skip("the real rupture (sw4_case/inputs/rupture) is absent")
     spec = read_case(real_case).prefilter

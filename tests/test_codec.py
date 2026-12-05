@@ -1,16 +1,17 @@
-"""Chunk codecs and code steps: the registry, the predictors' round trips,
-``prepare --code-step``, the range estimate, the validator and the reader."""
+"""Chunk codecs and code steps: predictors, ``prepare --code-step``, the range
+estimate, the validator and the reader."""
 
-import dataclasses
 import inspect
-import shutil
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import analytic
 import fake_sw4
 import h5py
 import numpy as np
 import pytest
+from conftest import prepare_fake
 
 from sim_vis_3d import cli
 from sim_vis_3d.store import format as fmt
@@ -18,11 +19,6 @@ from sim_vis_3d.store import layout as lay
 from sim_vis_3d.store import prepare as pp
 from sim_vis_3d.store.schema import validate_store
 from sim_vis_3d.store.viewstore import ViewStore
-
-QUICK = pp.PrepareOptions(
-    workers=1, pyramid_max_values=8000, slab_depth_m=1e9, code_step=1
-)
-"""Two levels, level 0 over the whole depth (a slab of every layer), lossless."""
 
 PIPELINES_3D = (
     "zstd",
@@ -148,23 +144,10 @@ def test_code_steps() -> None:
 # --------------------------------------------------------------------------
 
 
-def _prepare(case: fake_sw4.FakeCase, out: Path, **options: object) -> pp.PrepareReport:
-    return pp.prepare(
-        case.input_path,
-        case.ssi_path,
-        out,
-        options=dataclasses.replace(QUICK, **options),  # type: ignore[arg-type]
-    )
-
-
 @pytest.fixture(scope="module")
-def lossless(
-    fake_case: fake_sw4.FakeCase, tmp_path_factory: pytest.TempPathFactory
-) -> Path:
-    """The fake case with the default codecs at code step 1 (lossless codes)."""
-    out = tmp_path_factory.mktemp("lossless") / "a.svs.h5"
-    _prepare(fake_case, out)
-    return out
+def lossless(make_store: Callable[..., pp.PrepareReport]) -> Path:
+    """The fake case at code step 1 (lossless codes)."""
+    return make_store().output
 
 
 VOL0, VOL1 = "/grids/0/vol0/mag", "/grids/0/vol1/mag"
@@ -182,58 +165,21 @@ def _all_codes(path: Path) -> dict[str, np.ndarray]:
     return out
 
 
-def test_code_step_store(
-    lossless: Path, fake_case: fake_sw4.FakeCase, tmp_path: Path
+def test_code_step_3_is_the_default(
+    lossless: Path, make_store: Callable[..., pp.PrepareReport]
 ) -> None:
-    """A code-step store decodes within (S - 1) / 2 codes of the lossless one,
-    code 0 exactly, peaks exactly; it records the step and validates."""
-    step = 3
-    out = tmp_path / f"s{step}.svs.h5"
-    report = _prepare(fake_case, out, code_step=step)
-    assert report.code_step == step
-    assert report.codecs["volume"] == fmt.CODEC_KDIFF_IDIFF_ZSTD
-    assert report.codecs["peak"] == fmt.CODEC_IDIFF_JDIFF_ZSTD
-    assert validate_store(out) == []
-    exact, coarse = _all_codes(lossless), _all_codes(out)
-    for path in CODED:
-        a, b = exact[path].astype(int), coarse[path].astype(int)
-        assert int(np.abs(a - b).max()) <= (step - 1) // 2, path
-        np.testing.assert_array_equal(a == 0, b == 0)
-    for path in (PEAK, "/peak/surface_mag"):
-        np.testing.assert_array_equal(exact[path], coarse[path])
-    with h5py.File(out) as f:
-        assert f[VOL0].attrs[fmt.ATTR_CODE_STEP] == step
-        assert f["/surface0/mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_LORENZO2_ZSTD
-        assert f[PEAK].attrs[fmt.ATTR_CODE_STEP] == 1
-        # Stored bytes are bin indices: undoing the predictor gives at most the last bin.
-        raw = lay.unpredict(f[VOL0][()], f[VOL0].chunks[1:], fmt.CODEC_KDIFF_IDIFF_ZSTD)
-        assert int(raw.max()) <= int(fmt.quantise_codes(np.uint8(255), step))
-
-
-def test_default_is_code_step_3(
-    lossless: Path, fake_case: fake_sw4.FakeCase, tmp_path: Path
-) -> None:
-    """Without --code-step the converter stores step 3: the same
-    codecs and codes as an explicit step 3, at most 1 code from the lossless
-    store, code 0 exact, peaks exact."""
+    """Step 3 is the default: within 1 code of the lossless store, code 0 and
+    peaks exact; it records the step and validates."""
     assert pp.PrepareOptions().code_step == 3
     assert inspect.signature(cli.prepare).parameters["code_step"].default == 3
-    default = dataclasses.replace(
-        pp.PrepareOptions(), workers=1, pyramid_max_values=8000, slab_depth_m=1e9
-    )
-    out = tmp_path / "default.svs.h5"
-    report = pp.prepare(fake_case.input_path, fake_case.ssi_path, out, options=default)
-    explicit = _prepare(fake_case, tmp_path / "s3.svs.h5", code_step=3)
+    report = make_store(code_step=3)
+    out = report.output
     assert report.code_step == 3
-    assert dict(report.codecs) == dict(explicit.codecs)
     assert report.codecs["volume"] == fmt.CODEC_KDIFF_IDIFF_ZSTD
     assert report.codecs["surface"] == fmt.CODEC_LORENZO2_ZSTD
     assert report.codecs["peak"] == report.codecs["vs"] == fmt.CODEC_IDIFF_JDIFF_ZSTD
     assert validate_store(out) == []
     exact, coarse = _all_codes(lossless), _all_codes(out)
-    same = _all_codes(tmp_path / "s3.svs.h5")
-    for path in (*CODED, PEAK, "/peak/surface_mag"):
-        np.testing.assert_array_equal(coarse[path], same[path])
     for path in CODED:
         a, b = exact[path].astype(int), coarse[path].astype(int)
         assert int(np.abs(a - b).max()) <= 1, path
@@ -244,21 +190,9 @@ def test_default_is_code_step_3(
         assert f[VOL0].attrs[fmt.ATTR_CODE_STEP] == 3
         assert f["/surface0/mag"].attrs[fmt.ATTR_CODE_STEP] == 3
         assert f[PEAK].attrs[fmt.ATTR_CODE_STEP] == 1
-
-
-def test_codes_match_the_source_at_step_1(lossless: Path) -> None:
-    """The lossless store holds exactly the companded magnitude (0 codes of error)."""
-    i, j, k = np.indices((analytic.NI, analytic.NJ, analytic.NK))
-    x, y, z = analytic.node_xyz(i, j, k)
-    with ViewStore(lossless) as view:
-        for frame in (0, 31, 59):
-            v = analytic.velocity(analytic.frame_times()[frame], x, y, z).astype(
-                np.float32
-            )
-            mag = np.sqrt(v[..., 0] ** 2 + v[..., 1] ** 2 + v[..., 2] ** 2)
-            np.testing.assert_array_equal(
-                view.volume_codes(frame, 0), fmt.compand(mag, view.vref, view.vclip)
-            )
+        # Stored bytes are bin indices: undoing the predictor gives at most the last bin.
+        raw = lay.unpredict(f[VOL0][()], f[VOL0].chunks[1:], fmt.CODEC_KDIFF_IDIFF_ZSTD)
+        assert int(raw.max()) <= int(fmt.quantise_codes(np.uint8(255), 3))
 
 
 def test_partial_slabs_predict_in_the_main_process(
@@ -282,7 +216,7 @@ def test_partial_slabs_predict_in_the_main_process(
         return result
 
     monkeypatch.setattr(pp._Prepare, "_predict_flags", spy)
-    _prepare(fake_case, out, frames_per_block=10)
+    prepare_fake(fake_case, out, frames_per_block=10)
     assert seen and seen[0] == ((True, False), (False, False))
     with h5py.File(out) as f:
         assert f[VOL1].chunks == (1, 8, 8, 8)
@@ -292,14 +226,16 @@ def test_partial_slabs_predict_in_the_main_process(
 
 
 def test_range_estimate_and_clip_count(
-    fake_case: fake_sw4.FakeCase, tmp_path: Path
+    fake_case: fake_sw4.FakeCase,
+    make_store: Callable[..., pp.PrepareReport],
+    tmp_path: Path,
 ) -> None:
     """The sampled range reads every n-th time block; the report has the exact
     range and the count of values above vclip; a short run reads every block."""
-    sampled = _prepare(
+    sampled = prepare_fake(
         fake_case, tmp_path / "s.svs.h5", frames_per_block=5, range_block_stride=3
     )
-    exact = _prepare(fake_case, tmp_path / "n.svs.h5")
+    exact = make_store()
     assert sampled.range["method"] == "sampled"
     assert sampled.range["time_block_stride"] == 3
     assert exact.range["method"] == "exact"
@@ -307,15 +243,9 @@ def test_range_estimate_and_clip_count(
     assert exact.vclip == exact.range["vclip_exact"]
     assert exact.range["clipped"] == 0
     assert sampled.vref <= exact.vref and sampled.vclip <= exact.vclip
-    i, j, k = np.indices((analytic.NI, analytic.NJ, analytic.NK))
-    x, y, z = analytic.node_xyz(i, j, k)
-    above = 0
-    for t in analytic.frame_times():
-        v = analytic.velocity(t, x, y, z).astype(np.float32)
-        mag = np.sqrt(v[..., 0] ** 2 + v[..., 1] ** 2 + v[..., 2] ** 2)
-        above += int(np.count_nonzero(mag > sampled.vclip))
+    above = int(np.count_nonzero(analytic.magnitude() > sampled.vclip))
     assert sampled.range["clipped"] == above
-    with ViewStore(tmp_path / "s.svs.h5") as view:
+    with ViewStore(sampled.output) as view:
         assert view.vref == sampled.vref
         # Statistics and display come from the exact peaks of the main pass.
         stats = view._file()[fmt.STATS].attrs
@@ -325,9 +255,14 @@ def test_range_estimate_and_clip_count(
 
 def test_bad_options(fake_case: fake_sw4.FakeCase, tmp_path: Path) -> None:
     """A code step outside 1, 3 or a bad stride is refused before reading."""
-    for options in ({"code_step": 2}, {"code_step": 5}, {"range_block_stride": 0}):
+    bad: list[dict[str, Any]] = [
+        {"code_step": 2},
+        {"code_step": 5},
+        {"range_block_stride": 0},
+    ]
+    for options in bad:
         with pytest.raises(pp.PrepareError):
-            _prepare(fake_case, tmp_path / "x.svs.h5", **options)
+            prepare_fake(fake_case, tmp_path / "x.svs.h5", **options)
 
 
 # --------------------------------------------------------------------------
@@ -335,24 +270,20 @@ def test_bad_options(fake_case: fake_sw4.FakeCase, tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def _copy(src: Path, tmp_path: Path) -> Path:
-    out = tmp_path / src.name
-    shutil.copy(src, out)
-    return out
-
-
-def test_validator_knows_codecs_and_steps(lossless: Path, tmp_path: Path) -> None:
+def test_validator_knows_codecs_and_steps(
+    lossless: Path, copy_store: Callable[[Path], Path]
+) -> None:
     """A corrupted codec or a bad code step is a problem."""
     for attr, value, needle in (
         (fmt.ATTR_CODEC, "idiff+lz4", "codec"),
         (fmt.ATTR_CODE_STEP, 7, "code_step"),
     ):
-        path = _copy(lossless, tmp_path)
+        path = copy_store(lossless)
         with h5py.File(path, "r+") as f:
             f[VOL0].attrs[attr] = value
         problems = validate_store(path)
         assert any(VOL0 in p and needle in p for p in problems), problems
-    path = _copy(lossless, tmp_path)
+    path = copy_store(lossless)
     with h5py.File(path, "r+") as f:
         f["/surface0/mag"].attrs[fmt.ATTR_CODEC] = "kdiff+zstd"
         f[PEAK].attrs[fmt.ATTR_CODE_STEP] = 3
@@ -361,9 +292,11 @@ def test_validator_knows_codecs_and_steps(lossless: Path, tmp_path: Path) -> Non
     assert any(PEAK in p and "code_step" in p for p in problems), problems
 
 
-def test_reader_refuses_a_corrupted_codec(lossless: Path, tmp_path: Path) -> None:
+def test_reader_refuses_a_corrupted_codec(
+    lossless: Path, copy_store: Callable[[Path], Path]
+) -> None:
     """ViewStore raises CodecError on an unknown stage."""
-    path = _copy(lossless, tmp_path)
+    path = copy_store(lossless)
     with h5py.File(path, "r+") as f:
         f[VOL0].attrs[fmt.ATTR_CODEC] = "idiff+jdif+zstd"
     with ViewStore(path) as view, pytest.raises(fmt.CodecError):

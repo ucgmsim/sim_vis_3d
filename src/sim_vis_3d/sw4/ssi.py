@@ -1,40 +1,23 @@
 """SW4 ``ssioutput`` files (``*.ssi``): the 3D wavefield of SW4's grids.
 
-The layout, from ``ESSI3D.C`` and ``ESSI3DHDF5.C`` and checked against the
-test case's files:
-
-- All datasets are at the root, with no groups or attributes, little-endian.
-- Header, float64: ``ESSI xyz grid spacing`` (1,) h; ``ESSI xyz origin`` (3,)
-  SW4 (x, y, z) of node (0, 0, 0); ``Grid azimuth`` (1,); ``Grid lon-lat
-  origin`` (2,), the (lon, lat) of SW4 (x, y) = (0, 0); ``time start`` (1,), the
-  time of the first solver step; ``timestep`` (1,), the solver dt.
-- ``vel_0 ijk layout``, ``vel_1 ijk layout``, ``vel_2 ijk layout``: SW4
-  components x (along the azimuth), y (azimuth + 90 degrees) and z (down), shape
-  ``(nt, ni, nj, nk)`` with k fastest, float32 or float64. The names say
-  velocity, but they hold SW4's solution u, whose meaning depends on the source
-  (`sim_vis_3d.sw4.case`).
-- ``z coordinates`` (ni, nj, nk): only with topography, the z of each node of
-  the curvilinear top grid.
-- Uncompressed datasets are contiguous. Compressed ones are chunked
-  ``(bufferInterval, cx, cy, nk)``, where cx, cy depend on SW4's MPI layout,
-  and filtered, usually with H5Z-ZFP (filter 32013).
+Layout (from ``ESSI3D.C``/``ESSI3DHDF5.C``): little-endian datasets at the
+root. Header datasets are float64 (`HEADER_DATASETS`). ``vel_{0,1,2} ijk
+layout`` are SW4 x (along the azimuth), y (azimuth + 90 degrees) and z (down),
+shape ``(nt, ni, nj, nk)`` with k fastest; despite the name they hold SW4's
+solution u (see `sim_vis_3d.sw4.case`). ``z coordinates`` (ni, nj, nk) exists
+only with topography. Compressed datasets are chunked ``(bufferInterval, cx,
+cy, nk)`` and usually use H5Z-ZFP (filter 32013).
 
 Frame n (0-based) is SW4 step (n + 1) x dumpInterval, which the file does not
 record: frame n is at ``time_start - dt + (n + 1) dumpInterval dt``.
 
-**All grids** (``ssioutput grids=all``, ucgmsim/sw4 PR 49, SW4 user guide
-"ssioutput"): the root datasets still hold the top grid, and every other grid
-g is a group ``grid<g>`` holding the same dataset names at its own shape and
-chunks. The root carries ``number of grids``, ``grids`` (SW4 indices,
-ascending, 0 = coarsest and deepest), ``top grid`` and ``grid layout``; each
-grid (the root for the top grid, the group otherwise) carries ``grid index``,
-``grid spacing``, ``index start`` (global 1-based (i, j, k) of element
-[0, 0, 0]), ``index count``, ``origin`` (SW4 x, y, z of that element, nominal z
-when curvilinear), ``curvilinear`` and, for Cartesian grids, ``z first`` and
-``z last``. Every numeric attribute is a 1-D array. Interface layers are
-written in both neighbouring grids. With ``mode=mag`` the three components
-are replaced by one dataset ``mag ijk layout`` of |u|. `SsiFile.grids` lists
-the grids top first, downwards; a plain top-grid file is the one-grid case.
+With ``ssioutput grids=all`` (ucgmsim/sw4 PR 49) the root still holds the top
+grid and every other grid g is a group ``grid<g>`` with the same datasets.
+Grid attributes (all 1-D arrays) give the SW4 index (0 = coarsest, deepest),
+global 1-based ``index start``, ``origin`` (nominal z when curvilinear) and,
+for Cartesian grids, ``z first``/``z last``. Interface layers are written in
+both neighbouring grids. With ``mode=mag`` one dataset ``mag ijk layout`` of
+|u| replaces the components.
 """
 
 import math
@@ -83,25 +66,22 @@ class SsiGrid:
     group: str
     """HDF5 group of its datasets: ``"/"`` for the top grid, else ``"/grid<g>"``."""
     h_m: float
-    """Node spacing (m)."""
     shape: tuple[int, int, int, int]
     """``(nt, ni, nj, nk)``."""
     chunks: tuple[int, int, int, int] | None
-    """Chunk shape, or None if contiguous."""
     index_start: tuple[int, int, int]
     """Global 1-based (i, j, k) of element [0, 0, 0] in SW4's grid."""
     origin_m: tuple[float, float, float]
-    """SW4 (x, y, z) of element [0, 0, 0] (m); nominal z if curvilinear."""
+    """SW4 (x, y, z) of element [0, 0, 0]; nominal z if curvilinear."""
     curvilinear: bool
-    """Whether the grid is curvilinear (its node z are in ``z coordinates``)."""
     z_first_m: float | None
-    """z of the first layer written (m), Cartesian grids only."""
+    """z of the first layer written, Cartesian grids only."""
     z_last_m: float | None
-    """z of the last layer written (m), Cartesian grids only."""
+    """z of the last layer written, Cartesian grids only."""
 
     @property
     def nodes(self) -> tuple[int, int, int]:
-        """``(ni, nj, nk)``."""
+        """Return ``(ni, nj, nk)``."""
         _, ni, nj, nk = self.shape
         return ni, nj, nk
 
@@ -111,33 +91,24 @@ class SsiHeader:
     """Everything about an ``.ssi`` file except its samples."""
 
     h_m: float
-    """Node spacing (m), the same along x, y and z."""
     origin_m: tuple[float, float, float]
-    """SW4 (x, y, z) of node (0, 0, 0) (m)."""
+    """SW4 (x, y, z) of node (0, 0, 0)."""
     azimuth_deg: float
     """Bearing of SW4's x axis, degrees clockwise from north."""
-    lon_lat_origin: tuple[float, float]
-    """Longitude and latitude of SW4 (x, y) = (0, 0), the domain's corner, not of
-    node (0, 0, 0)."""
     solver_dt_s: float
-    """SW4's time step (s)."""
     time_start_s: float
-    """Time of the first solver step (s); normally equal to the time step. Not
-    the time of frame 0."""
+    """Time of the first solver step, normally one time step; not frame 0's time."""
     shape: tuple[int, int, int, int]
     """``(nt, ni, nj, nk)``."""
     chunks: tuple[int, int, int, int] | None
-    """Chunk shape ``(t, i, j, k)``, or None if contiguous."""
     filters: tuple[int, ...]
     """HDF5 filter ids of the component datasets, in pipeline order."""
     has_z_coordinates: bool
-    """Whether the file has curvilinear node depths (topography)."""
     mode: str = "vel"
-    """``vel`` (three components) or ``mag`` (|u| only, ``ssioutput mode=mag``)."""
+    """``vel`` (three components) or ``mag`` (|u| only)."""
 
 
 def _four(values: Sequence[int]) -> tuple[int, int, int, int]:
-    """A 4-element shape as a tuple of ints."""
     a, b, c, d = (int(v) for v in values)
     return a, b, c, d
 
@@ -146,34 +117,23 @@ ZFP_FILTER_ID: Final = 32013
 """HDF5 filter id of H5Z-ZFP."""
 
 _ZFP_MIN_EXP: Final = -1074
-"""zfp's ZFP_MIN_EXP."""
-
 _ZFP_SHORT_ACCURACY: Final = (2177, 4094)
-"""Range of zfp's 12-bit short mode codes for fixed accuracy: code =
-minexp - ZFP_MIN_EXP + 2177 (zfp_stream_mode)."""
+"""Range of zfp's 12-bit short mode codes for fixed accuracy."""
 
 
 def zfp_accuracy(cd_values: Sequence[int]) -> float:
-    """The absolute error bound of an H5Z-ZFP dataset's stored parameters.
+    """Return the absolute error bound of an H5Z-ZFP dataset's stored parameters.
 
-    A dataset written through H5Z-ZFP keeps, in its filter's ``cd_values``,
-    a version word followed by zfp's full header (32-bit magic ``zfp`` +
-    codec, 52 bits of field metadata, then the 12-bit short mode), as
-    little-endian 32-bit words of an LSB-first bit stream. A fixed-accuracy
-    stream has mode code ``minexp - ZFP_MIN_EXP + 2177``; its error bound is
-    ``2^minexp`` (zfp rounds the requested tolerance down to a power of two).
-
-    Parameters
-    ----------
-    cd_values : Sequence[int]
-        The filter's client data, as `h5py` returns them.
+    ``cd_values`` hold a version word, then zfp's header (32-bit magic ``zfp``
+    + codec, 52 bits of field metadata, then the 12-bit short mode) as
+    little-endian 32-bit words of an LSB-first bit stream. Fixed accuracy has
+    mode code ``minexp - ZFP_MIN_EXP + 2177`` and error bound ``2^minexp``.
 
     Returns
     -------
     float
-        ``2^minexp`` for fixed accuracy; 0 for any other mode (rate,
-        precision, reversible, expert) or unrecognised parameters (including
-        the generic ``[mode, 0, ...]`` form, which no written file holds).
+        ``2^minexp`` for fixed accuracy; 0 for any other mode or unrecognised
+        parameters (including the generic ``[mode, 0, ...]`` form).
     """
     if len(cd_values) < 4:
         return 0.0
@@ -190,12 +150,10 @@ def zfp_accuracy(cd_values: Sequence[int]) -> float:
 
 
 def _attr(obj: h5py.Group, name: str) -> NDArray:
-    """A numeric attribute as a 1-D array (SW4 writes them as arrays)."""
     return np.atleast_1d(np.asarray(obj.attrs[name]))
 
 
 def _dataset_tolerance(dataset: h5py.Dataset) -> float:
-    """The `zfp_accuracy` of a dataset's H5Z-ZFP filter; 0 without one."""
     plist = dataset.id.get_create_plist()
     tolerance = 0.0
     for n in range(plist.get_nfilters()):
@@ -206,7 +164,7 @@ def _dataset_tolerance(dataset: h5py.Dataset) -> float:
 
 
 def _check_filters(dataset: h5py.Dataset, path: Path) -> tuple[int, ...]:
-    """The dataset's filter ids; raise a clear error if HDF5 lacks one."""
+    """Return the dataset's filter ids; raise a clear error if HDF5 lacks one."""
     plist = dataset.id.get_create_plist()
     filters = tuple(plist.get_filter(n)[0] for n in range(plist.get_nfilters()))
     for code in filters:
@@ -221,21 +179,17 @@ def _check_filters(dataset: h5py.Dataset, path: Path) -> tuple[int, ...]:
 
 
 class SsiFile:
-    """An open SW4 ``.ssi`` file.
-
-    The file is opened read-only. It is also a context manager, which closes
-    it on exit. No instance may be shared across ``fork``.
+    """An open, read-only SW4 ``.ssi`` file; a context manager. Not fork-safe.
 
     Parameters
     ----------
     path : Path
         The ``.ssi`` file.
     chunk_cache_mb : int, optional
-        Size of HDF5's chunk cache per dataset (MiB). SW4's chunks span
-        ``bufferInterval`` frames (about 12 MB each in the test case), so a
-        cache that holds the chunks of a whole plane lets successive reads of
-        that plane decode each chunk once. Each of the three components has
-        its own cache, so the worst case is three times this.
+        HDF5 chunk cache per dataset (MiB). SW4's chunks span
+        ``bufferInterval`` frames, so a cache holding a whole plane's chunks
+        decodes each once across successive reads. Each component has its own
+        cache, so the worst case is three times this.
 
     Raises
     ------
@@ -243,13 +197,11 @@ class SsiFile:
         If the file lacks a dataset SW4 writes, or its components differ in
         shape.
     OSError
-        If the file is compressed with a filter HDF5 does not have, or the
-        filter fails to decode it (for example an H5Z-ZFP built with a
-        different bit-stream word size from SW4's).
+        If HDF5 lacks the file's filter, or the filter fails to decode it (for
+        example an H5Z-ZFP built with a different bit-stream word size).
     """
 
     header: SsiHeader
-    """The file's header."""
 
     def __init__(self, path: Path, *, chunk_cache_mb: int = 512) -> None:
         """Open the file and read its header."""
@@ -260,8 +212,7 @@ class SsiFile:
             rdcc_nbytes=chunk_cache_mb * 2**20,
             rdcc_nslots=10007,
             # Not 1.0: with w0 = 1, HDF5 2.0 never evicts a partly read chunk
-            # and the cache outgrows rdcc_nbytes without bound (a full-length
-            # depth plane of the real file then holds 3.4 GiB per component).
+            # and the cache outgrows rdcc_nbytes without bound.
             rdcc_w0=0.75,
         )
         try:
@@ -279,28 +230,22 @@ class SsiFile:
 
     @property
     def mode(self) -> str:
-        """``vel`` (three components) or ``mag`` (|u| only)."""
+        """Return ``vel`` (three components) or ``mag`` (|u| only)."""
         return self.header.mode
 
     def data_paths(self, grid: int = 0) -> list[str]:
-        """The wavefield datasets of a grid: three components, or ``mag``.
+        """Return the absolute HDF5 paths of a grid's wavefield datasets.
 
         Parameters
         ----------
         grid : int, optional
             Position in `grids`.
-
-        Returns
-        -------
-        list[str]
-            Absolute HDF5 paths.
         """
         group = "" if grid == 0 else self.grids[grid].group
         names = (MAG_DATASET,) if self.mode == "mag" else COMPONENT_DATASETS
         return [f"{group}/{name}" for name in names]
 
     def _read_header(self) -> SsiHeader:
-        """Read and check the header datasets and the top grid's data layout."""
         mode = "mag" if MAG_DATASET in self._handle else "vel"
         data_names = (MAG_DATASET,) if mode == "mag" else COMPONENT_DATASETS
         missing = [
@@ -322,23 +267,20 @@ class SsiFile:
             )
         chunks = components[0].chunks
         origin = values["ESSI xyz origin"]
-        lon_lat = values["Grid lon-lat origin"]
         return SsiHeader(
             h_m=float(values["ESSI xyz grid spacing"][0]),
             origin_m=(float(origin[0]), float(origin[1]), float(origin[2])),
             azimuth_deg=float(values["Grid azimuth"][0]),
-            lon_lat_origin=(float(lon_lat[0]), float(lon_lat[1])),
             solver_dt_s=float(values["timestep"][0]),
             time_start_s=float(values["time start"][0]),
             shape=_four(components[0].shape),
             chunks=None if chunks is None else _four(chunks),
-            filters=next(_check_filters(dataset, self.path) for dataset in components),
+            filters=_check_filters(components[0], self.path),
             has_z_coordinates=Z_COORDINATES in self._handle,
             mode=mode,
         )
 
     def _grid(self, position: int, group: h5py.Group, top: bool) -> SsiGrid:
-        """One grid of an all-grid file from its attributes and datasets."""
         names = (MAG_DATASET,) if self.mode == "mag" else COMPONENT_DATASETS
         missing = [name for name in names if name not in group]
         if missing:
@@ -383,7 +325,6 @@ class SsiFile:
         )
 
     def _read_grids(self) -> list[SsiGrid]:
-        """Every grid, top first and downwards."""
         header, handle = self.header, self._handle
         if "number of grids" not in handle.attrs:
             nk = header.shape[3]
@@ -457,18 +398,16 @@ class SsiFile:
 
         Parameters
         ----------
-        frames : slice
-            Frames to read.
         i, j, k : slice, optional
-            Node ranges along SW4 x, y and z; all by default.
+            Node ranges along SW4 x, y and z.
         grid : int, optional
             Position in `grids`.
 
         Returns
         -------
         list[NDArray[np.float32]]
-            The three components (``vel``) or the one magnitude (``mag``),
-            ``(nf, ni', nj', nk')`` each.
+            The three components (``vel``) or the magnitude (``mag``), each
+            ``(nf, ni', nj', nk')``.
         """
         return [
             np.asarray(dataset[frames, i, j, k], dtype=np.float32)
@@ -476,7 +415,7 @@ class SsiFile:
         ]
 
     def input_tolerance(self, grid: int | None = None) -> float:
-        """The absolute error bound of the wavefield data (m/s for velocity).
+        """Return the absolute error bound of the wavefield data (m/s for velocity).
 
         Parameters
         ----------
@@ -486,8 +425,8 @@ class SsiFile:
         Returns
         -------
         float
-            The largest `zfp_accuracy` over the grid's (or every grid's)
-            H5Z-ZFP filters; 0 if uncompressed or not fixed-accuracy.
+            The largest `zfp_accuracy` of the H5Z-ZFP filters; 0 if
+            uncompressed or not fixed-accuracy.
         """
         chosen = range(len(self.grids)) if grid is None else [grid]
         return max(
@@ -524,13 +463,7 @@ class SsiFile:
         self._handle.close()
 
     def __enter__(self) -> Self:
-        """Return this open file.
-
-        Returns
-        -------
-        SsiFile
-            This file.
-        """
+        """Return this open file."""
         return self
 
     def __exit__(

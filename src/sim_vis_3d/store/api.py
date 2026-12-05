@@ -1,6 +1,4 @@
-"""Data types shared by the store reader (`sim_vis_3d.store.viewstore`) and the
-rupture products (`sim_vis_3d.rupture`).
-"""
+"""Data types shared by `sim_vis_3d.store.viewstore` and `sim_vis_3d.rupture`."""
 
 from __future__ import annotations
 
@@ -30,9 +28,8 @@ class StoreMeta:
     """Everything about a store except its arrays."""
 
     grid: NodeGrid
-    """Level-0 node grid: spacing, origin and shape (ni, nj, nk)."""
+    """Level-0 node grid."""
     georef: Sw4Georef
-    """SW4's georeference: grid origin, azimuth and projection."""
     frame_times_s: NDArray[np.float64]
     """Time of each frame, ``(nt,)`` (s); t_n = (n + 1) x frame interval."""
     quantities: tuple[Quantity, ...]
@@ -42,13 +39,11 @@ class StoreMeta:
     curvilinear: bool
     """Whether the top grid is curvilinear (topography)."""
     f_max_hz: float
-    """Estimated maximum frequency of the wavefield (Hz)."""
+    """Estimated maximum frequency of the wavefield."""
     stats: Mapping[str, float]
-    """Velocity statistics of per-node peaks (m/s), keyed as
-    ``format.STATS_KEY`` and ``format.SURFACE_STATS_KEY``."""
+    """Per-node peak velocity statistics (m/s), keyed as ``format.STATS_KEY`` etc."""
     display: Mapping[str, float]
-    """Default normalisation of each display kind (m/s), keyed as
-    ``format.DISPLAY_KEY`` and ``format.SURFACE_DISPLAY_KEY``."""
+    """Default normalisation per display kind (m/s), keyed as ``format.DISPLAY_KEY`` etc."""
 
 
 @dataclass(frozen=True)
@@ -56,8 +51,7 @@ class SegmentQuads:
     """One rupture segment, as unshared quads with per-cell slip."""
 
     quad_vertices_km: NDArray[np.float32]
-    """World positions ``(4 Nc, 3)`` (km): 4 corners per occupied cell (a, b),
-    in order (a, b), (a, b+1), (a+1, b+1), (a+1, b)."""
+    """``(4 Nc, 3)`` world km: corners (a, b), (a, b+1), (a+1, b+1), (a+1, b) per cell."""
     triangles: NDArray[np.uint32]
     """Vertex indices ``(2 Nc, 3)`` into `quad_vertices_km`."""
     cell_ij: NDArray[np.uint32]
@@ -77,8 +71,7 @@ class RuptureProducts:
     segments: Mapping[str, SegmentQuads]
     """Each segment's quads, by name, in fields-file segment order."""
     slip_time_s: NDArray
-    """Times of the slip frames ``(nr,)`` (s): 0, frame_dt, ..., up to the last
-    pulse end rounded up to a frame."""
+    """Slip frame times ``(nr,)`` (s): 0, frame_dt, ... to the last pulse end."""
     slip_max_m: float
     """Maximum over cells of final slip (m): the top of the slip colour scale."""
     hypocentre_km: NDArray
@@ -88,8 +81,6 @@ class RuptureProducts:
     moment_rate: NDArray
     """Moment rate ``(nm,)`` (N m/s) as SW4 applies it (`format.MOMENT_RATE`)."""
     m0_nm: Mapping[str, float]
-    """Seismic moment (N m), keyed ``"generator"`` (generator rigidity) and
-    ``"sw4"`` (SW4-model rigidity)."""
+    """Seismic moment (N m) with ``"generator"`` and ``"sw4"`` rigidity."""
     isochrones: Mapping[str, tuple[NDArray, list[NDArray]]]
-    """Per segment: the onset time of each polyline ``(nlines,)`` (s), and the
-    polylines, each ``(P_n, 3)`` in world km."""
+    """Per segment: polyline onset times ``(nlines,)`` (s) and ``(P_n, 3)`` world-km polylines."""

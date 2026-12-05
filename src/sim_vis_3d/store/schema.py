@@ -1,22 +1,11 @@
-"""The scene store's machine-readable schema, and a validator built on it.
+"""The store's machine-readable schema, and a validator built on it.
 
-`format.py` is the one human-edited description of the store. This module
-turns it into ``schema/svs-format.json``, which is checked in
-and compiled into constants by the Rust viewer's build, so neither language
-hand-copies a path, attribute name, dtype, unit, shape rule or version.
-
-- `build` returns the schema as a dict, a pure function of `format.py` and the
-  few presence rules below that `format.py` does not hold.
-- `render` gives its canonical text: keys sorted, two-space indent, trailing
-  newline, so the output is byte-for-byte deterministic and diffs are clean.
-- `write` and `check` regenerate the checked-in file and test it for
-  staleness (``sim-vis-3d schema`` and ``--check``).
-- `validate_store` checks a store file against the schema, interpreting the
-  JSON generically.
-
-``schema_version`` versions the JSON's own structure and is independent of
-the store's ``format_version``: a new dataset bumps the format version only,
-a new key in the JSON's structure bumps the schema version only.
+`build` turns `format.py` (the one human-edited description of the store) into
+``schema/svs-format.json``, which the Rust build compiles into constants;
+`render` is its canonical text, `write`/`check` regenerate or test it, and
+`validate_store` checks a store against it, reading the JSON generically.
+``schema_version`` versions the JSON's structure, independently of the store's
+``format_version``.
 """
 
 import ast
@@ -34,6 +23,7 @@ import h5py
 import numpy as np
 
 from sim_vis_3d.store import format as fmt
+from sim_vis_3d.store import layout as lay
 
 SCHEMA_VERSION: Final = 1
 """Version of the schema JSON's structure (not of the store format)."""
@@ -612,18 +602,10 @@ def _fields(template: str) -> list[str]:
 
 
 def shape_term(dim: str | int) -> dict[str, Any]:
-    """Parse one entry of a `fmt.DATASET_SHAPES` shape.
+    """Parse one `fmt.DATASET_SHAPES` entry: an int, ``symbol``, ``m*symbol`` or ``symbol+a``.
 
-    Parameters
-    ----------
-    dim : str or int
-        An integer, a dimension symbol, ``"m*symbol"`` or ``"symbol+a"``.
-
-    Returns
-    -------
-    dict[str, Any]
-        ``{"const": n}`` for an integer, else ``{"symbol": s, "factor": m,
-        "offset": a}``: the extent is ``m x value(s) + a``.
+    Returns ``{"const": n}`` or ``{"symbol": s, "factor": m, "offset": a}``
+    (extent ``m x value(s) + a``).
 
     Raises
     ------
@@ -849,14 +831,7 @@ _DESCRIPTION: Final = {
 
 
 def build() -> dict[str, Any]:
-    """Build the schema from `format.py`.
-
-    Returns
-    -------
-    dict[str, Any]
-        The schema, JSON-serialisable (lists, dicts, str, int, float, bool,
-        None). Pure: the same format.py gives the same dict.
-    """
+    """Build the JSON-serialisable schema from `format.py` (a pure function of it)."""
     docs = _docstrings()
     constants = _constant_names()
     return {
@@ -951,50 +926,20 @@ def build() -> dict[str, Any]:
 
 
 def render(schema: Mapping[str, Any] | None = None) -> str:
-    """The canonical text of a schema.
-
-    Parameters
-    ----------
-    schema : Mapping[str, Any] or None, optional
-        The schema; `build` by default.
-
-    Returns
-    -------
-    str
-        JSON with sorted keys, two-space indent, UTF-8 characters unescaped
-        and a trailing newline.
-    """
+    """Render a schema (`build` by default) as canonical JSON: sorted keys, indent 2."""
     schema = build() if schema is None else schema
     return json.dumps(schema, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
 
 
 def write(path: Path = DEFAULT_PATH) -> None:
-    """Write the schema to a file.
-
-    Parameters
-    ----------
-    path : Path, optional
-        Destination, `DEFAULT_PATH` by default; parents are created.
-    """
+    """Write the schema to `path`, creating its parents."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(render(), encoding="utf-8", newline="\n")
 
 
 def check(path: Path = DEFAULT_PATH) -> str | None:
-    """Check that a schema file is up to date.
-
-    Parameters
-    ----------
-    path : Path, optional
-        The checked-in schema, `DEFAULT_PATH` by default.
-
-    Returns
-    -------
-    str or None
-        None if the file equals `render`'s output byte for byte, otherwise a
-        message saying what differs and how to regenerate.
-    """
+    """Check a schema file equals `render`'s output; else return what differs."""
     path = Path(path)
     hint = "regenerate it with `sim-vis-3d schema`."
     if not path.is_file():
@@ -1086,21 +1031,6 @@ def _expand_name(
         yield template.format(**dict(zip(names, values, strict=True)))
 
 
-def _pyramid_factors(
-    shape: Sequence[int], min_extent: int, max_values: int, min_levels: int = 1
-) -> list[tuple[int, ...]]:
-    """Cumulative per-axis factors of every level the pyramid rule gives."""
-    factors = [(1, 1, 1)]
-    extent = [int(n) for n in shape]
-    while math.prod(extent) > max_values or len(factors) < min_levels:
-        step = [2 if -(-n // 2) >= min_extent else 1 for n in extent]
-        if step == [1, 1, 1]:
-            break
-        extent = [-(-n // f) for n, f in zip(extent, step, strict=True)]
-        factors.append(tuple(f * g for f, g in zip(factors[-1], step, strict=True)))
-    return factors
-
-
 class _Validator:
     """One run of `validate_store` over an open file."""
 
@@ -1112,12 +1042,14 @@ class _Validator:
         self.dims: dict[tuple[object, ...], int] = {}
         self.root: dict[str, Any] = {}
         self.domains: dict[tuple[str, str, str], list[object]] = {}
-        self.factors: list[tuple[int, ...]] = []
+        self.factors: list[tuple[int, int, int]] = []
         self.finest_level = 0
         self.layout: dict[str, Any] = {}
         self.companding: tuple[float, float] | None = None
         self.decades: float | None = None
-        self.grid_pyramids: dict[int, tuple[list[tuple[int, ...]], int] | None] = {}
+        self.grid_pyramids: dict[
+            int, tuple[list[tuple[int, int, int]], int] | None
+        ] = {}
 
     def problem(self, message: str) -> None:
         """Record a problem."""
@@ -1178,7 +1110,9 @@ class _Validator:
             )
             return False
         shape = [int(n) for n in self.root["shape"]]
-        self.factors = _pyramid_factors(shape, pyramid["min_extent"], max_values)
+        self.factors = lay.pyramid_factors(
+            shape, max_values, min_extent=pyramid["min_extent"]
+        )
         if int(self.root["levels"]) != len(self.factors):
             self.problem(
                 f"/ attribute levels is {self.root['levels']}, but the pyramid "
@@ -1329,7 +1263,9 @@ class _Validator:
                 return ("grid_level", binding.get("grid"), binding.get("level"))
         raise ValueError(f"Unknown dimension scope {scope!r}.")
 
-    def grid_pyramid(self, grid: object) -> tuple[list[tuple[int, ...]], int] | None:
+    def grid_pyramid(
+        self, grid: object
+    ) -> tuple[list[tuple[int, int, int]], int] | None:
         """A grid's pyramid factors (from its shape and layout) and volume_finest_level."""
         n = int(grid)  # ty: ignore[invalid-argument-type]
         if n not in self.grid_pyramids:
@@ -1341,11 +1277,11 @@ class _Validator:
                     layout = json.loads(str(group.attrs[fmt.ATTR_LAYOUT]))
                     pyramid = self.schema["pyramid"]
                     finest = int(group.attrs.get(fmt.ATTR_VOLUME_FINEST_LEVEL, 0))
-                    factors = _pyramid_factors(
+                    factors = lay.pyramid_factors(
                         shape,
-                        pyramid["min_extent"],
                         int(layout[pyramid["max_values_layout_key"]]),
                         finest + 1 if n > 0 else 1,
+                        min_extent=pyramid["min_extent"],
                     )
                     result = (factors, min(max(finest, 0), len(factors) - 1))
                 except (KeyError, TypeError, ValueError):
@@ -1946,20 +1882,9 @@ def validate_store(path: Path | str) -> list[str]:
     schema's type, dtype, units attribute, shape relations, codec and chunk
     shape; the `INVARIANTS` must hold; and no dataset may lie outside the
     schema. The file is read through the schema dict, as a reader in another
-    language would read the JSON. Coded data are not decoded, so hdf5plugin is
-    not needed.
-
-    Parameters
-    ----------
-    path : Path or str
-        The ``*.svs.h5`` file.
-
-    Returns
-    -------
-    list[str]
-        One message per problem, each naming the object and the rule; empty
-        if the store is valid. A store whose ``format_version`` is not in
-        `READERS_ACCEPT` gets one message and no further checks.
+    language would read the JSON. Coded data are not decoded. Returns one
+    message per problem, naming the object and the rule; a store whose
+    ``format_version`` is not in `READERS_ACCEPT` gets one message only.
     """
     try:
         file = h5py.File(path, "r")

@@ -1,10 +1,7 @@
 """The fake SW4 case has SW4's on-disk layout and holds the analytic fields.
 
-These tests read the fake files with raw h5py, struct and numpy only, never
-with `sim_vis_3d.sw4`, so the fixtures stay an independent oracle for the
-readers. The expected layout is SW4's (``ESSI3D.C``, ``ESSI3DHDF5.C``,
-``Image3D.C``, ``TimeSeries.C``) as checked against the real run in
-``sw4_case/output``.
+Read with raw h5py, struct and numpy only, never `sim_vis_3d.sw4`, so the
+fake stays an independent oracle for the readers.
 """
 
 import math

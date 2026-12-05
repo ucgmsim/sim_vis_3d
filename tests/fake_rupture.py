@@ -1,11 +1,8 @@
-"""A small fields file, written from rupture_generator's documented layout.
+"""A small rupture_generator fields file, written with xarray from the documented layout.
 
-`write_fake_fields` builds the file with xarray alone, from the layout at the
-top of ``rupture_generator/formats/fields.py`` (``format_version`` 1), not
-through `sim_vis_3d.rupture`, so a reader test checks the reader against the
-layout rather than against itself. It has two planar segments with known
-geometry, a hole in ``occupied``, an occupied cell whose slip is too small for a
-pulse, onsets off the pulse interval's grid and one known rigidity.
+Not written through `sim_vis_3d.rupture`, so reader tests check the reader
+against the layout. Two planar segments, a hole, a pulse-less cell and
+onsets off the pulse grid.
 """
 
 from __future__ import annotations
@@ -97,26 +94,7 @@ def plane_nodes(
     cells: tuple[int, int],
     spacing_km: float,
 ) -> NDArray[np.float64]:
-    """Build the nodes of a planar segment hung from its top-left corner.
-
-    Parameters
-    ----------
-    origin_km : tuple[float, float, float]
-        East, north, depth of node (0, 0) (km).
-    strike_deg : float
-        Strike, degrees clockwise from north; the fault dips to its right.
-    dip_deg : float
-        Dip from horizontal (degrees).
-    cells : tuple[int, int]
-        Cells along dip and along strike.
-    spacing_km : float
-        Cell side (km).
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(nd + 1, ns + 1, 3)`` nodes.
-    """
+    """Build the nodes of a planar segment hung from its top-left corner."""
     strike, dip = math.radians(strike_deg), math.radians(dip_deg)
     along = np.array([math.sin(strike), math.cos(strike), 0.0])
     # Down dip: horizontally to the right of strike, and down.
@@ -240,22 +218,6 @@ def write_fake_fields(
     little for a pulse. Segment ``beta`` is 3 x 5 vertical cells of 0.4 km
     beside it, triggered by ``alpha``. The hypocentre is inside ``alpha``'s
     cell (2, 1); onsets grow with distance from it at `RUPTURE_SPEED_KM_S`.
-
-    Parameters
-    ----------
-    path : Path
-        Where to write.
-    format_version : int, optional
-        The root ``format_version`` to write.
-    second_dt_s : float, optional
-        ``dt_s`` of the second segment, to test a mismatch.
-    hypocentre : bool, optional
-        Whether to record the hypocentre in the root attributes.
-
-    Returns
-    -------
-    FakeFields
-        The file and what went into it.
     """
     spacing = 0.5
     alpha_nodes = plane_nodes(ALPHA_ORIGIN_KM, 59.0, 60.0, (4, 6), spacing)

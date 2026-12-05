@@ -151,5 +151,5 @@ def test_codes_against_the_ssi(
 
 
 def test_chunk_tables_on_the_real_store(store: ViewStore) -> None:
-    """Sampled chunk-table entries agree with libhdf5."""
-    assert store.check_chunk_tables(samples=64) == []
+    """The chunk tables agree with libhdf5."""
+    assert store.check_chunk_tables() == []

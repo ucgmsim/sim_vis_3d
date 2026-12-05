@@ -169,7 +169,7 @@ volimages and the fields file.
   `.ssi` are refused (SW4's solution is velocity for a rupture or pulse-like point source).
   f_max is the prefilter's upper corner, else the 99 % energy frequency of sampled spectra.
 - **Safety.** The store is written to a temporary file, verified (the strongest frame's codes
-  recomputed from the `.ssi` in every grid, chunk tables against HDF5, the schema), fsynced
+  recomputed from the `.ssi` in every grid, the schema; chunk tables come from HDF5's own index), fsynced
   and renamed; any error or SIGTERM removes it. The report (JSON) gives sizes, ratio, timings,
   peak RSS, the companding and the range estimate.
 - Options: `--preset default|small`, `--finest-spacing-m`, `--slab-depth-m`,

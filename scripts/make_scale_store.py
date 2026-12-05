@@ -26,7 +26,6 @@ Run from the repository root::
 from __future__ import annotations
 
 import argparse
-import itertools
 import json
 import math
 import time
@@ -39,7 +38,13 @@ from numpy.typing import NDArray
 
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import layout as lay
-from sim_vis_3d.store.prepare import VOLUME_FINEST_LEVEL
+from sim_vis_3d.store.prepare import (
+    VOLUME_FINEST_LEVEL,
+    grid_volume_finest_level,
+)
+from sim_vis_3d.store.prepare import (
+    write_coded as create_coded,
+)
 
 GRID_SHAPES: tuple[tuple[int, int, int], ...] = (
     (3261, 1541, 18),
@@ -75,14 +80,6 @@ def halve_codes(codes: NDArray[np.uint8], step: Sequence[int]) -> NDArray[np.uin
     return out.reshape(out.shape[: out.ndim - len(pad)]) if pad else out
 
 
-def steps(factors: Sequence[Sequence[int]]) -> list[tuple[int, ...]]:
-    """Per-level halving steps from cumulative factors (level 0 has none)."""
-    return [
-        tuple(b // a for a, b in zip(f0, f1, strict=True))
-        for f0, f1 in itertools.pairwise(factors)
-    ]
-
-
 def read_codes(ds: h5py.Dataset, t: int | None = None) -> NDArray[np.uint8]:
     """Read one frame (or a static dataset) of a coded dataset, predictor undone
     (bin indices at the dataset's code step)."""
@@ -90,20 +87,6 @@ def read_codes(ds: h5py.Dataset, t: int | None = None) -> NDArray[np.uint8]:
     chunk = ds.chunks[1:] if t is not None else ds.chunks
     codec = str(ds.attrs[fmt.ATTR_CODEC])
     return lay.unpredict(np.asarray(stored), chunk, codec)
-
-
-def create_coded(
-    out: h5py.File,
-    path: str,
-    shape: Sequence[int],
-    rule: Sequence[int],
-    attrs: dict,
-) -> h5py.Dataset:
-    """Create a coded dataset with `prepare`'s chunking, filter and attributes."""
-    ds = out.create_dataset(path, **lay.coded_kwargs(shape, rule))
-    for key, value in attrs.items():
-        ds.attrs[key] = value
-    return ds
 
 
 def write_coded(ds: h5py.Dataset, codes: NDArray[np.uint8], t: int | None) -> None:
@@ -115,12 +98,6 @@ def write_coded(ds: h5py.Dataset, codes: NDArray[np.uint8], t: int | None) -> No
         ds[()] = stored
     else:
         ds[t] = stored
-
-
-def copy_attrs(src: h5py.AttributeManager, dst: h5py.AttributeManager) -> None:
-    """Copy every attribute."""
-    for key, value in src.items():
-        dst[key] = value
 
 
 def relief(ni: int, nj: int, h_m: float) -> NDArray[np.float32]:
@@ -140,8 +117,7 @@ def grid_layout(g: int, shape: Sequence[int], top_level: int) -> lay.Layout:
     """The `Layout` `prepare` would choose for grid `g`."""
     if g == 0:
         return lay.Layout.create("default", shape, volume_finest_level=top_level)
-    m = round(math.log2(GRID_SHAPES[0][0] / shape[0]))
-    n = max(0, top_level - m)
+    n = grid_volume_finest_level(top_level, GRID_SHAPES[0][0] / shape[0], 1.0)
     return lay.Layout.create("default", shape, volume_finest_level=n, force_levels=True)
 
 
@@ -169,7 +145,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         frame_map = np.rint(np.linspace(0, nt_src - 1, nt)).astype(int)
 
         # ---- root attributes, small groups -------------------------------
-        copy_attrs(src.attrs, out.attrs)
+        out.attrs.update(src.attrs)
         layouts = [
             grid_layout(g, s, VOLUME_FINEST_LEVEL) for g, s in enumerate(GRID_SHAPES)
         ]
@@ -230,7 +206,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for g, (shape, layout) in enumerate(zip(GRID_SHAPES, layouts, strict=True)):
             sg = src[f"grids/{g}"]
             og = out.create_group(f"grids/{g}")
-            copy_attrs(sg.attrs, og.attrs)
+            og.attrs.update(sg.attrs)
             og.attrs["shape"] = np.asarray(shape, dtype=np.int64)
             og.attrs["levels"] = np.int64(layout.levels)
             og.attrs["layout"] = layout.to_json()
@@ -257,8 +233,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             sds = sg[f"material/{src_vs}/vs_code"]
             vs_levels = {0: tile(read_codes(sds), layout.shape)}
-            for lvl, step in enumerate(steps(layout.factors), start=1):
-                vs_levels[lvl] = halve_codes(vs_levels[lvl - 1], step)
+            for lvl in range(1, layout.levels):
+                vs_levels[lvl] = halve_codes(vs_levels[lvl - 1], layout.step(lvl))
             n = layout.volume_finest_level
             has_slab = g == 0 and n > 0 and "vol0" in sg
             levels = [
@@ -282,7 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 vds = create_coded(
                     out, f"grids/{g}/material/vol{lvl}/vs_code", vs, fmt.PEAK_CHUNK, {}
                 )
-                copy_attrs(sds.attrs, vds.attrs)
+                vds.attrs.update(sds.attrs)
                 write_coded(vds, vsc, None)
             frame_sets.append(sets)
             # Peaks: tile the source's.
@@ -323,7 +299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for path in ("peak/surface_mag", "material/surface_vs_code"):
             sds = src[path]
             ds = create_coded(out, path, (ni0, nj0), fmt.SURFACE_PEAK_CHUNK, {})
-            copy_attrs(sds.attrs, ds.attrs)
+            ds.attrs.update(sds.attrs)
             write_coded(ds, tile(read_codes(sds), (ni0, nj0)), None)
 
         # ---- frames ---------------------------------------------------------
@@ -335,16 +311,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                     read_codes(src[f"grids/{g}/vol0/mag"], int(ts)), layout.shape
                 )
                 level_codes = {0: codes}
-                for lvl, step in enumerate(steps(layout.factors), start=1):
-                    level_codes[lvl] = halve_codes(level_codes[lvl - 1], step)
+                for lvl in range(1, layout.levels):
+                    level_codes[lvl] = halve_codes(
+                        level_codes[lvl - 1], layout.step(lvl)
+                    )
                 for lvl, ds in sets:
                     write_coded(ds, level_codes[lvl][:, :, : ds.shape[3]], t)
                 del codes, level_codes
             scodes = tile(read_codes(src["surface0/mag"], int(ts)), (ni0, nj0))
             for lvl, ds in surf_sets:
                 if lvl > 0:
-                    step = steps(top.factors)[lvl - 1]
-                    scodes = halve_codes(scodes, step[:2])
+                    scodes = halve_codes(scodes, top.step(lvl)[:2])
                 write_coded(ds, scodes, t)
             print(
                 f"frame {t + 1}/{nt} (source {ts}) {time.perf_counter() - tf:.1f} s",

@@ -1,15 +1,10 @@
 """Geographic context for a store: towns, stations, coast, lakes and basins.
 
-The bundled national tables in ``data/context/`` (see its README for sources
-and licences) are projected into a store's world frame with the store's own
-georeference (`Sw4Georef` from its root attributes, which ``prepare`` takes
-from the SW4 input file), clipped to its horizontal extent, simplified to
-about half a node spacing and written to the ``/context`` group
-(`format.CONTEXT`). Basin outlines come only from the vendored NZ velocity
-model boundaries (``basins.geojson``).
-
-The group is replaced as a whole: it is built under a temporary name in the
-same file and moved into place, so a reader never sees half a group.
+The bundled tables in ``data/context/`` (see its README for sources and
+licences) are projected with the store's georeference, clipped to its extent,
+simplified to half a node spacing and written to ``/context``. The group is
+built under a temporary name and moved into place, so readers never see half
+a group.
 """
 
 import csv
@@ -55,11 +50,6 @@ BASIN_SOURCE_KEY: Final = "nzcvm_basins"
 """Source key of the basin outlines."""
 
 
-# ==========================================================================
-# Store frame: extent, projection, surface
-# ==========================================================================
-
-
 @dataclass(frozen=True)
 class StoreFrame:
     """What placing context in a store needs from it."""
@@ -76,18 +66,7 @@ class StoreFrame:
 
     @classmethod
     def from_file(cls, file: h5py.File) -> "StoreFrame":
-        """Read the frame from an open store.
-
-        Parameters
-        ----------
-        file : h5py.File
-            The store.
-
-        Returns
-        -------
-        StoreFrame
-            Its georeference, extent and surface.
-        """
+        """Read the frame from an open store."""
         attrs = file.attrs
         lon, lat = (float(v) for v in attrs[fmt.ATTR_LON_LAT_ORIGIN])
         x0, y0 = (float(v) for v in attrs[fmt.ATTR_ORIGIN_M][:2])
@@ -110,7 +89,7 @@ class StoreFrame:
 
     @property
     def extent_km(self) -> tuple[float, float, float, float]:
-        """World (X min, X max, Y min, Y max) of the level-0 nodes (km)."""
+        """Return the world (X min, X max, Y min, Y max) of the level-0 nodes (km)."""
         (x0, y0), (ni, nj), h = self.origin_m, self.shape, self.h_m
         return (
             y0 / M_PER_KM,
@@ -122,12 +101,12 @@ class StoreFrame:
     def lonlat_to_km(
         self, lon: NDArray[np.float64], lat: NDArray[np.float64]
     ) -> NDArray[np.float64]:
-        """World (X, Y) km of longitudes and latitudes, shape (n, 2)."""
+        """Return the world (X, Y) km of longitudes and latitudes, shape (n, 2)."""
         x, y = self.georef.crs_to_sw4(lon, lat, LONLAT_CRS)
         return np.column_stack([y, x]) / M_PER_KM
 
     def lonlat_box(self, margin_km: float) -> tuple[float, float, float, float]:
-        """A lon/lat box (min lon, max lon, min lat, max lat) around the extent."""
+        """Return a lon/lat box (min lon, max lon, min lat, max lat) around the extent."""
         xmin, xmax, ymin, ymax = self.extent_km
         m = margin_km + 2.0
         corners_x = np.array([ymin - m, ymin - m, ymax + m, ymax + m]) * M_PER_KM
@@ -136,7 +115,7 @@ class StoreFrame:
         return float(lon.min()), float(lon.max()), float(lat.min()), float(lat.max())
 
     def elevation_at(self, xy_km: NDArray[np.float64]) -> NDArray[np.float32]:
-        """Surface elevation (m) under world points: bilinear, clamped; 0 if flat."""
+        """Return the surface elevation (m) under world points: bilinear, clamped; 0 if flat."""
         if self.surface_elevation_m is None or len(xy_km) == 0:
             return np.zeros(len(xy_km), np.float32)
         e = self.surface_elevation_m
@@ -157,10 +136,6 @@ class StoreFrame:
         return value.astype(np.float32)
 
 
-# ==========================================================================
-# Geometry: clipping and simplification
-# ==========================================================================
-
 Rect = tuple[float, float, float, float]
 """(X min, X max, Y min, Y max)."""
 
@@ -174,10 +149,6 @@ def clip_polyline(
     ----------
     xy : NDArray[np.float64]
         Vertices (n, 2). A closed ring repeats its first vertex last.
-    closed : bool
-        Whether `xy` is a closed ring.
-    rect : Rect
-        The rectangle (X min, X max, Y min, Y max).
 
     Returns
     -------
@@ -239,19 +210,12 @@ def clip_polyline(
 
 
 def simplify(xy: NDArray[np.float64], tolerance: float) -> NDArray[np.float64]:
-    """Douglas-Peucker simplification, keeping the end vertices.
+    """Simplify (n, 2) vertices by Douglas-Peucker, keeping the ends (and a ring's far point).
 
     Parameters
     ----------
-    xy : NDArray[np.float64]
-        Vertices (n, 2); a closed ring repeats its first vertex last.
     tolerance : float
         Largest distance a dropped vertex may lie from the simplified line.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        The kept vertices, in order.
     """
     n = len(xy)
     if n < 3 or tolerance <= 0:
@@ -285,11 +249,6 @@ def simplify(xy: NDArray[np.float64], tolerance: float) -> NDArray[np.float64]:
     return xy[keep]
 
 
-# ==========================================================================
-# Tables and the context they make
-# ==========================================================================
-
-
 @dataclass
 class Places:
     """Labelled points in world km."""
@@ -304,7 +263,7 @@ class Places:
     source: NDArray[np.uint8] = field(default_factory=lambda: np.zeros(0, np.uint8))
 
     def __len__(self) -> int:
-        """Number of places."""
+        """Return the number of places."""
         return len(self.names)
 
 
@@ -327,7 +286,7 @@ class Lines:
         self.source.append(source)
 
     def __len__(self) -> int:
-        """Number of features."""
+        """Return the number of features."""
         return len(self.features)
 
 
@@ -343,7 +302,7 @@ class Context:
     tolerance_km: float
 
     def counts(self) -> dict[str, int]:
-        """Places of each kind and features of each line kind."""
+        """Count places of each kind and features of each line kind."""
         counts = {
             f"{kind}s": int(np.sum(self.places.kind == code))
             for code, kind in enumerate(fmt.CONTEXT_PLACE_KINDS)
@@ -363,7 +322,6 @@ class _LineTable:
 
 
 def _load_line_table(path: Path) -> _LineTable:
-    """Read a ``lines_{kind}.npz`` table (no pickles)."""
     with np.load(path, allow_pickle=False) as data:
         name_offsets = data["name_offsets"].astype(np.int64)
         blob = data["name_utf8"].tobytes()
@@ -378,11 +336,7 @@ def _load_line_table(path: Path) -> _LineTable:
 
 
 def load_basin_table(path: Path) -> _LineTable:
-    """Read the basin GeoJSON: every ring of its (Multi)Polygons and lines.
-
-    Polygon rings are closed (holes are rings of their own, as in the line
-    tables); LineStrings are open. Each feature's ``name`` names its rings.
-    """
+    """Read the basin GeoJSON's rings (closed, holes included) and lines (open)."""
     data = json.loads(path.read_text(encoding="utf-8"))
     rings: list[NDArray[np.float64]] = []
     closed: list[bool] = []
@@ -410,7 +364,6 @@ def load_basin_table(path: Path) -> _LineTable:
 
 
 def _read_csv(path: Path) -> list[dict[str, str]]:
-    """Rows of a CSV table."""
     with path.open(newline="", encoding="utf-8") as handle:
         return list(csv.DictReader(handle))
 
@@ -435,7 +388,7 @@ def check_context_dir(context_dir: Path) -> None:
 def _place_rows(
     frame: StoreFrame, rows: list[dict[str, str]], margin_km: float, box: Rect
 ) -> tuple[list[dict[str, str]], NDArray[np.float64]]:
-    """Rows inside the extent plus margin, and their world positions."""
+    """Return the rows inside the extent plus margin, and their world positions."""
     lon = np.array([float(r["lon"]) for r in rows])
     lat = np.array([float(r["lat"]) for r in rows])
     near = (lon >= box[0]) & (lon <= box[1]) & (lat >= box[2]) & (lat <= box[3])
@@ -456,7 +409,6 @@ def _place_rows(
 def _lines_from_table(
     frame: StoreFrame, table: _LineTable, box: Rect, tolerance_km: float, source: int
 ) -> Lines:
-    """Project, clip and simplify a lon/lat line table."""
     lines = Lines()
     xmin, xmax, ymin, ymax = frame.extent_km
     rect = (xmin, xmax, ymin, ymax)
@@ -482,28 +434,8 @@ def build_context(
     file: h5py.File,
     context_dir: Path = DEFAULT_CONTEXT_DIR,
     basins: bool = True,
-    place_margin_km: float = DEFAULT_PLACE_MARGIN_KM,
-    line_kinds: Sequence[str] = fmt.CONTEXT_LINE_KINDS,
 ) -> Context:
-    """Build a store's context from the bundled tables.
-
-    Parameters
-    ----------
-    file : h5py.File
-        The store, open for reading.
-    context_dir : Path, optional
-        The tables (`DEFAULT_CONTEXT_DIR`).
-    basins : bool, optional
-        Whether to include the NZCVM basin outlines.
-    place_margin_km : float, optional
-        Keep places this far outside the extent.
-    line_kinds : Sequence[str], optional
-        Line kinds to include.
-
-    Returns
-    -------
-    Context
-        The context, in world km.
+    """Build a store's context, in world km, from the bundled tables.
 
     Raises
     ------
@@ -516,6 +448,7 @@ def build_context(
     index = {s["key"]: n for n, s in enumerate(sources)}
     frame = StoreFrame.from_file(file)
     tolerance_km = 0.5 * frame.h_m / M_PER_KM
+    place_margin_km = DEFAULT_PLACE_MARGIN_KM
     box = frame.lonlat_box(place_margin_km)
 
     places = Places()
@@ -540,14 +473,14 @@ def build_context(
     places.elevation_m = frame.elevation_at(places.xy_km)
 
     lines: dict[str, Lines] = {}
-    for kind in line_kinds:
+    for kind in fmt.CONTEXT_LINE_KINDS:
         if kind == "basin":
             continue
         table = _load_line_table(context_dir / f"lines_{kind}.npz")
         lines[kind] = _lines_from_table(
             frame, table, box, tolerance_km, index[LINE_SOURCE_KEYS[kind]]
         )
-    if "basin" in line_kinds and basins:
+    if basins:
         table = load_basin_table(context_dir / BASIN_FILE)
         lines["basin"] = _lines_from_table(
             frame, table, box, tolerance_km, index[BASIN_SOURCE_KEY]
@@ -562,13 +495,7 @@ def build_context(
     )
 
 
-# ==========================================================================
-# Writing
-# ==========================================================================
-
-
 def _dataset(group: h5py.Group, template: str, data: object, **fields: str) -> None:
-    """Write one context dataset relative to `group` with its units."""
     path = template.format(**fields)
     values = np.asarray(data, dtype=np.dtype(fmt.DATASET_DTYPES[template]))
     relative = path.removeprefix(fmt.CONTEXT + "/")
@@ -581,14 +508,12 @@ def _dataset(group: h5py.Group, template: str, data: object, **fields: str) -> N
 
 
 def _strings(names: Sequence[str]) -> tuple[NDArray[np.uint8], NDArray[np.uint32]]:
-    """UTF-8 blob and offsets of a list of names."""
     encoded = [n.encode("utf-8") for n in names]
     offsets = np.concatenate([[0], np.cumsum([len(e) for e in encoded])])
     return np.frombuffer(b"".join(encoded), np.uint8), offsets.astype(np.uint32)
 
 
 def _write_group(group: h5py.Group, context: Context) -> None:
-    """Fill a fresh group with `context`."""
     group.attrs[fmt.ATTR_CONTEXT_SOURCES] = json.dumps({"sources": context.sources})
     group.attrs[fmt.ATTR_CONTEXT_ATTRIBUTION] = context.attribution
     group.attrs[fmt.ATTR_CONTEXT_PLACE_MARGIN_KM] = float(context.place_margin_km)
@@ -627,18 +552,7 @@ def _write_group(group: h5py.Group, context: Context) -> None:
 
 
 def write_context(file: h5py.File, context: Context) -> None:
-    """Replace a store's ``/context`` group with `context`, all or nothing.
-
-    The new group is built under `TEMPORARY_GROUP` (a leftover from an
-    interrupted run is removed first) and only then moved over the old one.
-
-    Parameters
-    ----------
-    file : h5py.File
-        The store, open for writing.
-    context : Context
-        The context to write.
-    """
+    """Replace a store's ``/context`` group with `context`, all or nothing."""
     if TEMPORARY_GROUP in file:
         del file[TEMPORARY_GROUP]
     _write_group(file.create_group(TEMPORARY_GROUP), context)
@@ -653,28 +567,10 @@ def add_context(
     store: Path,
     context_dir: Path = DEFAULT_CONTEXT_DIR,
     basins: bool = True,
-    place_margin_km: float = DEFAULT_PLACE_MARGIN_KM,
 ) -> dict[str, int]:
-    """Add or refresh the context of an existing store in place.
-
-    Parameters
-    ----------
-    store : Path
-        The ``*.svs.h5`` store.
-    context_dir : Path, optional
-        The tables.
-    basins : bool, optional
-        Whether to include the NZCVM basin outlines.
-    place_margin_km : float, optional
-        Keep places this far outside the extent.
-
-    Returns
-    -------
-    dict[str, int]
-        `Context.counts` of what was written.
-    """
+    """Add or refresh the context of an existing store in place; return `Context.counts`."""
     with h5py.File(store, "r") as file:
-        context = build_context(file, context_dir, basins, place_margin_km)
+        context = build_context(file, context_dir, basins)
     with h5py.File(store, "r+") as file:
         write_context(file, context)
     return context.counts()
@@ -691,7 +587,6 @@ class StoredContext:
 
 
 def _names(blob: NDArray[np.uint8], offsets: NDArray) -> list[str]:
-    """Decode a UTF-8 blob and offsets."""
     data = blob.tobytes()
     o = offsets.astype(np.int64)
     return [data[a:b].decode("utf-8") for a, b in itertools.pairwise(o)]

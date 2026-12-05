@@ -1,6 +1,7 @@
 """The ``sim-vis-3d`` typer CLI: prepare, info, verify and schema."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import fake_sw4
@@ -64,11 +65,12 @@ def test_info(cli_store: Path) -> None:
     assert text.exit_code == 0 and "compand" in text.stdout
 
 
-def test_verify(cli_store: Path, tmp_path: Path) -> None:
+def test_verify(
+    cli_store: Path, copy_store: Callable[[Path], Path], tmp_path: Path
+) -> None:
     """Verify passes a good store and exits 1 on a broken one, 2 on a non-store."""
     assert runner.invoke(app, ["verify", str(cli_store)]).exit_code == 0
-    broken = tmp_path / "b.svs.h5"
-    broken.write_bytes(cli_store.read_bytes())
+    broken = copy_store(cli_store)
     with h5py.File(broken, "r+") as file:
         del file.attrs["h_m"]
     assert runner.invoke(app, ["verify", str(broken)]).exit_code == 1

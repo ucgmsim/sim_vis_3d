@@ -1,21 +1,15 @@
 """SW4 volume images (``*.3Dimg``), used here for the material model.
 
-The layout, from ``Image3D::write_image`` (``sw4_case/README.md`` A.2), in
-the writer's native byte order (little-endian on every machine SW4 runs on):
+Layout (``Image3D::write_image``, ``sw4_case/README.md`` A.2), in the writer's
+byte order: a 61-byte header (``int`` precision 4 or 8, ``int`` patches,
+``double`` time, ``int`` plane, ``double`` coordinate, ``int`` mode, ``int``
+gridinfo, 25 chars of creation time); one 40-byte record per patch
+(``double`` h, ``double`` zmin, ``int`` 1, ni, 1, nj, 1, nk); each patch's
+values, i fastest; then, with gridinfo 1, the node z of every curvilinear
+patch in the same layout.
 
-- Header, 61 bytes: ``int`` precision (4 or 8), ``int`` number of patches,
-  ``double`` time, ``int`` plane (-1), ``double`` coordinate (-1), ``int``
-  mode (`MODE_NAMES`), ``int`` gridinfo (1 if curvilinear z follows), and 25
-  characters of creation time.
-- One 40-byte record per patch: ``double`` h, ``double`` zmin, and ``int``
-  1, ni, 1, nj, 1, nk.
-- Each patch's ``ni * nj * nk`` values, i fastest.
-- With ``gridinfo`` 1, the z of the nodes of every curvilinear patch, in the
-  same layout, after all the values.
-
-Patches follow SW4's grid order: the coarsest, deepest Cartesian grid first
-and the top grid last. A Cartesian patch's node (i, j, k) is at SW4
-(i h, j h, zmin + k h): volimages cover the whole domain, sponge included.
+Patches run from the coarsest, deepest grid to the top grid. A Cartesian
+patch's node (i, j, k) is at SW4 (i h, j h, zmin + k h), sponge included.
 """
 
 import struct
@@ -49,8 +43,7 @@ MODE_NAMES = {
     14: "qp",
     15: "qs",
 }
-"""SW4's volimage mode names, by the integer code in the header
-(``Image3DMode``)."""
+"""SW4's volimage mode names by header code (``Image3DMode``)."""
 
 
 @dataclass(frozen=True)
@@ -58,47 +51,28 @@ class VolimagePatch:
     """One grid of a volume image."""
 
     h_m: float
-    """Node spacing (m)."""
     zmin_m: float
-    """z of the grid's first layer (m), SW4's ``m_zmin``; meaningful for
-    Cartesian grids only."""
+    """z of the grid's first layer, SW4's ``m_zmin``; Cartesian grids only."""
     data: NDArray
-    """Values ``[i, j, k]``, in the file's precision."""
+    """Values ``[i, j, k]`` in the file's precision; a read-only view of the file."""
     z_m: NDArray | None = None
     """z of every node ``[i, j, k]`` (m, down) for a curvilinear grid, else None."""
-
-
-def _byte_order(raw: bytes, path: Path) -> str:
-    """The struct byte-order prefix under which the precision reads 4 or 8."""
-    for order in ("<", ">"):
-        if struct.unpack(f"{order}i", raw[:4])[0] in (4, 8):
-            return order
-    raise ValueError(
-        f"{path} is not an SW4 volimage: its precision is neither 4 nor 8."
-    )
 
 
 def read_volimage(
     path: Path,
 ) -> tuple[Mapping[str, object], list[VolimagePatch], NDArray | None]:
-    """Read an SW4 volume image.
-
-    Parameters
-    ----------
-    path : Path
-        The ``*.3Dimg`` file.
+    """Read an SW4 volume image, memory-mapped.
 
     Returns
     -------
     header : Mapping[str, object]
-        ``precision`` (int), ``time_s`` (float), ``mode`` (int), ``mode_name``
-        (str), ``gridinfo`` (int), ``created`` (str), ``plane`` (int) and
-        ``coordinate`` (float).
+        ``precision``, ``time_s``, ``mode``, ``mode_name``, ``gridinfo``,
+        ``created``, ``plane`` and ``coordinate``.
     patches : list[VolimagePatch]
         The grids, coarsest first and the top grid last.
     z : NDArray or None
-        The top patch's curvilinear z ``[i, j, k]`` (m), or None if the top
-        grid is Cartesian.
+        The top patch's curvilinear z ``[i, j, k]`` (m), or None if Cartesian.
 
     Raises
     ------
@@ -106,10 +80,16 @@ def read_volimage(
         If the file's size does not match its header.
     """
     path = Path(path)
-    raw = path.read_bytes()
-    if len(raw) < HEADER_BYTES:
+    if path.stat().st_size < HEADER_BYTES:
         raise ValueError(f"{path} is too short to be an SW4 volimage.")
-    order = _byte_order(raw, path)
+    raw = np.memmap(path, mode="r", dtype=np.uint8)
+    order = next(
+        (o for o in "<>" if struct.unpack(f"{o}i", raw[:4])[0] in (4, 8)), None
+    )
+    if order is None:
+        raise ValueError(
+            f"{path} is not an SW4 volimage: its precision is neither 4 nor 8."
+        )
     precision, npatch, time, plane, coordinate, mode, gridinfo, created = struct.unpack(
         f"{order}iidid ii25s", raw[:HEADER_BYTES]
     )
@@ -140,7 +120,6 @@ def read_volimage(
         )
 
     def block(start: int, shape: tuple[int, int, int]) -> NDArray:
-        """The values of one patch-shaped block, as [i, j, k]."""
         ni, nj, nk = shape
         flat = np.frombuffer(raw, dtype=value, count=ni * nj * nk, offset=start)
         return flat.reshape(nk, nj, ni).transpose(2, 1, 0)

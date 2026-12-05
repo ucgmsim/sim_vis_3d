@@ -1,16 +1,10 @@
-"""Analytic fields for the fake SW4 case.
+"""Closed-form fields of the fake SW4 case, in SW4 coordinates (m, z down) and time (s).
 
-Everything here is a closed-form function of SW4 coordinates (x, y, z in m,
-z down) and SW4 time (s), so tests can compare any reader, at any node, with
-the exact value. The constants describe the fake case `fake_sw4` writes: every
-dimension of the volume is distinct and the grid azimuth is not 0, so a
-transposed or mirrored axis cannot pass unnoticed.
-
-The wavefield `velocity` is a decaying, tapered plane wave, the kind of
-field SW4 writes when it is driven by a slip-rate rupture.
-
-The material (`vs`, `vp`, `rho`) varies along all three axes.
+Every dimension is distinct and the azimuth is not 0, so a transposed or
+mirrored axis cannot pass unnoticed.
 """
+
+import functools
 
 import numpy as np
 import numpy.typing as npt
@@ -61,37 +55,27 @@ REFINEMENT_Z_M = 4000.0
 
 
 def frame_times() -> npt.NDArray[np.float64]:
-    """Return the time of every `.ssi` frame.
-
-    Returns
-    -------
-    np.ndarray
-        ``(NT,)`` times (s): frame n is at (n + 1) x dump interval x dt.
-    """
+    """Return the time of every `.ssi` frame."""
     return (np.arange(NT, dtype=np.float64) + 1) * (DUMP_INTERVAL * SOLVER_DT_S)
 
 
 def node_xyz(
     i: npt.ArrayLike, j: npt.ArrayLike, k: npt.ArrayLike
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """Return the SW4 coordinates of `.ssi` nodes on a flat grid.
-
-    Parameters
-    ----------
-    i, j, k : array-like
-        Node indices along SW4 x, y and z.
-
-    Returns
-    -------
-    x, y, z : np.ndarray
-        SW4 coordinates (m).
-    """
+    """Return the SW4 coordinates of `.ssi` nodes on a flat grid."""
     x0, y0, z0 = ORIGIN_M
     return (
         x0 + H_M * np.asarray(i, dtype=np.float64),
         y0 + H_M * np.asarray(j, dtype=np.float64),
         z0 + H_M * np.asarray(k, dtype=np.float64),
     )
+
+
+def grid_xyz() -> tuple[
+    npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]
+]:
+    """Return the (NI, NJ, NK) SW4 coordinates of every flat-grid node."""
+    return node_xyz(*np.indices((NI, NJ, NK)))
 
 
 def _delay(x: npt.ArrayLike, y: npt.ArrayLike) -> npt.NDArray[np.float64]:
@@ -109,18 +93,7 @@ def _depth_factor(z: npt.ArrayLike) -> npt.NDArray[np.float64]:
 
 
 def taper(t: npt.ArrayLike) -> npt.NDArray[np.float64]:
-    """Return the cosine taper that ends the plane wave.
-
-    Parameters
-    ----------
-    t : array-like
-        Time (s).
-
-    Returns
-    -------
-    np.ndarray
-        ``(1 + cos(pi t / T_END_S)) / 2``: 1 at t = 0, 0 at the last frame.
-    """
+    """Return the cosine taper that ends the plane wave."""
     return 0.5 * (1.0 + np.cos(np.pi * np.asarray(t, dtype=np.float64) / T_END_S))
 
 
@@ -130,16 +103,6 @@ def velocity(
     """Evaluate the plane-wave velocity field.
 
     v_c = A_c sin(2 pi f (t - (x cos phi + y sin phi) / c)) exp(-z / L) w(t).
-
-    Parameters
-    ----------
-    t, x, y, z : array-like
-        Time (s) and SW4 coordinates (m), broadcast together.
-
-    Returns
-    -------
-    np.ndarray
-        ``(..., 3)`` velocity in SW4 components x, y, z (z down) (m/s).
     """
     t, x, y, z = np.broadcast_arrays(*(np.asarray(a, np.float64) for a in (t, x, y, z)))
     phase = 2 * np.pi * FREQUENCY_HZ * (t - _delay(x, y))
@@ -147,19 +110,20 @@ def velocity(
     return shape[..., np.newaxis] * np.asarray(AMPLITUDE_M_S)
 
 
+@functools.cache
+def magnitude() -> npt.NDArray[np.float32]:
+    """The fake ``.ssi``'s (NT, NI, NJ, NK) float32 magnitude, summed in the writer's order."""
+    v = velocity(frame_times()[:, None, None, None], *grid_xyz()).astype(np.float32)
+    squares = v[..., 0] * v[..., 0]
+    squares += v[..., 1] * v[..., 1]
+    squares += v[..., 2] * v[..., 2]
+    out = np.sqrt(squares)
+    out.flags.writeable = False
+    return out
+
+
 def vs(x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike) -> npt.NDArray[np.float64]:
-    """Evaluate the S-wave speed.
-
-    Parameters
-    ----------
-    x, y, z : array-like
-        SW4 coordinates (m).
-
-    Returns
-    -------
-    np.ndarray
-        Vs (m/s), between about 450 and 3300.
-    """
+    """Evaluate the S-wave speed."""
     x, y, z = (np.asarray(a, dtype=np.float64) for a in (x, y, z))
     return (
         600.0
@@ -170,53 +134,19 @@ def vs(x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike) -> npt.NDArray[np.f
 
 
 def vp(x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike) -> npt.NDArray[np.float64]:
-    """Evaluate the P-wave speed.
-
-    Parameters
-    ----------
-    x, y, z : array-like
-        SW4 coordinates (m).
-
-    Returns
-    -------
-    np.ndarray
-        Vp (m/s).
-    """
+    """Evaluate the P-wave speed."""
     return 1.9 * vs(x, y, z) + 300.0
 
 
 def rho(
     x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike
 ) -> npt.NDArray[np.float64]:
-    """Evaluate the density.
-
-    Parameters
-    ----------
-    x, y, z : array-like
-        SW4 coordinates (m).
-
-    Returns
-    -------
-    np.ndarray
-        Density (kg/m^3).
-    """
+    """Evaluate the density."""
     return 1800.0 + 0.1 * vs(x, y, z)
 
 
 def topography_z(x: npt.ArrayLike, y: npt.ArrayLike) -> npt.NDArray[np.float64]:
-    """Evaluate the free surface of the topographic variant.
-
-    Parameters
-    ----------
-    x, y : array-like
-        SW4 coordinates (m).
-
-    Returns
-    -------
-    np.ndarray
-        SW4 z of the free surface (m, down, so negative above sea level): a
-        Gaussian hill 300 m high centred at (10 km, 9 km).
-    """
+    """Evaluate the free surface of the topographic variant."""
     x, y = (np.asarray(a, dtype=np.float64) for a in (x, y))
     return -300.0 * np.exp(-((x - 10000.0) ** 2 + (y - 9000.0) ** 2) / 3000.0**2)
 
@@ -228,20 +158,6 @@ def curvilinear_z(
 
     The grid is stretched linearly from the free surface (k = 0) to the
     refinement interface (k = nk - 1).
-
-    Parameters
-    ----------
-    x, y : array-like
-        SW4 coordinates (m).
-    k : array-like
-        Node index down the top grid, 0 at the surface.
-    nk : int
-        Number of nodes down the top grid.
-
-    Returns
-    -------
-    np.ndarray
-        SW4 z (m, down).
     """
     surface = topography_z(x, y)
     fraction = np.asarray(k, dtype=np.float64) / (nk - 1)

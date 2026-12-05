@@ -26,24 +26,21 @@ REAL_GRID = {
 """The ``grid`` command of ``sw4_case/sw4_case.in``."""
 
 AZIMUTHS = (0.0, 30.0, 359.76569985, 123.4, -45.0)
-"""Azimuths the transforms are tested at: 30 degrees is the fixtures', 359.77
-the real case's."""
+"""Azimuths tested: 30 is the fixtures', 359.77 the real case's."""
 
 NZTM_WKT = CRS.from_epsg(2193).to_wkt()
 """NZTM as WKT, as the rupture fields file stores its CRS."""
 
 
 def _georef(azimuth_deg: float) -> Sw4Georef:
-    """The real case's georeference with another azimuth."""
+    """Return the real case's georeference with another azimuth."""
     return Sw4Georef.from_grid_command(REAL_GRID | {"az": str(azimuth_deg)})
 
 
 def _shake_movie_to_map(
     georef: Sw4Georef, x: NDArray, y: NDArray
 ) -> tuple[NDArray, NDArray]:
-    """Independent oracle: ``shake_movie.sw4_images.GridGeometry.to_nztm`` up to the
-    final NZTM step, copied from shake_movie rather than imported (it pulls in
-    matplotlib, pyvista and parse)."""
+    """Map to SW4's projection as shake_movie's ``GridGeometry`` does (copied, not imported)."""
     crs = CRS.from_proj4(georef.projection)
     to_sw4 = Transformer.from_crs(
         CRS.from_proj4("+proj=latlong +datum=NAD83"), crs, always_xy=True
@@ -56,7 +53,7 @@ def _shake_movie_to_map(
 def _shake_movie_to_nztm(
     georef: Sw4Georef, x: NDArray, y: NDArray
 ) -> tuple[NDArray, NDArray]:
-    """Independent oracle: ``GridGeometry.to_nztm`` in full."""
+    """Map to NZTM as shake_movie's ``GridGeometry.to_nztm`` does."""
     xmap, ymap = _shake_movie_to_map(georef, x, y)
     to_nztm = Transformer.from_crs(
         CRS.from_proj4(georef.projection), "EPSG:2193", always_xy=True
@@ -66,7 +63,7 @@ def _shake_movie_to_nztm(
 
 
 def _random_xy(seed: int, n: int = 100) -> tuple[NDArray, NDArray]:
-    """Random SW4 (x, y) over and around the real case's 44 km domain."""
+    """Return random SW4 (x, y) over and around the real case's 44 km domain."""
     rng = np.random.default_rng(seed)
     return rng.uniform(-10e3, 54e3, n), rng.uniform(-10e3, 54e3, n)
 
@@ -104,8 +101,7 @@ def test_grid_without_placement_is_refused(missing: str) -> None:
 
 @pytest.mark.parametrize("azimuth", AZIMUTHS)
 def test_map_frame_agrees_with_shake_movie(azimuth: float) -> None:
-    """The vendored relation matches shake_movie's GridGeometry on 100 random
-    points to well under 1 mm, in SW4's projection and in NZTM."""
+    """The vendored relation matches shake_movie's GridGeometry to well under 1 mm."""
     georef = _georef(azimuth)
     x, y = _random_xy(seed=int(azimuth * 1000) % 2**32)
     e, n = georef.sw4_to_map(x, y)

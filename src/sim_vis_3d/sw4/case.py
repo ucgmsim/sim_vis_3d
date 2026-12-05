@@ -1,29 +1,16 @@
 """SW4 input files: the grid, time, ``ssioutput`` commands, prefilter and source.
 
-`read_case` interprets the commands the way SW4's
-``parseInputFile.C`` does, with SW4's defaults:
+Commands are read as SW4's ``parseInputFile.C`` does, with its defaults
+(``ssioutput``: ``file=ssioutput``, ``precision=8``, every step without
+``dumpInterval``; ``prefilter``: bandpass 0.1-1 Hz, order 2, 2 passes, last
+line wins; ``source``: ``type=RickerInt``). A relative ``fileio path=`` is
+relative to the input file's directory.
 
-- ``ssioutput`` (alias ``essioutput``): ``file=ssioutput``, ``precision=8``.
-  Without ``dumpInterval`` SW4 writes every step.
-- ``prefilter``: ``type=bandpass``, ``fc1=0.1``, ``fc2=1.0``, ``order=2``,
-  ``passes=2``. The last ``prefilter`` line wins.
-- ``source``: ``type=RickerInt`` when no type is given.
-
-A relative ``fileio path=`` is taken relative to the input file's directory, which is where SW4 is normally run from.
-
-What SW4's solution means depends on its source. A rupture
-(``rupture`` or ``rupturehdf5``) drives each subfault with its normalised
-slip rate, so the solution SW4 calls displacement is ground velocity. A point
-``source`` is classified by its time function g (``time_functions.C``):
-
-- g tends to a constant (a step: ``GaussianInt``/``Erf``, ``Ramp``,
-  ``Brune``, ``BruneSmoothed``, ``Liu``): the solution is displacement;
-- g is a pulse with non-zero area (the derivative of a step: ``Gaussian``,
-  ``Triangle``, ``DBrune``, ``VerySmoothBump``, ``C6SmoothBump``,
-  ``Dirac``): the solution is velocity;
-- g has zero area (``Ricker``, ``RickerInt``, the default, ``SmoothWave``,
-  ``Sawtooth``, ``GaussianWindow``) or is a user file (``dfile=``): the
-  solution is a higher derivative, or unknown, so no quantity is inferred.
+The solution's meaning depends on the source. A rupture drives subfaults with
+slip rate, so SW4's "displacement" is velocity. A point source with a step-like
+time function gives displacement, a non-zero-area pulse gives velocity, and a
+zero-area function (``Ricker``, the default ``RickerInt``, ...) or ``dfile=``
+gives no inferable quantity.
 """
 
 import shlex
@@ -56,14 +43,12 @@ COMPRESSION_KEYS = (
 STEP_TIME_FUNCTIONS = frozenset(
     {"GaussianInt", "Erf", "Ramp", "Brune", "BruneSmoothed", "Liu"}
 )
-"""Point-source time functions that tend to a constant: the solution is
-displacement."""
+"""Point-source time functions that tend to a constant: the solution is displacement."""
 
 PULSE_TIME_FUNCTIONS = frozenset(
     {"Gaussian", "Triangle", "DBrune", "VerySmoothBump", "C6SmoothBump", "Dirac"}
 )
-"""Point-source time functions that are pulses of non-zero area: the solution
-is velocity."""
+"""Point-source time functions that are non-zero-area pulses: the solution is velocity."""
 
 DEFAULT_TIME_FUNCTION = "RickerInt"
 """SW4's time function when a ``source`` command gives no ``type``."""
@@ -91,8 +76,7 @@ class SsiOutputSpec:
     dump_interval: int
     """Solver steps between frames (1 when ``dumpInterval`` is not given)."""
     compression: Mapping[str, str]
-    """Compression options as written (e.g. ``{"zfp-accuracy": "1e-4"}``);
-    empty if uncompressed."""
+    """Compression options as written (e.g. ``{"zfp-accuracy": "1e-4"}``)."""
     precision: int = 8
     """Bytes per value: 4 (float32) or 8 (float64, SW4's default)."""
 
@@ -104,7 +88,6 @@ class PrefilterSpec:
     fc1_hz: float | None
     """Low corner frequency (Hz) of a bandpass; None for a lowpass."""
     fc2_hz: float
-    """High corner frequency (Hz)."""
     order: int
     """Number of poles of the analog prototype."""
     passes: int
@@ -118,34 +101,18 @@ class Sw4Case:
     """What an SW4 input file says about its wavefield output."""
 
     input_path: Path
-    """The SW4 input file."""
     output_dir: Path
     """SW4's output directory (``fileio path=``, relative to the input file)."""
     georef: Sw4Georef
-    """Where the grid sits on the Earth, from the ``grid`` command."""
     h_m: float
-    """Grid spacing of the ``grid`` command (m)."""
     t_end_s: float
-    """Simulated duration (s), from ``time t=``."""
     ssi: tuple[SsiOutputSpec, ...]
     """The ``ssioutput`` commands, in file order."""
     prefilter: PrefilterSpec | None
-    """The source prefilter, or None if there is none."""
     source_kind: SourceKind
-    """What drives the run (see the module docstring)."""
 
     def ssi_spec_for(self, ssi_path: Path) -> SsiOutputSpec:
-        """Find the ``ssioutput`` command that wrote an ``.ssi`` file.
-
-        Parameters
-        ----------
-        ssi_path : Path
-            The ``.ssi`` file.
-
-        Returns
-        -------
-        SsiOutputSpec
-            The command whose ``file=`` prefix names the file.
+        """Find the ``ssioutput`` command whose ``file=`` prefix names an ``.ssi`` file.
 
         Raises
         ------
@@ -163,14 +130,7 @@ class Sw4Case:
         return matches[0]
 
     def ssi_quantity(self) -> Quantity | None:
-        """Return the physical quantity of the solution SW4 writes.
-
-        Returns
-        -------
-        Quantity or None
-            Velocity for a rupture or pulse-like point sources, displacement
-            for step-like point sources, None if unknown.
-        """
+        """Return the physical quantity of SW4's solution, or None if unknown."""
         match self.source_kind:
             case SourceKind.RUPTURE | SourceKind.POINT_PULSE:
                 return Quantity.VELOCITY
@@ -181,7 +141,6 @@ class Sw4Case:
 
 
 def _ordered_commands(path: Path) -> list[tuple[str, dict[str, str]]]:
-    """Every command of an SW4 input, in file order, with its parameters."""
     commands = []
     for line in path.read_text().splitlines():
         line = line.split("#", 1)[0].strip()
@@ -194,15 +153,7 @@ def _ordered_commands(path: Path) -> list[tuple[str, dict[str, str]]]:
     return commands
 
 
-def _occurrences(
-    commands: Sequence[tuple[str, dict[str, str]]], names: Sequence[str]
-) -> list[dict[str, str]]:
-    """Every occurrence of any of these command names (aliases), in file order."""
-    return [parameters for name, parameters in commands if name in names]
-
-
 def _grid_spacing(grid: Mapping[str, str], path: Path) -> float:
-    """The ``grid`` command's spacing, from h or from nx and the x extent."""
     if "h" in grid:
         return float(grid["h"])
     if "x" in grid and "nx" in grid:
@@ -211,7 +162,6 @@ def _grid_spacing(grid: Mapping[str, str], path: Path) -> float:
 
 
 def _ssi_spec(options: Mapping[str, str]) -> SsiOutputSpec:
-    """An ``ssioutput`` command with SW4's defaults applied."""
     dump = int(options.get("dumpInterval", 1))
     return SsiOutputSpec(
         file=options.get("file", "ssioutput"),
@@ -222,7 +172,6 @@ def _ssi_spec(options: Mapping[str, str]) -> SsiOutputSpec:
 
 
 def _prefilter(options: Mapping[str, str]) -> PrefilterSpec:
-    """A ``prefilter`` command with SW4's defaults."""
     kind = options.get("type", "bandpass")
     if kind not in ("lowpass", "bandpass"):
         raise ValueError(f"SW4 prefilter type must be lowpass or bandpass, not {kind}.")
@@ -236,7 +185,6 @@ def _prefilter(options: Mapping[str, str]) -> PrefilterSpec:
 
 
 def _point_source_kind(options: Mapping[str, str]) -> SourceKind:
-    """Classify one point ``source`` command by its time function."""
     if "dfile" in options:
         return SourceKind.UNKNOWN
     function = options.get("type", DEFAULT_TIME_FUNCTION)
@@ -248,28 +196,14 @@ def _point_source_kind(options: Mapping[str, str]) -> SourceKind:
 
 
 def _source_kind(ordered: Sequence[tuple[str, dict[str, str]]]) -> SourceKind:
-    """The kind shared by every source of the run, or UNKNOWN."""
-    kinds = {SourceKind.RUPTURE for _ in _occurrences(ordered, RUPTURE_COMMANDS)}
-    kinds |= {
-        _point_source_kind(options) for options in _occurrences(ordered, ("source",))
-    }
-    if len(kinds) == 1:
-        return kinds.pop()
-    return SourceKind.UNKNOWN
+    """Return the kind shared by every source of the run, or UNKNOWN."""
+    kinds = {SourceKind.RUPTURE for name, _ in ordered if name in RUPTURE_COMMANDS}
+    kinds |= {_point_source_kind(p) for name, p in ordered if name == "source"}
+    return kinds.pop() if len(kinds) == 1 else SourceKind.UNKNOWN
 
 
 def read_case(path: Path) -> Sw4Case:
     """Read what an SW4 input file says about its wavefield output.
-
-    Parameters
-    ----------
-    path : Path
-        The SW4 input file.
-
-    Returns
-    -------
-    Sw4Case
-        The case.
 
     Raises
     ------
@@ -299,9 +233,7 @@ def read_case(path: Path) -> Sw4Case:
         georef=Sw4Georef.from_grid_command(grid),
         h_m=h,
         t_end_s=float(time["t"]),
-        ssi=tuple(
-            _ssi_spec(options) for options in _occurrences(ordered, SSI_COMMANDS)
-        ),
+        ssi=tuple(_ssi_spec(p) for name, p in ordered if name in SSI_COMMANDS),
         prefilter=_prefilter(prefilters[-1]) if prefilters else None,
         source_kind=_source_kind(ordered),
     )

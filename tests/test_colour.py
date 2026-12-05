@@ -22,7 +22,7 @@ def test_luts_are_read_only_u8_tables(name: str) -> None:
 
 
 def _luminance(lut: np.ndarray) -> np.ndarray:
-    """Relative luminance of sRGB bytes."""
+    """Return the relative luminance of sRGB bytes."""
     c = lut / 255.0
     linear = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
     return linear @ [0.2126, 0.7152, 0.0722]

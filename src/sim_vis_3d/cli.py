@@ -1,13 +1,4 @@
-"""The ``sim-vis-3d`` command line: convert, inspect and check display stores.
-
-Commands:
-
-- ``prepare``: convert an SW4 run into a store (`sim_vis_3d.store.prepare`);
-- ``info``: what a store holds (grid, frames, levels, companding, sizes);
-- ``context``: add or refresh a store's geographic context in place
-  (`sim_vis_3d.context`);
-- ``verify``: check a store against the schema and its chunk tables;
-- ``schema``: write ``schema/svs-format.json``, or ``--check`` it.
+"""The ``sim-vis-3d`` command line: prepare, info, context, verify and schema.
 
 Every command exits 0 on success and non-zero on failure (2 for bad input).
 """
@@ -16,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -23,6 +15,8 @@ import typer
 
 if TYPE_CHECKING:
     import h5py
+
+    from sim_vis_3d.store.viewstore import ViewStore
 
 app = typer.Typer(
     name="sim-vis-3d",
@@ -181,7 +175,7 @@ def _context_summary(file: h5py.File) -> dict[str, Any] | None:
     }
 
 
-def _open_store(store: Path) -> object:
+def _open_store(store: Path) -> ViewStore:
     """A `ViewStore`, or exit 2 with a message."""
     from sim_vis_3d.store.viewstore import ViewStore
 
@@ -202,10 +196,8 @@ def info(
 
     from sim_vis_3d.store import format as fmt
     from sim_vis_3d.store.prepare import grid_sizes, group_sizes
-    from sim_vis_3d.store.viewstore import ViewStore
 
     view = _open_store(store)
-    assert isinstance(view, ViewStore)
     with view, h5py.File(store, "r") as file:
         meta, layout = view.meta, view.layout
         times = meta.frame_times_s
@@ -240,8 +232,7 @@ def info(
                     "level": level,
                     "shape": list(layout.volume_shape(level)),
                     "factors": list(layout.factors[level]),
-                    "volume": level >= view.volume_finest_level
-                    or (level == 0 and view.grids[0].level0_nk > 0),
+                    "volume": view.grids[0].stores(level),
                 }
                 for level in range(layout.levels)
             ],
@@ -281,74 +272,35 @@ def info(
     if as_json:
         typer.echo(json.dumps(record, indent=2))
         return
-    grid, frames = record["grid"], record["frames"]
-    typer.echo(
-        f"{store}  (format {record['format_version']}, preset {record['preset']})"
-    )
-    typer.echo(
-        f"grid     {grid['shape']} nodes, h = {grid['h_m']} m (source {grid['source_h_m']} m"
-        f" x {grid['source_factors']}), origin {grid['origin_m']},"
-        f" azimuth {grid['azimuth_deg']}, curvilinear {grid['curvilinear']}"
-    )
-    typer.echo(
-        f"frames   {frames['count']} every {frames['dt_s']:.4g} s"
-        f" ({frames['first_s']} .. {frames['last_s']} s), stride {frames['time_stride']},"
-        f" aggregate {frames['time_aggregate']}"
-    )
-    typer.echo(
-        f"volume   from level {record['volume_finest_level']}"
-        f" ({record['volume_spacing_m']:g} m), surface {record['surface_spacing_m']:g} m"
-    )
-    for level in record["levels"]:
-        typer.echo(
-            f"level {level['level']}  {level['shape']}  factors {level['factors']}"
-            + ("" if level["volume"] else "  (surface only)")
-            + (
-                f"  (volume k < {record['level0_nk']})"
-                if level["level"] == 0 and record["level0_nk"]
-                else ""
-            )
-        )
-    c = record["companding"]
-    typer.echo(
-        f"compand  {c['kind']}, vref {c['vref']:.6g} m/s, vclip {c['vclip']:.6g} m/s,"
-        f" {c['decades']:.4g} decades (floor {c['floor']:.3g} m/s, input tolerance"
-        f" {c['input_tolerance_m_s']:.3g} m/s), {c['bits']} bits"
-    )
-    context = record["context"]
-    if context is None:
-        typer.echo("context  none")
-    else:
-        typer.echo(
-            "context  "
-            + ", ".join(f"{n} {k}" for k, n in context["counts"].items())
-            + f"  ({context['attribution']})"
-        )
-    grids: list[dict[str, Any]] = record["grids"]
-    for g in grids:
-        typer.echo(
-            f"grid {g['grid']}   SW4 {g['sw4_grid_index']}, {g['shape']} nodes, h ="
-            f" {g['h_m']:g} m, z {g['depth_m'][0]:g} .. {g['depth_m'][1]:g} m, volume"
-            f" from level {g['volume_finest_level']} ({g['volume_spacing_m']:g} m),"
-            f" curvilinear {g['curvilinear']}, {g['bytes'] / 1e6:.3f} MB"
-        )
-    typer.echo(f"total    {record['bytes'] / 1e6:.2f} MB")
-    for group, size in record["bytes_by_group"].items():
-        typer.echo(f"  {group:<12} {size / 1e6:10.3f} MB")
+    for line in _text(record):
+        typer.echo(line)
+
+
+def _text(record: dict[str, Any]) -> Iterator[str]:
+    """One line per entry of the `info` record (one per item of a list of records)."""
+
+    def show(value: Any) -> str:
+        if isinstance(value, dict):
+            return ", ".join(f"{k} {show(v)}" for k, v in value.items())
+        return f"{value:.6g}" if isinstance(value, float) else str(value)
+
+    for key, value in record.items():
+        items = value if isinstance(value, list) else [value]
+        if not (items and all(isinstance(item, dict) for item in items)):
+            items = [value]
+        for item in items:
+            yield f"{key:<20} {show(item)}"
 
 
 @app.command()
 def verify(store: Annotated[Path, typer.Argument(help="The *.svs.h5 store.")]) -> None:
     """Check a store against the schema and every chunk-table row against HDF5."""
     from sim_vis_3d.store.schema import validate_store
-    from sim_vis_3d.store.viewstore import ViewStore
 
     problems = validate_store(store)
     if not problems:
-        view = _open_store(store)
-        assert isinstance(view, ViewStore)
-        with view:
-            problems = view.check_chunk_tables(samples=None)
+        with _open_store(store) as view:
+            problems = view.check_chunk_tables()
     for problem in problems:
         typer.echo(problem, err=True)
     if problems:

@@ -1,18 +1,10 @@
-"""The schema JSON is current, covers `format.py`, and validates stores.
+"""The schema JSON is current, covers `format.py`, and validates fake stores."""
 
-Stores come from ``prepare`` on the fake case (two pyramid levels, the fake
-two-segment rupture), copied per test before corrupting them.
-"""
-
-import dataclasses
 import json
-import shutil
 import string
 from collections.abc import Callable
 from pathlib import Path
 
-import fake_rupture
-import fake_sw4
 import h5py
 import hdf5plugin
 import numpy as np
@@ -34,65 +26,24 @@ SHAPE = (40, 36, 20)
 NT = 60
 """Frames of the fake case."""
 
-OPTIONS = pp.PrepareOptions(workers=1, pyramid_max_values=8000, slab_depth_m=1e9)
-"""In-process, two pyramid levels, level 0 over the whole depth (the
-corruptions address the full-depth vol0)."""
-
 
 @pytest.fixture(scope="module")
-def prepared(
-    make_fake_case: Callable[..., fake_sw4.FakeCase],
-    tmp_path_factory: pytest.TempPathFactory,
-) -> dict[str, Path]:
-    """Valid stores: flat with rupture, curvilinear, and small without rupture."""
-    root = tmp_path_factory.mktemp("schema")
-    fields = fake_rupture.write_fake_fields(root / "f.h5")
-    flat = make_fake_case()
-    topo = make_fake_case(topography=True)
-    out = {
-        "flat": root / "flat.svs.h5",
-        "topo": root / "topo.svs.h5",
-        "small": root / "small.svs.h5",
-        "coded": root / "coded.svs.h5",
-        "coded_small": root / "coded_small.svs.h5",
+def prepared(make_store: Callable[..., pp.PrepareReport]) -> dict[str, Path]:
+    """Valid stores: flat with rupture, curvilinear, small, and slab ones at step 3."""
+    stores = {
+        "flat": make_store(rupture=True),
+        "topo": make_store({"topography": True}),
+        "small": make_store(preset="small", frames_per_block=7),
+        "coded": make_store(slab_depth_m=3000.0, code_step=3),
+        "coded_small": make_store(preset="small", slab_depth_m=3000.0, code_step=3),
     }
-    pp.prepare(
-        flat.input_path,
-        flat.ssi_path,
-        out["flat"],
-        rupture_fields=fields.path,
-        options=OPTIONS,
-    )
-    pp.prepare(topo.input_path, topo.ssi_path, out["topo"], options=OPTIONS)
-    pp.prepare(
-        flat.input_path,
-        flat.ssi_path,
-        out["small"],
-        options=pp.PrepareOptions(workers=1, preset="small"),
-    )
-    coded = dataclasses.replace(OPTIONS, slab_depth_m=3000.0)
-    pp.prepare(
-        flat.input_path,
-        flat.ssi_path,
-        out["coded"],
-        rupture_fields=fields.path,
-        options=coded,
-    )
-    pp.prepare(
-        flat.input_path,
-        flat.ssi_path,
-        out["coded_small"],
-        options=dataclasses.replace(coded, preset="small"),
-    )
-    return out
+    return {name: report.output for name, report in stores.items()}
 
 
 @pytest.fixture
-def store(prepared: dict[str, Path], tmp_path: Path) -> Path:
+def store(prepared: dict[str, Path], copy_store: Callable[[Path], Path]) -> Path:
     """A writable copy of the flat store with its rupture."""
-    path = tmp_path / "test.svs.h5"
-    shutil.copyfile(prepared["flat"], path)
-    return path
+    return copy_store(prepared["flat"])
 
 
 # ==========================================================================
@@ -243,11 +194,10 @@ def test_docs_come_from_format() -> None:
     [((40, 36, 20), 2), ((161, 161, 71), 1), ((10, 8, 3), 1), ((400, 400, 100), 2)],
 )
 def test_pyramid_rule(shape: tuple[int, int, int], levels: int) -> None:
-    """The validator's pyramid rule agrees with the writer's."""
+    """The pyramid rule (shared by the writer and the validator) gives `levels`."""
     from sim_vis_3d.store.layout import pyramid_factors
 
     bound = 8000 if shape == (40, 36, 20) else fmt.PYRAMID_MAX_VALUES
-    assert schema._pyramid_factors(shape, 16, bound) == pyramid_factors(shape, bound)
     assert len(pyramid_factors(shape, bound)) == levels
 
 
@@ -530,10 +480,11 @@ def test_corrupted_store(store: Path, name: str) -> None:
     assert any(expected in p for p in problems), problems
 
 
-def test_missing_grid_dataset(prepared: dict[str, Path], tmp_path: Path) -> None:
+def test_missing_grid_dataset(
+    prepared: dict[str, Path], copy_store: Callable[[Path], Path]
+) -> None:
     """A curvilinear store needs its /grid datasets."""
-    path = tmp_path / "t.svs.h5"
-    shutil.copyfile(prepared["topo"], path)
+    path = copy_store(prepared["topo"])
     with h5py.File(path, "r+") as file:
         del file[fmt.GRID_SURFACE_ELEVATION_M]
     problems = schema.validate_store(path)

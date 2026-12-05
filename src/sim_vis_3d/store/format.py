@@ -1,48 +1,11 @@
 """Names, attributes, units, version and companding of the scene store (``*.svs.h5``).
 
-The scene store is the on-disk contract between the Python ``prepare`` step and
-every reader, including the Rust viewer. This
-module is the single source of its dataset paths, attribute names, dtypes,
-units, chunk rules and version, and the one definition of the companding
-(`compand`, `expand`) that turns velocity magnitudes into 8-bit codes. Apart
-from those two pure functions it holds plain constants, so a reader in another
-language can be checked against it (``schema/svs-format.json`` is generated
-from it).
-
-Format version 3, one layout for every store:
-
-- One HDF5 file, written with ``libver=LIBVER``, little-endian, with a
-  `ATTR_UNITS` attribute on every dataset.
-- The wavefield is one scalar, the velocity magnitude
-  ``mag = sqrt(vx² + vy² + vz²)`` (m/s), stored as u1 codes of the log
-  companding `compand` (`DECADES` decades, `BITS` bits). Every coded dataset
-  carries the companding parameters as attributes (`CODED_ATTRS`).
-- Every SW4 grid of the run is a group ``/grids/{grid}`` (`GRIDS_GROUP`,
-  `ATTR_GRID_COUNT` of them, 0 the top grid), holding its volume, peak and Vs
-  pyramids and its geometry attributes (`GRID_ATTRS`). The free surface,
-  display, time, rupture, context and chunk tables are at the root.
-- A 2x pyramid ``/grids/{grid}/vol{level}/mag`` and ``/surface{level}/mag``,
-  level 0 at the stored spacing; level L + 1 is the block mean of level L's physical values over
-  2 nodes along each axis that still halves (`PYRAMID_MIN_EXTENT`),
-  edge-replicated, then companded. `ATTR_FACTORS` holds a level's cumulative
-  per-axis factors f; its node n sits at level-0 index f n + (f - 1) / 2.
-- Coded datasets are chunked in cubes (`VOLUME_CHUNK`, `SURFACE_CHUNK`, clipped
-  to the extent) and compressed with zstd (`ZSTD_FILTER_ID`, level
-  `ZSTD_LEVEL`) after the predictor stages of the dataset's codec
-  (`ATTR_CODEC`, `parse_codec`), on bin indices of `ATTR_CODE_STEP`. HDF5 stores edge chunks whole: positions beyond the
-  extent hold 0 in the stored bytes and are ignored by readers.
-- Each coded dataset has a chunk table at ``CHUNK_TABLE_PREFIX + path``:
-  ``(frames, chunks per frame, 2)`` `<u8` byte offset and stored size, in C
-  order over the frame's chunk grid (one "frame" for the peak maps).
-- Every other dataset is gzip at `GZIP_LEVEL`.
-- Wavefield axis order is SW4's own ``[t, i, j, k]``, k fastest; k = 0 is the
-  free surface. Curvilinear runs are stored in index space (`GRID_SURFACE_ELEVATION_M`).
-- Groups of named children (rupture segments, isochrones) are created with
-  ``track_order=True``.
-
-Path templates use `str.format` fields in braces: ``{level}`` (pyramid level,
-decimal), ``{measure}``, ``{statistic}``,
-``{kind}``, ``{name}``, ``{segment}``, ``{grid}`` and ``{line_kind}``.
+The on-disk contract between ``prepare`` and every reader, including the Rust
+viewer (``schema/svs-format.json`` is generated from it, constants' docstrings
+included): dataset paths, attribute names, dtypes, units, chunk rules, the
+version, and the one definition of the companding (`compand`, `expand`). Paths
+are `str.format` templates; wavefield axes are SW4's ``[t, i, j, k]`` with
+k = 0 the free surface. DESIGN.md section 4 describes the layout.
 """
 
 import math
@@ -160,7 +123,7 @@ COMPANDING_FORMULA: Final = (
 """Value of `ATTR_FORMULA`: the companding in one line."""
 
 
-def effective_decades(vref: float, input_tolerance: float = 0.0) -> float:
+def effective_decades(vref: float, input_tolerance: float = 0.0) -> float:  # noqa: SS05
     """Decades below vref of the noise-aware floor.
 
     The floor is ``max(vref 10^-DECADES, input_tolerance)``, so no codes are
@@ -242,20 +205,7 @@ def expand(
     ``vref 10^-decades`` and code 255 is vclip. Arithmetic is binary64;
     viewers may cast the result to binary32.
 
-    Parameters
-    ----------
-    codes : ArrayLike
-        Codes 0..255 (integers; a fractional code is evaluated by the same
-        formula, for q >= 1).
-    vref, vclip : float
-        The companding parameters (m/s).
-    decades : float, optional
-        Decades below vref, as in `compand`.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        Magnitudes (m/s), the shape of `codes`.
+    A fractional code q >= 1 is evaluated by the same formula.
     """
     q = np.asarray(codes, dtype=np.float64)
     lo = math.log10(vref) - decades
@@ -578,9 +528,11 @@ def code_bins(step: int) -> NDArray[np.uint8]:
 
 
 def code_table(step: int) -> NDArray[np.uint8]:
-    """The 256-entry bin-index-to-code table of `step`: ``0`` for index 0, else
-    ``min(S idx - (S - 1) / 2, 255)`` (the bin's centre); identity for step 1.
-    Indices above the last bin map to 255."""
+    """Build the 256-entry bin-index-to-code table of `step`.
+
+    Index 0 maps to 0, else ``min(S idx - (S - 1) / 2, 255)`` (the bin's
+    centre); identity for step 1.
+    """
     step = _check_step(step)
     n = np.arange(256)
     return np.where(n == 0, 0, np.minimum(step * n - (step - 1) // 2, 255)).astype(
@@ -668,20 +620,7 @@ VS_CODE_FORMULA: Final = (
 
 
 def vs_encode(vs: ArrayLike, vs_min: float, vs_max: float) -> NDArray[np.uint8]:
-    """Turn Vs into u8 log codes between `vs_min` (code 0) and `vs_max` (255).
-
-    Parameters
-    ----------
-    vs : ArrayLike
-        Vs (m/s), > 0.
-    vs_min, vs_max : float
-        The code range (m/s), ``0 < vs_min <= vs_max``.
-
-    Returns
-    -------
-    NDArray[np.uint8]
-        Codes (`VS_CODE_FORMULA`), the shape of `vs`.
-    """
+    """Turn Vs (m/s) into u8 log codes between `vs_min` (code 0) and `vs_max` (255)."""
     lo = math.log10(vs_min)
     span = max(math.log10(vs_max) - lo, 1e-12)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -690,20 +629,7 @@ def vs_encode(vs: ArrayLike, vs_min: float, vs_max: float) -> NDArray[np.uint8]:
 
 
 def vs_decode(codes: ArrayLike, vs_min: float, vs_max: float) -> NDArray[np.float64]:
-    """Turn Vs codes back into Vs (inverse of `vs_encode`).
-
-    Parameters
-    ----------
-    codes : ArrayLike
-        Codes 0..255.
-    vs_min, vs_max : float
-        The code range (m/s).
-
-    Returns
-    -------
-    NDArray[np.float64]
-        Vs (m/s), the shape of `codes`.
-    """
+    """Turn Vs codes back into Vs (m/s), the inverse of `vs_encode`."""
     lo = math.log10(vs_min)
     span = math.log10(vs_max) - lo
     return 10.0 ** (lo + np.asarray(codes, dtype=np.float64) / 255.0 * span)

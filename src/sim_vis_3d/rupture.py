@@ -1,38 +1,14 @@
-"""Rupture products from a rupture_generator fields file.
+"""Rupture products from a rupture_generator fields file (``format_version`` 1).
 
-``prepare`` reads the fields file that rupture_generator wrote for the run, and
-turns it into what the scene store holds under ``/rupture``: each segment as
-unshared quads in world kilometres with per-cell slip so far on the store's
-slip-frame times, the moment rate as SW4 applies it, the hypocentre and the
-isochrones of rupture onset. A reader of the store, Python or not, uses these
-as they are.
-
-The fields file is read with xarray directly, so this package does not depend
-on rupture_generator (a setuptools-rust build). Its layout, from
-``rupture_generator/formats/fields.py`` (``format_version`` 1):
-
-- root attributes ``format_version``, ``crs`` (WKT) and, when there is one,
-  the hypocentre as ``hypocentre_segment``, ``hypocentre_strike_km`` and
-  ``hypocentre_dip_km``; the root variable ``segment`` names the segments in
-  drawing order, the order the SRF and so SW4 take them in;
-- one group per segment, with cell fields on ``(dip, strike)`` (``occupied``,
-  ``slip_m``, ``onset_s``, ``rake_deg``, ``area_km2``, ``shear_speed_km_s``,
-  ``density_g_cm3``, ``pulse_offset``, ``pulse_samples``), the nodes
-  ``nodes_km`` on ``(node_dip, node_strike, axis)`` as east, north and depth
-  (down) in kilometres in the root CRS, the pulses ``slip_rate_m_s`` on
-  ``sample`` and the pulse interval in the attribute ``dt_s``. Cell (a, b)
-  slips at ``slip_rate_m_s[pulse_offset[a, b]:][:pulse_samples[a, b]]``, one
-  sample every ``dt_s`` from its ``onset_s``.
-
-Parts are ported from ``rupture_generator/view.py`` (slip so far by prefix
-sums, the isochrone contouring and its round contour levels) and
-``rupture_generator/formats/srf.py`` (the hypocentre on its chart); each port
-says so where it is.
-
-Positions follow: fields-file CRS to SW4's projection with
-pyproj, de-rotated into SW4's frame, then the world frame X = y/1000,
-Y = x/1000, Z = -z/1000 (km), so points below the free surface have
-negative Z.
+The fields file is read with xarray, so this package does not depend on
+rupture_generator. Each segment group holds cell fields on ``(dip, strike)``,
+nodes ``nodes_km`` (east, north in the root CRS, depth down; km) and the pulses
+``slip_rate_m_s``: cell (a, b) slips at
+``slip_rate_m_s[pulse_offset[a, b]:][:pulse_samples[a, b]]``, one sample every
+``dt_s`` from its ``onset_s``. The root variable ``segment`` gives SW4's source
+order. Positions go fields-file CRS -> SW4 projection (pyproj) -> SW4 frame ->
+world frame (km, Z negative below the surface). Ports from rupture_generator's
+``view.py`` and ``formats/srf.py`` say so where they are.
 """
 
 from __future__ import annotations
@@ -43,7 +19,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal, Protocol
+from typing import Final, Literal
 
 import numpy as np
 import xarray as xr
@@ -52,7 +28,7 @@ from numpy.typing import NDArray
 from sim_vis_3d.geometry import NodeGrid, Sw4Georef, sw4_to_world_km
 from sim_vis_3d.store.api import RuptureProducts, SegmentQuads
 from sim_vis_3d.sw4.case import PrefilterSpec
-from sim_vis_3d.sw4.filter import prefilter_moment_rate as sw4_prefilter_moment_rate
+from sim_vis_3d.sw4.filter import prefilter_moment_rate
 
 FIELDS_FORMAT_VERSION: Final = 1
 """The fields-file ``format_version`` this module reads; others are refused."""
@@ -105,24 +81,21 @@ class RuptureSegment:
     """
 
     name: str
-    """The segment's name, which is also its group in the fields file."""
+    """Also its group in the fields file."""
     nodes_km: NDArray[np.float64]
     """Cell corners ``(nd + 1, ns + 1, 3)``: east, north (km, file CRS) and
     depth (km, positive down)."""
     occupied: NDArray[np.bool_]
-    """Whether each cell is on the fault ``(nd, ns)``."""
     slip_m: NDArray[np.float64]
-    """Final slip of each cell (m)."""
+    """Final slip (m)."""
     onset_s: NDArray[np.float64]
-    """Rupture onset of each cell (s); SW4 time, as SW4 takes it for TINIT."""
-    rake_deg: NDArray[np.float64]
-    """Rake of each cell (degrees)."""
+    """Rupture onset (s, SW4 time, as SW4 takes it for TINIT)."""
     area_km2: NDArray[np.float64]
-    """Area of each cell (km^2)."""
+    """Cell area (km^2)."""
     shear_speed_km_s: NDArray[np.float64]
-    """The generator's shear speed at each cell (km/s)."""
+    """The generator's shear speed (km/s)."""
     density_g_cm3: NDArray[np.float64]
-    """The generator's density at each cell (g/cm^3)."""
+    """The generator's density (g/cm^3)."""
     pulse_offset: NDArray[np.int64]
     """Index of each cell's first pulse sample in `slip_rate_m_s`."""
     pulse_samples: NDArray[np.int64]
@@ -130,28 +103,15 @@ class RuptureSegment:
     slip_rate_m_s: NDArray[np.float32]
     """Every pulse end to end, C order over (dip, strike) (m/s)."""
     dt_s: float
-    """Interval between pulse samples (s)."""
 
     @property
     def shape(self) -> tuple[int, int]:
-        """The segment's cells along dip and along strike.
-
-        Returns
-        -------
-        tuple[int, int]
-            ``(nd, ns)``.
-        """
+        """Count the cells ``(nd, ns)`` along dip and strike."""
         return (int(self.occupied.shape[0]), int(self.occupied.shape[1]))
 
     @property
     def cell_ij(self) -> NDArray[np.int64]:
-        """The (dip, strike) index of each occupied cell.
-
-        Returns
-        -------
-        NDArray[np.int64]
-            ``(Nc, 2)``, in C order over (dip, strike).
-        """
+        """List the ``(Nc, 2)`` (dip, strike) index of each occupied cell, C order."""
         return np.argwhere(self.occupied)
 
 
@@ -167,31 +127,14 @@ class Rupture:
     """The hypocentre as (segment, distance along strike, distance down dip),
     distances in km along the chart's top row and first column, or None."""
     format_version: int = FIELDS_FORMAT_VERSION
-    """The file's ``format_version``."""
 
     @property
     def dt_s(self) -> float:
-        """The pulse interval, which every segment shares.
-
-        Returns
-        -------
-        float
-            The interval (s).
-        """
+        """Get the pulse interval (s), which every segment shares."""
         return self.segments[0].dt_s
 
     def segment(self, name: str) -> RuptureSegment:
         """Find a segment by name.
-
-        Parameters
-        ----------
-        name : str
-            The segment's name.
-
-        Returns
-        -------
-        RuptureSegment
-            The segment.
 
         Raises
         ------
@@ -210,17 +153,7 @@ class Rupture:
 
 
 def read_rupture(path: Path) -> Rupture:
-    """Read a rupture_generator fields file.
-
-    Parameters
-    ----------
-    path : Path
-        The fields file (``.h5`` or ``.nc``).
-
-    Returns
-    -------
-    Rupture
-        The rupture.
+    """Read a rupture_generator fields file (``.h5`` or ``.nc``).
 
     Raises
     ------
@@ -276,7 +209,6 @@ def _read_segment(name: str, group: xr.Dataset) -> RuptureSegment:
     """One segment's group as a `RuptureSegment`."""
 
     def _cells(variable: str) -> NDArray[np.float64]:
-        """One cell field, as float64."""
         return np.asarray(group[variable].values, dtype=np.float64)
 
     return RuptureSegment(
@@ -285,7 +217,6 @@ def _read_segment(name: str, group: xr.Dataset) -> RuptureSegment:
         occupied=np.asarray(group["occupied"].values).astype(bool),
         slip_m=_cells("slip_m"),
         onset_s=_cells("onset_s"),
-        rake_deg=_cells("rake_deg"),
         area_km2=_cells("area_km2"),
         shear_speed_km_s=_cells("shear_speed_km_s"),
         density_g_cm3=_cells("density_g_cm3"),
@@ -304,22 +235,7 @@ def _read_segment(name: str, group: xr.Dataset) -> RuptureSegment:
 def file_to_world_km(
     points_km: NDArray, georef: Sw4Georef, crs_wkt: str
 ) -> NDArray[np.float64]:
-    """Take fields-file points to the world frame.
-
-    Parameters
-    ----------
-    points_km : NDArray
-        ``(..., 3)`` east, north (km, in `crs_wkt`) and depth (km, down).
-    georef : Sw4Georef
-        SW4's georeference.
-    crs_wkt : str
-        The fields file's CRS.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(..., 3)`` world X, Y, Z (km), Z negative below the surface.
-    """
+    """Take ``(..., 3)`` fields-file points (east, north in `crs_wkt`, depth down; km) to world km."""
     points = np.asarray(points_km, dtype=np.float64)
     flat = points.reshape(-1, 3)
     x_m, y_m = georef.crs_to_sw4(flat[:, 0] * M_PER_KM, flat[:, 1] * M_PER_KM, crs_wkt)
@@ -333,22 +249,7 @@ def file_to_world_km(
 def segment_nodes_world_km(
     seg: RuptureSegment, georef: Sw4Georef, crs_wkt: str
 ) -> NDArray[np.float64]:
-    """Place a segment's nodes in the world frame.
-
-    Parameters
-    ----------
-    seg : RuptureSegment
-        The segment.
-    georef : Sw4Georef
-        SW4's georeference.
-    crs_wkt : str
-        The fields file's CRS.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(nd + 1, ns + 1, 3)`` world positions (km).
-    """
+    """Place a segment's ``(nd + 1, ns + 1)`` nodes in the world frame (km)."""
     return file_to_world_km(seg.nodes_km, georef, crs_wkt)
 
 
@@ -362,15 +263,6 @@ def segment_quads(
     and (a+1, b), so neighbouring quads share positions but not vertices and
     each cell takes one flat colour. Each quad is the triangles (0, 1, 2) and
     (0, 2, 3) of its vertices, so every triangle winds the same way.
-
-    Parameters
-    ----------
-    seg : RuptureSegment
-        The segment.
-    georef : Sw4Georef
-        SW4's georeference.
-    crs_wkt : str
-        The fields file's CRS.
 
     Returns
     -------
@@ -415,19 +307,7 @@ def _occupied_pulses(
 
 
 def pulse_end_s(rupture: Rupture) -> float:
-    """Find when the last pulse ends.
-
-    Parameters
-    ----------
-    rupture : Rupture
-        The rupture.
-
-    Returns
-    -------
-    float
-        The latest onset + samples x dt over cells with a pulse (s), or 0 if
-        no cell has one.
-    """
+    """Find when the last pulse ends (s; 0 if no cell has one)."""
     end = 0.0
     for seg in rupture.segments:
         _, samples, onsets = _occupied_pulses(seg)
@@ -440,21 +320,7 @@ def pulse_end_s(rupture: Rupture) -> float:
 
 
 def slip_times(rupture: Rupture, frame_dt_s: float) -> NDArray[np.float64]:
-    """Make the store's slip-frame times.
-
-    Parameters
-    ----------
-    rupture : Rupture
-        The rupture.
-    frame_dt_s : float
-        The frame interval (s).
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(nr,)`` times 0, frame_dt, ..., up to the end of the last pulse
-        rounded up to a frame (s).
-    """
+    """Make the slip-frame times 0, dt, ... up to the last pulse's end rounded up (s)."""
     frames = math.ceil(pulse_end_s(rupture) / frame_dt_s - 1e-9)
     return np.arange(max(frames, 0) + 1, dtype=np.float64) * frame_dt_s
 
@@ -467,19 +333,8 @@ def slip_so_far(seg: RuptureSegment, times_s: NDArray) -> NDArray[np.float32]:
     time t is the difference across its own pulse up to the samples at or
     before t, times dt. Sample m of a cell counts from onset + m dt, so the
     slip is non-decreasing in time for non-negative slip rates and, once a
-    pulse has ended, equals dt times the pulse's sum.
-
-    Parameters
-    ----------
-    seg : RuptureSegment
-        The segment.
-    times_s : NDArray
-        ``(nr,)`` times (s).
-
-    Returns
-    -------
-    NDArray[np.float32]
-        ``(nr, Nc)`` slip so far (m) of each occupied cell, C order.
+    pulse has ended, equals dt times the pulse's sum. Returns ``(nr, Nc)``
+    slip (m) of each occupied cell, C order.
     """
     offsets, lengths, onsets = _occupied_pulses(seg)
     integral = np.empty(seg.slip_rate_m_s.size + 1)
@@ -501,34 +356,12 @@ def slip_so_far(seg: RuptureSegment, times_s: NDArray) -> NDArray[np.float32]:
 
 
 def rigidity_generator(seg: RuptureSegment) -> NDArray[np.float64]:
-    """Compute the generator's rigidity, rho Vs^2, from its 1-D medium.
-
-    Parameters
-    ----------
-    seg : RuptureSegment
-        The segment.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(nd, ns)`` rigidity (Pa).
-    """
+    """Compute the generator's rigidity rho Vs^2 (Pa) from its 1-D medium."""
     return seg.density_g_cm3 * seg.shear_speed_km_s**2 * PA_PER_KM_S_SQUARED_G_CM3
 
 
 def cell_centres_km(seg: RuptureSegment) -> NDArray[np.float64]:
-    """Average each cell's corners, as rupture_generator's chart does.
-
-    Parameters
-    ----------
-    seg : RuptureSegment
-        The segment.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(nd, ns, 3)`` east, north (km, file CRS) and depth (km, down).
-    """
+    """Average each cell's corners (file CRS), as rupture_generator's chart does."""
     p = seg.nodes_km
     return 0.25 * (p[:-1, :-1] + p[:-1, 1:] + p[1:, 1:] + p[1:, :-1])
 
@@ -603,20 +436,7 @@ def rigidity_sw4(
 
 
 def seismic_moment(rupture: Rupture, rigidity: Mapping[str, NDArray]) -> float:
-    """Sum mu A slip over the occupied cells of every segment.
-
-    Parameters
-    ----------
-    rupture : Rupture
-        The rupture.
-    rigidity : Mapping[str, NDArray]
-        ``(nd, ns)`` rigidity (Pa) of each segment, by name.
-
-    Returns
-    -------
-    float
-        The seismic moment (N m), from the file's final slip.
-    """
+    """Sum mu A slip (N m) over occupied cells; `rigidity` (Pa) by segment name."""
     return float(
         sum(
             np.sum(
@@ -646,13 +466,6 @@ def moment_rate(
     it equals that exact curve convolved with a triangle of half-width dt,
     whose transfer function is sinc^2(f dt), an attenuation of about
     (pi f dt)^2 / 3 (1e-4 at 0.56 Hz and 3e-3 at 5 Hz for dt = 5 ms).
-
-    Parameters
-    ----------
-    rupture : Rupture
-        The rupture.
-    rigidity : Mapping[str, NDArray]
-        ``(nd, ns)`` rigidity (Pa) of each segment, by name.
 
     Returns
     -------
@@ -705,134 +518,6 @@ def moment_rate(
 
 
 # --------------------------------------------------------------------------
-# SW4's prefilter
-# --------------------------------------------------------------------------
-
-
-class PrefilterLike(Protocol):
-    """What `rupture_products` reads of a prefilter (``sw4.case.PrefilterSpec``)."""
-
-    @property
-    def fc1_hz(self) -> float | None:
-        """The lower corner frequency of a bandpass.
-
-        Returns
-        -------
-        float or None
-            In Hz; None for a lowpass.
-        """
-        ...
-
-    @property
-    def fc2_hz(self) -> float:
-        """The upper corner frequency.
-
-        Returns
-        -------
-        float
-            In Hz.
-        """
-        ...
-
-    @property
-    def order(self) -> int:
-        """The number of poles.
-
-        Returns
-        -------
-        int
-            The Butterworth order.
-        """
-        ...
-
-    @property
-    def passes(self) -> int:
-        """The number of passes.
-
-        Returns
-        -------
-        int
-            1 (causal) or 2 (forwards, then backwards).
-        """
-        ...
-
-    @property
-    def kind(self) -> str:
-        """The filter type.
-
-        Returns
-        -------
-        str
-            ``"lowpass"`` or ``"bandpass"``.
-        """
-        ...
-
-
-def prefilter_moment_rate(
-    time_s: NDArray,
-    rate: NDArray,
-    *,
-    fc_hz: float,
-    order: int,
-    passes: int = 2,
-    kind: str = "lowpass",
-    fc1_hz: float | None = None,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Apply SW4's prefilter to a moment rate.
-
-    The filter is `sim_vis_3d.sw4.filter`'s replica of SW4's (``Filter.C``,
-    ``Source::prepareTimeFunc``): a Butterworth filter of ``order`` poles in
-    SW4's second-order sections, by the bilinear transform with the corners
-    pre-warped, omc = tan(pi dt fc). For two passes the signal is padded with
-    ceil(precursor / dt) zeros on both sides (`sw4.filter.precursor_s`), run
-    forwards and then over the time-reversed result; one pass has no
-    precursor, so no padding. SW4 starts each pass with every tap at the
-    first sample (direct form I), which on the zero padding is the zero
-    state, unlike ``sosfiltfilt``'s odd-extension padding. A two-pass
-    bandpass also gets SW4's taper over its first 23 samples.
-
-    Filtering is linear and the same for every subfault, so filtering the
-    summed moment rate equals summing the filtered sources.
-
-    Parameters
-    ----------
-    time_s : NDArray
-        ``(n,)`` uniformly spaced times (s), as `moment_rate` gives.
-    rate : NDArray
-        ``(n,)`` moment rate (N m/s).
-    fc_hz : float
-        Corner frequency (Hz); the upper corner of a bandpass.
-    order : int
-        Number of poles.
-    passes : int, optional
-        1 or 2.
-    kind : str, optional
-        ``"lowpass"`` or ``"bandpass"``.
-    fc1_hz : float, optional
-        Lower corner frequency (Hz) of a bandpass.
-
-    Returns
-    -------
-    time_s : NDArray[np.float64]
-        Times on the input's step, extended on both sides by the padding (s).
-    rate : NDArray[np.float64]
-        The filtered moment rate (N m/s).
-
-    Raises
-    ------
-    ValueError
-        For fewer than two samples, or a prefilter SW4 would refuse (passes
-        other than 1 or 2, another kind, no poles, a corner beyond Nyquist).
-    """
-    time_s = np.asarray(time_s, dtype=np.float64)
-    rate = np.asarray(rate, dtype=np.float64)
-    if time_s.size < 2:
-        raise ValueError("the moment rate needs at least two samples to filter")
-    spec = PrefilterSpec(fc1_hz, fc_hz, order, passes, kind)
-    return sw4_prefilter_moment_rate(time_s, rate, spec)
-
-
-# --------------------------------------------------------------------------
 # Hypocentre
 # --------------------------------------------------------------------------
 
@@ -844,8 +529,7 @@ def _arc_km(nodes: NDArray) -> NDArray[np.float64]:
 
 
 def _cell_along(position_km: float, arc_km: NDArray) -> int:
-    """The cell holding a distance along an arc of node distances, as the
-    generator's ``_position_to_cell_index`` finds it (clamped onto the chart)."""
+    """The cell holding a distance along an arc, as the generator finds it (clamped)."""
     index = int(np.searchsorted(arc_km, position_km, side="right")) - 1
     return min(max(index, 0), len(arc_km) - 2)
 
@@ -856,17 +540,7 @@ def hypocentre_on_chart_km(rupture: Rupture) -> NDArray[np.float64]:
     A port of ``rupture_generator/formats/srf.py``'s ``_hypocentre_on_chart``:
     the distances along strike and down dip run along the chart's top row and
     first column; they pick the cell, and the point is the same fraction of
-    the way across the cell's own four nodes, bilinearly.
-
-    Parameters
-    ----------
-    rupture : Rupture
-        A rupture with a hypocentre.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(3,)`` east, north (km, file CRS) and depth (km, down).
+    the way across the cell's own four nodes, bilinearly (file CRS).
 
     Raises
     ------
@@ -888,19 +562,7 @@ def hypocentre_on_chart_km(rupture: Rupture) -> NDArray[np.float64]:
 
 
 def first_cell(rupture: Rupture) -> tuple[str, tuple[int, int]]:
-    """Find the occupied cell with the earliest onset.
-
-    Parameters
-    ----------
-    rupture : Rupture
-        The rupture.
-
-    Returns
-    -------
-    tuple[str, tuple[int, int]]
-        Its segment's name and its (dip, strike) index; the first in segment
-        and C order on a tie.
-    """
+    """Find the earliest occupied cell: segment name and (dip, strike), first on a tie."""
     best: tuple[float, str, tuple[int, int]] | None = None
     for seg in rupture.segments:
         onsets = np.where(seg.occupied, seg.onset_s, np.inf)
@@ -912,18 +574,7 @@ def first_cell(rupture: Rupture) -> tuple[str, tuple[int, int]]:
 
 
 def hypocentre_segment(rupture: Rupture) -> str:
-    """Name the segment holding the hypocentre.
-
-    Parameters
-    ----------
-    rupture : Rupture
-        The rupture.
-
-    Returns
-    -------
-    str
-        The recorded hypocentre's segment, else that of the earliest cell.
-    """
+    """Name the recorded hypocentre's segment, else that of the earliest cell."""
     if rupture.hypocentre is not None:
         return rupture.hypocentre[0]
     return first_cell(rupture)[0]
@@ -980,20 +631,8 @@ def contour_levels(
     Copied from ``rupture_generator/view.py`` (``_contour_levels``). The step
     is the coarsest of `CONTOUR_STEPS_S` that fits `target` lines between
     `low` and `high`. The levels leave out the lowest onset, because a
-    contour through the front's start is a point.
-
-    Parameters
-    ----------
-    low, high : float
-        The onset range (s).
-    target : int, optional
-        Most lines wanted.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        The levels (s), strictly between `low` and `high`; empty for an empty
-        or non-finite range.
+    contour through the front's start is a point. Levels are strictly
+    between `low` and `high` (s); empty for an empty or non-finite range.
     """
     span = high - low
     if not math.isfinite(span) or span <= 0.0:
@@ -1009,15 +648,10 @@ def contour_levels(
 def _crossings(
     values: NDArray, positions: NDArray, level: float
 ) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
-    """Where a lattice of values crosses ``level``: ``(k, 2, 3)`` segments and
-    ``(k, 2)`` ids of the lattice edge under each end.
+    """Marching-squares segments ``(k, 2, 3)`` at `level` and their lattice-edge ids.
 
-    Marching squares, ported from ``rupture_generator/view.py``
-    (``_isochrones``), with each crossing also named by its lattice edge so
-    that segments can be chained. Only squares whose four values are finite
-    take part. (view.py drops just the non-finite edges, which can leave a
-    square next to a hole with one crossing and misalign the pairing of every
-    crossing after it.)
+    Ported from ``rupture_generator/view.py``; only squares with four finite
+    values take part (dropping just non-finite edges misaligns the pairing).
     """
     finite = np.isfinite(values)
     above = np.where(finite, values, -np.inf) >= level
@@ -1050,8 +684,7 @@ def _crossings(
 
 
 def _chain(points: NDArray, ids: NDArray) -> list[NDArray[np.float64]]:
-    """Join two-point segments that share a crossing into polylines; a closed
-    loop repeats its first point at its end."""
+    """Join segments sharing a crossing into polylines; a loop repeats its first point."""
     touching: defaultdict[int, list[int]] = defaultdict(list)
     for segment, (a, b) in enumerate(ids.tolist()):
         touching[a].append(segment)
@@ -1145,7 +778,7 @@ def rupture_products(
     *,
     frame_dt_s: float,
     sw4_rigidity: Mapping[str, NDArray] | None = None,
-    prefilter: PrefilterLike | None = None,
+    prefilter: PrefilterSpec | None = None,
 ) -> RuptureProducts:
     """Compute everything the store's ``/rupture`` group holds.
 
@@ -1156,14 +789,14 @@ def rupture_products(
     georef : Sw4Georef
         SW4's georeference.
     frame_dt_s : float
-        The store's frame interval (s), the step of the slip frames.
+        The step of the slip frames (s).
     sw4_rigidity : Mapping[str, NDArray], optional
         SW4's model rigidity of each segment (`rigidity_sw4`), by name. Without
         it the moment rate uses the generator's rigidity and there is no
         ``sw4`` moment.
-    prefilter : PrefilterLike, optional
-        SW4's prefilter, lowpass or bandpass, applied to the moment rate at
-        the pulse interval, as SW4 filters an SRF's pulses.
+    prefilter : PrefilterSpec, optional
+        SW4's prefilter, applied to the moment rate at the pulse interval, as
+        SW4 filters an SRF's pulses.
 
     Returns
     -------
@@ -1173,7 +806,7 @@ def rupture_products(
     Raises
     ------
     ValueError
-        For a prefilter SW4 would refuse (`prefilter_moment_rate`).
+        For a prefilter SW4 would refuse (`sw4.filter.prefilter_moment_rate`).
     """
     times = slip_times(rupture, frame_dt_s)
     segments = {}
@@ -1206,15 +839,7 @@ def rupture_products(
         m0["sw4"] = seismic_moment(rupture, sw4_rigidity)
     moment_time, rate = moment_rate(rupture, sw4_rigidity or generator)
     if prefilter is not None and moment_time.size > 1:
-        moment_time, rate = prefilter_moment_rate(
-            moment_time,
-            rate,
-            fc_hz=prefilter.fc2_hz,
-            order=prefilter.order,
-            passes=prefilter.passes,
-            kind=prefilter.kind,
-            fc1_hz=prefilter.fc1_hz,
-        )
+        moment_time, rate = prefilter_moment_rate(moment_time, rate, prefilter)
     slip_max = max(
         (
             float(seg.slip_m[seg.occupied].max())

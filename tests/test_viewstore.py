@@ -1,16 +1,10 @@
-"""`ViewStore` reads stores through the inverse companding.
+"""`ViewStore` reads: planes against frames, ``read`` against ``expand`` of codes,
+values against the analytic magnitude (exact codes are ``test_prepare``'s)."""
 
-The store is written from the fake case by ``prepare``; exact codes are
-checked in ``test_prepare``, so here reads are checked against each other
-(planes against whole frames, decoded values against ``expand`` of the raw
-codes) and against the analytic magnitude within one code step.
-"""
-
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import analytic
-import fake_sw4
 import h5py
 import numpy as np
 import pytest
@@ -27,24 +21,9 @@ VOL1 = fmt.GRIDS_VOLUME.format(grid=0, level=1)
 
 
 @pytest.fixture(scope="module")
-def store_path(
-    fake_case: fake_sw4.FakeCase, tmp_path_factory: pytest.TempPathFactory
-) -> Path:
-    """The fake case with two levels and a slab over the whole depth (so level
-    0 is complete), at code step 1, without rupture."""
-    out = tmp_path_factory.mktemp("view") / "case.svs.h5"
-    pp.prepare(
-        fake_case.input_path,
-        fake_case.ssi_path,
-        out,
-        options=pp.PrepareOptions(
-            workers=1,
-            pyramid_max_values=8000,
-            slab_depth_m=1e9,
-            code_step=1,
-        ),
-    )
-    return out
+def store_path(make_store: Callable[..., pp.PrepareReport]) -> Path:
+    """The lossless two-level fake store, without rupture."""
+    return make_store().output
 
 
 @pytest.fixture
@@ -52,16 +31,6 @@ def store(store_path: Path) -> Iterator[ViewStore]:
     """A fresh reader of `store_path`."""
     with ViewStore(store_path) as reader:
         yield reader
-
-
-@pytest.fixture(scope="module")
-def magnitude() -> np.ndarray:
-    """The analytic (nt, ni, nj, nk) magnitude."""
-    i, j, k = np.indices((analytic.NI, analytic.NJ, analytic.NK))
-    x, y, z = analytic.node_xyz(i, j, k)
-    t = analytic.frame_times()[:, None, None, None]
-    v = analytic.velocity(t, x, y, z).astype(np.float32)
-    return np.sqrt((v * v).sum(axis=-1))
 
 
 def expected_plane(volume: np.ndarray, axis: Axis, index: int) -> np.ndarray:
@@ -96,10 +65,10 @@ def test_meta(store: ViewStore) -> None:
     assert store.frame_max().shape == (meta.frame_times_s.size,)
 
 
-def test_decoded_within_one_code_step(store: ViewStore, magnitude: np.ndarray) -> None:
+def test_decoded_within_one_code_step(store: ViewStore) -> None:
     """Level-0 values decode to the analytic magnitude within one code step."""
     got = store.volume(33, 0).astype(np.float64)
-    truth = magnitude[33].astype(np.float64)
+    truth = analytic.magnitude()[33].astype(np.float64)
     floor = store.vref * 10.0**-fmt.DECADES
     step = 10.0 ** ((fmt.DECADES + np.log10(store.vclip / store.vref)) / 254)
     above = (truth > floor * step) & (truth < store.vclip)
@@ -177,8 +146,7 @@ def test_peaks(store: ViewStore) -> None:
 
 def test_vs_planes(store: ViewStore) -> None:
     """Vs sections are oriented and within half a code; absent levels are None."""
-    i, j, k = np.indices((analytic.NI, analytic.NJ, analytic.NK))
-    x, y, z = analytic.node_xyz(i, j, k)
+    x, y, z = analytic.grid_xyz()
     got = store.vs_plane(Axis.Y, 9)
     attrs = store.vs_attrs()
     assert got is not None and attrs is not None
@@ -190,17 +158,17 @@ def test_vs_planes(store: ViewStore) -> None:
 
 
 def test_chunk_tables(store: ViewStore) -> None:
-    """Sampled and full checks agree with libhdf5."""
+    """The chunk tables agree with libhdf5."""
     assert store.check_chunk_tables() == []
-    assert store.check_chunk_tables(samples=None) == []
     table = store.chunk_table(VOL1)
     assert table.dtype == np.uint64 and table.shape[0] == analytic.frame_times().size
 
 
-def test_corrupt_chunk_table_is_reported(store_path: Path, tmp_path: Path) -> None:
+def test_corrupt_chunk_table_is_reported(
+    store_path: Path, copy_store: Callable[[Path], Path]
+) -> None:
     """A wrong offset or a wrong-shaped table is reported."""
-    copy = tmp_path / "c.svs.h5"
-    copy.write_bytes(store_path.read_bytes())
+    copy = copy_store(store_path)
     surface = fmt.SURFACE.format(level=0)
     with h5py.File(copy, "r+") as handle:
         table = handle[fmt.CHUNK_TABLE_PREFIX + VOL1]
@@ -210,15 +178,16 @@ def test_corrupt_chunk_table_is_reported(store_path: Path, tmp_path: Path) -> No
         del handle[fmt.CHUNK_TABLE_PREFIX + surface]
         handle[fmt.CHUNK_TABLE_PREFIX + surface] = np.zeros((2, 1, 2), "<u8")
     with ViewStore(copy) as store:
-        problems = store.check_chunk_tables(samples=None)
+        problems = store.check_chunk_tables()
     assert any(VOL1 in p and "differs" in p for p in problems)
     assert any(surface in p and "does not fit" in p for p in problems)
 
 
-def test_unreadable_version(store_path: Path, tmp_path: Path) -> None:
+def test_unreadable_version(
+    store_path: Path, copy_store: Callable[[Path], Path]
+) -> None:
     """A store of another format version is refused."""
-    copy = tmp_path / "v.svs.h5"
-    copy.write_bytes(store_path.read_bytes())
+    copy = copy_store(store_path)
     with h5py.File(copy, "r+") as handle:
         handle.attrs[fmt.ATTR_FORMAT_VERSION] = 1
     with pytest.raises(ValueError, match="format_version 1"):

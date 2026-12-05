@@ -18,7 +18,7 @@ FakeFactory = Callable[..., fake_sw4.FakeCase]
 def _expected(
     box: tuple[slice, slice, slice], frames: slice, component: int
 ) -> np.ndarray:
-    """The analytic velocity on a box of flat-grid nodes, (nf, ni', nj', nk')."""
+    """Return the analytic velocity on a box of flat-grid nodes, (nf, ni', nj', nk')."""
     i, j, k = (np.arange(n)[s] for n, s in zip((40, 36, 20), box, strict=True))
     x, y, z = analytic.node_xyz(*np.meshgrid(i, j, k, indexing="ij"))
     t = analytic.frame_times()[frames][:, None, None, None]
@@ -26,13 +26,12 @@ def _expected(
 
 
 def test_header(fake_case: fake_sw4.FakeCase) -> None:
-    """The header holds the fake case's grid, georeference and time step."""
+    """The header holds the fake case's grid and time step."""
     with SsiFile(fake_case.ssi_path) as ssi:
         assert ssi.header == SsiHeader(
             h_m=analytic.H_M,
             origin_m=analytic.ORIGIN_M,
             azimuth_deg=analytic.AZIMUTH_DEG,
-            lon_lat_origin=analytic.LON_LAT,
             solver_dt_s=analytic.SOLVER_DT_S,
             time_start_s=analytic.SOLVER_DT_S,
             shape=(analytic.NT, analytic.NI, analytic.NJ, analytic.NK),
@@ -53,7 +52,6 @@ def test_frame_times_follow_time_start() -> None:
         h_m=1.0,
         origin_m=(0.0, 0.0, 0.0),
         azimuth_deg=0.0,
-        lon_lat_origin=(0.0, 0.0),
         solver_dt_s=0.5,
         time_start_s=10.5,
         shape=(3, 1, 1, 1),
@@ -107,8 +105,7 @@ def test_double_precision_and_topography(make_fake_case: FakeFactory) -> None:
 
 
 def test_chunk_cache_can_evict(fake_case: fake_sw4.FakeCase) -> None:
-    """The cache has the requested size and a preemption weight below 1: with
-    w0 = 1, HDF5 2.0 keeps every partly read chunk and ignores the size."""
+    """The cache has the requested size and w0 < 1 (w0 = 1 never evicts in HDF5 2.0)."""
     with SsiFile(fake_case.ssi_path, chunk_cache_mb=8) as ssi:
         _, _, nbytes, w0 = ssi._handle.id.get_access_plist().get_cache()
     assert nbytes == 8 * 2**20
@@ -156,14 +153,12 @@ def test_missing_filter_is_explained(
 def test_undecodable_filter_is_explained(
     make_fake_case: FakeFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A filter that is present but fails to decode (e.g. the wrong ZFP word
-    size) fails at open with a message about the word size."""
+    """A filter that fails to decode (e.g. wrong ZFP word size) fails at open."""
     case = make_fake_case(zfp="accuracy")
 
     original = h5py.Dataset.__getitem__
 
     def broken(self: h5py.Dataset, key: object) -> object:
-        """Fail as HDF5 does when a filter cannot decode a wavefield chunk."""
         if isinstance(key, tuple) and len(key) == 4:
             raise OSError("Can't read data (filter returned failure during read)")
         return original(self, key)
@@ -193,7 +188,6 @@ def test_real_header(
             h_m=200.0,
             origin_m=(6000.0, 6000.0, 0.0),
             azimuth_deg=359.76569985,
-            lon_lat_origin=(172.38546185, -43.75865283),
             solver_dt_s=0.025,
             time_start_s=0.025,
             shape=(250, 161, 161, 71),
@@ -213,8 +207,7 @@ def test_real_header(
 def test_real_zfp_decodes_within_tolerance(
     real_output: Path, name: str, tolerance: float
 ) -> None:
-    """hdf5plugin decodes SW4's ZFP streams to within the accuracy SW4 asked for,
-    on mid-rupture frames across a chunk boundary."""
+    """hdf5plugin decodes SW4's ZFP streams within the requested accuracy."""
     frames = slice(50, 60)
     box = (slice(60, 100), slice(40, 64), slice(None))
     with (

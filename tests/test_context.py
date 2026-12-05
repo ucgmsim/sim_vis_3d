@@ -6,7 +6,6 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
-import fake_sw4
 import h5py
 import numpy as np
 import pytest
@@ -257,38 +256,26 @@ def _write_tables(directory: Path, frame: ctx.StoreFrame) -> None:
 
 @pytest.fixture(scope="module")
 def stores(
-    make_fake_case: Callable[..., fake_sw4.FakeCase],
+    make_store: Callable[..., pp.PrepareReport],
     tmp_path_factory: pytest.TempPathFactory,
 ) -> dict[str, Path]:
     """A flat and a curvilinear store, and context tables around them."""
-    root = tmp_path_factory.mktemp("context")
-    options = pp.PrepareOptions(workers=1, pyramid_max_values=8000)
-    out = {"flat": root / "flat.svs.h5", "topo": root / "topo.svs.h5"}
-    for name, case in (
-        ("flat", make_fake_case()),
-        ("topo", make_fake_case(topography=True)),
-    ):
-        pp.prepare(case.input_path, case.ssi_path, out[name], options=options)
-    tables = root / "tables"
-    tables.mkdir()
+    out = {
+        "flat": make_store().output,
+        "topo": make_store({"topography": True}).output,
+        "tables": tmp_path_factory.mktemp("tables"),
+    }
     with h5py.File(out["flat"], "r") as file:
-        _write_tables(tables, ctx.StoreFrame.from_file(file))
-    return out | {"tables": tables}
-
-
-def _copy(stores: dict[str, Path], name: str, tmp_path: Path) -> Path:
-    """A writable copy of one of the stores."""
-    path = tmp_path / f"{name}.svs.h5"
-    shutil.copy(stores[name], path)
-    return path
+        _write_tables(out["tables"], ctx.StoreFrame.from_file(file))
+    return out
 
 
 @pytest.mark.parametrize("name", ["flat", "topo"])
 def test_add_context_validates_and_reads_back(
-    stores: dict[str, Path], name: str, tmp_path: Path
+    stores: dict[str, Path], name: str, copy_store: Callable[[Path], Path]
 ) -> None:
     """A store with /context validates; the group holds the clipped tables."""
-    path = _copy(stores, name, tmp_path)
+    path = copy_store(stores[name])
     assert schema.validate_store(path) == []  # without context
     counts = ctx.add_context(path, stores["tables"])
     assert counts == {
@@ -328,9 +315,11 @@ def test_add_context_validates_and_reads_back(
         assert xy[:, 0].min() >= xmin - 1e-6 and xy[:, 0].max() <= xmax + 1e-6
 
 
-def test_refresh_without_basins(stores: dict[str, Path], tmp_path: Path) -> None:
+def test_refresh_without_basins(
+    stores: dict[str, Path], copy_store: Callable[[Path], Path]
+) -> None:
     """A refresh with ``basins=False`` replaces the group, without basins."""
-    path = _copy(stores, "flat", tmp_path)
+    path = copy_store(stores["flat"])
     ctx.add_context(path, stores["tables"])
     ctx.add_context(path, stores["tables"], basins=False)
     assert schema.validate_store(path) == []
@@ -340,10 +329,10 @@ def test_refresh_without_basins(stores: dict[str, Path], tmp_path: Path) -> None
 
 
 def test_interrupted_write_leaves_old_group(
-    stores: dict[str, Path], tmp_path: Path
+    stores: dict[str, Path], copy_store: Callable[[Path], Path]
 ) -> None:
     """A failure while building the new group keeps the old one intact."""
-    path = _copy(stores, "flat", tmp_path)
+    path = copy_store(stores["flat"])
     ctx.add_context(path, stores["tables"])
     with h5py.File(path, "r") as file:
         before = ctx.read_context(file)
@@ -362,9 +351,11 @@ def test_interrupted_write_leaves_old_group(
     assert schema.validate_store(path) == []
 
 
-def test_validator_catches_bad_context(stores: dict[str, Path], tmp_path: Path) -> None:
+def test_validator_catches_bad_context(
+    stores: dict[str, Path], copy_store: Callable[[Path], Path]
+) -> None:
     """Broken offsets, kinds and partial line kinds are reported."""
-    path = _copy(stores, "flat", tmp_path)
+    path = copy_store(stores["flat"])
     ctx.add_context(path, stores["tables"])
     with h5py.File(path, "r+") as file:
         offsets = file[fmt.PLACE_NAME_OFFSETS]
@@ -383,10 +374,12 @@ def test_missing_tables_raise(tmp_path: Path) -> None:
         ctx.check_context_dir(tmp_path)
 
 
-def test_cli_context_command(stores: dict[str, Path], tmp_path: Path) -> None:
+def test_cli_context_command(
+    stores: dict[str, Path], copy_store: Callable[[Path], Path]
+) -> None:
     """``sim-vis-3d context`` adds the group; ``info`` reports it; a refresh
     without basins replaces it."""
-    path = _copy(stores, "topo", tmp_path)
+    path = copy_store(stores["topo"])
     runner = CliRunner()
     result = runner.invoke(
         app, ["context", str(path), "--context-dir", str(stores["tables"])]
