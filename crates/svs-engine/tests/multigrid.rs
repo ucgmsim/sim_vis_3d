@@ -1,10 +1,11 @@
-//! The engine on a multi-grid store with a slab (`SyntheticStore::stacked`: a
-//! 200 m grid, level 0 for k < 12 of 20, over a 400 m grid of 8 layers on a shifted
-//! lateral window): planes split into one piece per part meeting at the part boundaries;
-//! a depth cut just above / below the interface samples the grid that owns that depth; no
-//! request for level 0 below the slab; the lower grid is not requested when cut away or
-//! not visible; and (GPU, both adapters) the pieces of a side face leave no background
-//! pixel between them, flat and with relief.
+//! The engine on the multi-grid fixture store (`fake_multigrid`: a curvilinear 200 m
+//! grid over a hill, level 0 for k < 4 of 6, over a 400 m grid of 4 layers and an 800 m
+//! grid of 4 layers on a shifted lateral window; scene layers 0-5, 6-9 and 10-13):
+//! planes split into one piece per part meeting at the part boundaries; a depth cut just
+//! above / below the first interface samples the grid that owns that depth; no request
+//! for level 0 below the slab; the lower grids are not requested when cut away or not
+//! visible; and (GPU, both adapters) the pieces of a side face leave no background pixel
+//! between them.
 
 mod common;
 
@@ -16,37 +17,43 @@ use svs_engine::{PlaneKind, Source, plan};
 use svs_session::{
     CameraPatch, Command, CutSide, DisplayPatch, LayersPatch, SliceLayer, SlicePosition, ViewState,
 };
-use svs_store::SyntheticStore;
+use svs_store::SceneStore;
 
-const SLAB: f64 = 11.5;
-const INTERFACE: f64 = 19.0;
+/// Scene k of grid 0's slab boundary and of the two grid interfaces.
+const SLAB: f64 = 3.5;
+const INTERFACES: [f64; 2] = [5.0, 9.0];
+/// The last scene layer.
+const BOTTOM: f64 = 13.0;
 
 #[test]
 fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
-    let scene = svs_store::scene_info(&SyntheticStore::stacked());
-    assert_eq!(scene.grid.shape, [40, 36, 28]);
+    let scene = svs_store::scene_info(&*multigrid());
+    assert_eq!(scene.grid.shape, [41, 37, 14]);
     let state = ViewState::initial(&scene);
     // Close enough for level 0 everywhere it exists.
     let p = plan(&scene, &state, [4000, 3000]);
     for face in ["face:i_lo", "face:j_lo"] {
         let pieces: Vec<_> = p.planes.iter().filter(|pl| pl.label() == face).collect();
         let summary: Vec<_> = pieces.iter().map(|pl| (pl.grid, pl.level, pl.k_range)).collect();
-        assert_eq!(pieces.len(), 3, "{face}: {summary:?}");
+        assert_eq!(pieces.len(), 4, "{face}: {summary:?}");
         assert_eq!(summary[0], (0, 0, [0.0, SLAB]), "{face}");
-        assert_eq!(summary[1], (0, 1, [SLAB, INTERFACE]), "{face}");
-        assert_eq!(summary[2], (1, 0, [INTERFACE, 27.0]), "{face}");
-        // Level 0 of each grid is a plane request; grid 0's level 1 is its coarsest,
+        assert_eq!(summary[1], (0, 1, [SLAB, INTERFACES[0]]), "{face}");
+        assert_eq!(summary[2], (1, 0, [INTERFACES[0], INTERFACES[1]]), "{face}");
+        assert_eq!(summary[3], (2, 0, [INTERFACES[1], BOTTOM]), "{face}");
+        // Level 0 of grid 0 is a plane request; grid 0's level 1 is its coarsest,
         // sampled from the resident volume.
         assert!(matches!(pieces[0].source, Some(Source::Plane { .. })), "{face}");
         assert_eq!(pieces[1].source, None, "{face}");
-        assert!(matches!(pieces[2].source, None | Some(Source::Plane { .. })), "{face}");
+        for p in &pieces[2..] {
+            assert!(matches!(p.source, None | Some(Source::Plane { .. })), "{face}");
+        }
     }
     // The top face is the surface; one piece.
     let top: Vec<_> = p.planes.iter().filter(|pl| pl.label() == "face:top").collect();
     assert_eq!(top.len(), 1);
     assert!(top[0].surface && top[0].source == Some(Source::Surface { crop: None }));
-    // Both grids' coarsest volumes are wanted (grid 1 has one level).
-    assert_eq!(p.volumes[1..], [(1, 0)]);
+    // Every grid's coarsest volume is wanted (the lower grids have one level).
+    assert_eq!(p.volumes[1..], [(1, 0), (2, 0)]);
     let keys = p.keys(0);
     assert!(keys.iter().any(|k| k.grid == 1 && k.source == Source::Volume));
 
@@ -54,14 +61,14 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
     let far = plan(&scene, &state, [16, 12]);
     let j: Vec<_> = far.planes.iter().filter(|pl| pl.label() == "face:j_lo").collect();
     assert!(
-        j.len() <= 2,
+        j.len() <= 3,
         "{:?}",
         j.iter().map(|p| (p.grid, p.level, p.k_range)).collect::<Vec<_>>()
     );
     assert_eq!(j[0].grid, 0);
     assert_eq!(j[0].k_range[0], 0.0);
     let last = j.last().unwrap();
-    assert_eq!(last.k_range[1], 27.0);
+    assert_eq!(last.k_range[1], BOTTOM);
     for w in j.windows(2) {
         assert_eq!(w[0].k_range[1], w[1].k_range[0]);
     }
@@ -73,11 +80,11 @@ fn cut(e: &svs_engine::Engine, side: CutSide, km: f64) {
 
 #[test]
 fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
-    let store = Counting::stacked();
+    let store = Counting::multigrid();
     let e = engine(store.clone(), None, options(3, [4000, 3000]));
-    // 3.79 km: grid 0's last layer (the interface at 3.8 km belongs to grid 0).
-    cut(&e, CutSide::Lo, 3.79);
-    assert_eq!(e.snapshot().state.block.cuts[2][0], 19);
+    // 0.99 km: grid 0's last layer (the interface at 1 km belongs to grid 0).
+    cut(&e, CutSide::Lo, 0.99);
+    assert_eq!(e.snapshot().state.block.cuts[2][0], 5);
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
     let top: Vec<_> = p.planes.iter().filter(|pl| pl.label() == "face:top").collect();
@@ -87,16 +94,16 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
     assert_eq!(top[0].source, None);
     assert!(store.calls().iter().all(|c| !matches!(c.kind, Kind::Plane(Axis::Z, _))));
 
-    // 3.81 km: owned by grid 1 (its first layer, k = 0 at 4.2 km).
+    // 1.01 km: owned by grid 1 (its first layer, k = 0 at 1.4 km).
     store.clear();
-    cut(&e, CutSide::Lo, 3.81);
-    assert_eq!(e.snapshot().state.block.cuts[2][0], 20);
+    cut(&e, CutSide::Lo, 1.01);
+    assert_eq!(e.snapshot().state.block.cuts[2][0], 6);
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
     let top: Vec<_> = p.planes.iter().filter(|pl| pl.label() == "face:top").collect();
     assert_eq!(top.len(), 1);
     assert_eq!((top[0].grid, top[0].level), (1, 0));
-    assert_eq!(top[0].k_range, [20.0, 20.0]);
+    assert_eq!(top[0].k_range, [6.0, 6.0]);
     // Grid 1 has one level: drawn from its (resident) volume.
     assert_eq!(top[0].source, None);
     let keys = p.keys(e.snapshot().state.time.frame);
@@ -116,13 +123,13 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
 
 #[test]
 fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
-    let store = Counting::stacked();
+    let store = Counting::multigrid();
     let e = engine(store.clone(), None, options(3, [4000, 3000]));
     let views = [
         // The block as it opens, a depth cut inside the slab and one below it.
         vec![],
+        vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(2) }],
         vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(5) }],
-        vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(15) }],
         vec![Command::SetDisplay {
             display: DisplayPatch { face_layer: Some(SliceLayer::Vs), ..Default::default() },
         }],
@@ -136,14 +143,14 @@ fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
     for c in &calls {
         if c.grid == 0 && c.level == 0 {
             match c.kind {
-                Kind::Plane(Axis::Z, k) => assert!(k < 12, "level 0 below the slab: {c:?}"),
+                Kind::Plane(Axis::Z, k) => assert!(k < 4, "level 0 below the slab: {c:?}"),
                 Kind::Plane(..) | Kind::Surface => {}
                 _ => panic!("no level-0 volume or static: {c:?}"),
             }
         }
     }
 
-    // The lower grid cut away (depth hi at 2 km): no grid-1 request.
+    // The lower grids cut away (depth hi at 0.5 km): no grid-1 or grid-2 request.
     submit(
         &e,
         vec![
@@ -153,14 +160,14 @@ fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
             },
         ],
     );
-    cut(&e, CutSide::Hi, 2.0);
+    cut(&e, CutSide::Hi, 0.5);
     tick_until_ready(&e);
     store.clear();
     submit(&e, vec![Command::SetFrame { frame: 3 }]);
     tick_until_ready(&e);
     let calls = store.calls();
     assert!(!calls.is_empty());
-    assert!(calls.iter().all(|c| c.grid == 0), "grid 1 cut away: {calls:?}");
+    assert!(calls.iter().all(|c| c.grid == 0), "lower grids cut away: {calls:?}");
     assert_eq!(e.current_plan().unwrap().volumes.len(), 1);
 
     // Uncut, seen from straight above: only the top face, no grid-1 request.
@@ -178,7 +185,7 @@ fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
     submit(&e, vec![Command::SetFrame { frame: 5 }]);
     tick_until_ready(&e);
     let calls = store.calls();
-    assert!(calls.iter().all(|c| c.grid == 0), "grid 1 not visible: {calls:?}");
+    assert!(calls.iter().all(|c| c.grid == 0), "lower grids not visible: {calls:?}");
 }
 
 /// Pixel of a world point (true km) under the screenshot's camera.
@@ -189,18 +196,20 @@ fn pixel(cam: &svs_core::Camera, size: [u32; 2], p: DVec3) -> [f64; 2] {
     [(x + 1.0) / 2.0 * f64::from(size[0]), (1.0 - y) / 2.0 * f64::from(size[1])]
 }
 
-/// The west face seen face-on from the west with an orthographic camera: the pixels, the
-/// camera, the size, the checked rect `[c0, c1, r0, r1]` and the face's x.
+/// The west face seen face-on from the west with an orthographic camera centred at depth
+/// `centre_km`, `height_km` tall: the pixels, the camera, the size, the checked rect
+/// `[c0, c1, r0, r1]` (from 0.3 km down to the bottom, clamped to the image) and the
+/// face's x.
 fn west_face(
-    store: SyntheticStore,
     layer: SliceLayer,
+    centre_km: f64,
+    height_km: f64,
 ) -> (Vec<u8>, svs_core::Camera, [u32; 2], [usize; 4], f64) {
-    let counting = Counting::new(store);
-    let e = engine(counting, Some(gpu()), options(2, [400, 400]));
+    let e = engine(Counting::multigrid(), Some(gpu()), options(2, [400, 400]));
     let g = e.scene().grid;
     let (y0, y1) = (g.node_world_km([0, 0, 0]).y, g.node_world_km([g.shape[0] - 1, 0, 0]).y);
     let x0 = g.node_world_km([0, 0, 0]).x;
-    let bottom_km = -7.0;
+    let bottom_km = -e.scene().grids.last().unwrap().depth_bottom_m / 1000.0;
     submit(
         &e,
         vec![
@@ -218,11 +227,11 @@ fn west_face(
             },
             Command::SetCamera {
                 camera: CameraPatch {
-                    target_km: Some([x0, 0.5 * (y0 + y1), -3.5]),
+                    target_km: Some([x0, 0.5 * (y0 + y1), -centre_km]),
                     yaw_deg: Some(-90.0),
                     pitch_deg: Some(0.0),
                     distance_km: Some(30.0),
-                    projection: Some(Projection::Orthographic { height_km: 9.0 }),
+                    projection: Some(Projection::Orthographic { height_km }),
                     vertical_exaggeration: Some(1.0),
                 },
             },
@@ -237,21 +246,24 @@ fn west_face(
         rec.plan.planes.iter().filter(|p| p.kind == PlaneKind::Face(svs_engine::Face::JLo)).count();
     assert_eq!(
         pieces,
-        3,
+        4,
         "{:?}",
         rec.plan.planes.iter().map(|p| (p.label(), p.grid, p.level)).collect::<Vec<_>>()
     );
-    let a = pixel(&rec.camera, size, DVec3::new(x0, y0, -1.0));
+    let a = pixel(&rec.camera, size, DVec3::new(x0, y0, -0.3));
     let b = pixel(&rec.camera, size, DVec3::new(x0, y1, bottom_km + 0.05));
-    let (c0, c1) = (a[0].min(b[0]).ceil() as usize + 3, a[0].max(b[0]).floor() as usize - 3);
-    let (r0, r1) = (a[1].min(b[1]).ceil() as usize + 3, a[1].max(b[1]).floor() as usize - 3);
+    let clamp = |lo: f64, hi: f64, n: u32| {
+        ((lo.ceil().max(0.0) as usize) + 3, (hi.floor() as usize).min(n as usize - 1) - 3)
+    };
+    let (c0, c1) = clamp(a[0].min(b[0]), a[0].max(b[0]), size[0]);
+    let (r0, r1) = clamp(a[1].min(b[1]), a[1].max(b[1]), size[1]);
     assert!(c1 > c0 + 100 && r1 > r0 + 100, "face rect {a:?} {b:?}");
     (rgba, rec.camera.clone(), size, [c0, c1, r0, r1], x0)
 }
 
-/// Background pixels inside the west face (true-depth rows `[z_top, z_bottom]` km).
-fn gaps_in_west_face(store: SyntheticStore, layer: SliceLayer) -> (usize, usize) {
-    let (rgba, camera, size, [c0, c1, r0, r1], x0) = west_face(store, layer);
+/// Background pixels inside the west face, the whole face in view.
+fn gaps_in_west_face(layer: SliceLayer) -> (usize, usize) {
+    let (rgba, camera, size, [c0, c1, r0, r1], x0) = west_face(layer, 2.9, 6.6);
     let y0 = 0.0;
     let bg = svs_render::BACKGROUND_RGB;
     let mut gaps = 0;
@@ -263,39 +275,38 @@ fn gaps_in_west_face(store: SyntheticStore, layer: SliceLayer) -> (usize, usize)
             }
         }
     }
-    // The boundaries' rows are inside the checked rect.
-    for z in [-2.3, -3.8] {
+    // The boundaries' rows (slab, then the two interfaces) are inside the checked rect.
+    for z in [-slab_depth_km(), -1.0, -2.6] {
         let p = pixel(&camera, size, DVec3::new(x0, y0, z));
         assert!(p[1] > r0 as f64 + 2.0 && p[1] < r1 as f64 - 2.0, "boundary row {p:?}");
     }
     (gaps, (r1 - r0 + 1) * (c1 - c0 + 1))
 }
 
-#[test]
-fn pieces_leave_no_gap_at_the_slab_and_grid_interfaces_flat() {
-    for layer in [SliceLayer::Vs, SliceLayer::Wave] {
-        let (gaps, n) = gaps_in_west_face(SyntheticStore::stacked(), layer);
-        assert_eq!(gaps, 0, "{layer:?}: {gaps} background pixels of {n}");
-    }
+/// Mean depth (km) of grid 0's slab boundary, halfway between layers 3 and 4.
+fn slab_depth_km() -> f64 {
+    let store = multigrid();
+    let d = &store.meta().grids[0].layer_depth_m;
+    0.5 * (d[3] + d[4]) / 1000.0
 }
 
 #[test]
-fn pieces_leave_no_gap_at_the_slab_and_grid_interfaces_with_relief() {
-    let (gaps, n) =
-        gaps_in_west_face(SyntheticStore::stacked().with_hill(100.0, 600.0), SliceLayer::Vs);
-    assert_eq!(gaps, 0, "{gaps} background pixels of {n}");
+fn pieces_leave_no_gap_at_the_slab_and_grid_interfaces() {
+    for layer in [SliceLayer::Vs, SliceLayer::Wave] {
+        let (gaps, n) = gaps_in_west_face(layer);
+        assert_eq!(gaps, 0, "{layer:?}: {gaps} background pixels of {n}");
+    }
 }
 
 /// No colour step where the level-0 slab meets the level-1 rest. Both pieces draw
 /// level 1 with the slab's lateral detail faded out over one coarse cell, so no single
 /// pixel row across the boundary changes colour more than rows a little away from it (a
-/// step concentrates the whole difference in one row; the fade spreads it over ~9 rows
-/// here).
+/// step concentrates the whole difference in one row; the fade spreads it over many rows
+/// at this zoom).
 #[test]
 fn slab_boundary_shows_no_colour_step() {
-    let (rgba, camera, size, [c0, c1, r0, r1], x0) =
-        west_face(SyntheticStore::stacked(), SliceLayer::Wave);
-    let rb = pixel(&camera, size, DVec3::new(x0, 0.0, -2.3))[1].round() as usize;
+    let (rgba, camera, size, [c0, c1, r0, r1], x0) = west_face(SliceLayer::Wave, 0.7, 3.0);
+    let rb = pixel(&camera, size, DVec3::new(x0, 0.0, -slab_depth_km()))[1].round() as usize;
     assert!(rb > r0 + 40 && rb + 40 < r1);
     // Mean colour change between rows r and r + 1 over the face's columns.
     let jump = |r: usize| {

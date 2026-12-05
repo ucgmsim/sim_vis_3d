@@ -1,22 +1,38 @@
-//! Shared fixtures: a counting (and optionally gated) store wrapper, engine construction
-//! and polling helpers.
+//! Shared fixtures: the fixture stores, a counting (and optionally gated) store wrapper,
+//! engine construction and polling helpers.
 
 #![allow(dead_code)]
 
 #[path = "../../../svs-render/tests/common/watchdog.rs"]
 pub(crate) mod watchdog;
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use svs_core::{Axis, RuptureData};
 use svs_engine::{Budgets, Engine, EngineOptions};
 use svs_render::GpuContext;
 use svs_session::{Command, CommandBatch, Origin};
-use svs_store::{
-    CostEstimate, Crop, SceneStore, StaticField, StoreMeta, SyntheticStore, TexFrame,
-    synthetic::SyntheticParams,
-};
+use svs_store::{Crop, Hdf5Store, SceneStore, StaticField, StoreMeta, TexFrame};
+
+/// `testdata/stores/fake_single.svs.h5` (one 40 x 36 x 20 grid at 200 m, 60 frames, a
+/// level-0 slab of 16 layers), opened once per test binary.
+pub(crate) fn single() -> Arc<Hdf5Store> {
+    static S: OnceLock<Arc<Hdf5Store>> = OnceLock::new();
+    S.get_or_init(|| open("fake_single")).clone()
+}
+
+/// `testdata/stores/fake_multigrid.svs.h5` (a curvilinear top grid over a hill with a
+/// slab, above two Cartesian grids), opened once per test binary.
+pub(crate) fn multigrid() -> Arc<Hdf5Store> {
+    static S: OnceLock<Arc<Hdf5Store>> = OnceLock::new();
+    S.get_or_init(|| open("fake_multigrid")).clone()
+}
+
+fn open(name: &str) -> Arc<Hdf5Store> {
+    let p = format!("{}/../../testdata/stores/{name}.svs.h5", env!("CARGO_MANIFEST_DIR"));
+    Arc::new(Hdf5Store::open(std::path::Path::new(&p)).unwrap_or_else(|e| panic!("{p}: {e}")))
+}
 
 /// One store call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +57,7 @@ pub(crate) struct Call {
 
 /// Wraps a store, recording every data call and optionally blocking them until opened.
 pub(crate) struct Counting {
-    pub inner: SyntheticStore,
+    pub inner: Arc<Hdf5Store>,
     /// The inner store's meta, or a copy with a coarser `volume_finest_level`.
     meta: StoreMeta,
     pub calls: Mutex<Vec<Call>>,
@@ -55,12 +71,12 @@ pub(crate) struct Counting {
 }
 
 impl Counting {
-    pub(crate) fn new(inner: SyntheticStore) -> Arc<Self> {
+    pub(crate) fn new(inner: Arc<Hdf5Store>) -> Arc<Self> {
         let meta = inner.meta().clone();
         Self::with_meta(inner, meta)
     }
 
-    fn with_meta(inner: SyntheticStore, meta: StoreMeta) -> Arc<Self> {
+    fn with_meta(inner: Arc<Hdf5Store>, meta: StoreMeta) -> Arc<Self> {
         Arc::new(Counting {
             meta,
             inner,
@@ -73,19 +89,16 @@ impl Counting {
         })
     }
 
-    pub(crate) fn analytic() -> Arc<Self> {
-        Self::new(SyntheticStore::analytic())
+    /// `fake_single`.
+    pub(crate) fn single() -> Arc<Self> {
+        Self::new(single())
     }
 
-    /// A store with `nt` frames (the analytic grid).
-    pub(crate) fn with_frames(nt: usize) -> Arc<Self> {
-        Self::new(SyntheticStore::new(SyntheticParams { nt, ..Default::default() }))
-    }
-
-    /// The analytic store with no volume (nor peak, nor Vs) below level `n`: such
-    /// reads fail as `Absent`, as `Hdf5Store`'s do, and are recorded like the others.
+    /// `fake_single` with no volume (nor peak, nor Vs) below level `n`, its slab
+    /// included: such reads fail as `Absent`, as `Hdf5Store`'s do, and are recorded like
+    /// the others.
     pub(crate) fn with_volume_finest_level(n: u8) -> Arc<Self> {
-        let inner = SyntheticStore::analytic();
+        let inner = single();
         let mut meta = inner.meta().clone();
         meta.volume_finest_level = n;
         meta.grids[0].volume_finest_level = n;
@@ -93,12 +106,14 @@ impl Counting {
         Self::with_meta(inner, meta)
     }
 
+    /// Whether this fake hides grid `grid`'s `level` (only levels of grid 0 below a
+    /// raised `volume_finest_level`, the slab included).
+    fn hidden(&self, grid: u8, level: u8) -> bool {
+        grid == 0 && level < self.meta.volume_finest_level && self.meta.grids[0].level0_nk == 0
+    }
+
     fn absent(&self, grid: u8, level: u8) -> svs_store::Result<()> {
-        // Only grid 0's levels this fake hides (the inner store answers for its own).
-        if grid == 0
-            && level < self.meta.volume_finest_level
-            && self.inner.meta().volume_finest_level < self.meta.volume_finest_level
-        {
+        if self.hidden(grid, level) {
             return Err(svs_store::StoreError::Absent(format!("volume level {level}")));
         }
         Ok(())
@@ -121,9 +136,9 @@ impl Counting {
         self.gate_cv.notify_all();
     }
 
-    /// The two-grid synthetic store with a slab (`SyntheticStore::stacked`).
-    pub(crate) fn stacked() -> Arc<Self> {
-        Self::new(SyntheticStore::stacked())
+    /// `fake_multigrid`.
+    pub(crate) fn multigrid() -> Arc<Self> {
+        Self::new(multigrid())
     }
 
     fn record(&self, grid: u8, kind: Kind, level: u8, frame: usize, crop: Option<Crop>) {
@@ -168,12 +183,11 @@ impl SceneStore for Counting {
     fn rupture(&self) -> Option<&RuptureData> {
         self.inner.rupture()
     }
-    fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3] {
-        if grid == 0 && level < self.meta.volume_finest_level {
-            [0; 3]
-        } else {
-            self.inner.grid_level_shape(grid, level)
-        }
+    fn topography(&self) -> Option<Arc<svs_core::Topography>> {
+        self.inner.topography()
+    }
+    fn context(&self) -> Option<Arc<svs_core::Context>> {
+        self.inner.context()
     }
     fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> svs_store::Result<TexFrame> {
         self.record(grid, Kind::Frame, level, frame, None);
@@ -202,9 +216,6 @@ impl SceneStore for Counting {
         self.record(grid, Kind::Static(what), level, 0, None);
         self.absent(grid, level)?;
         self.inner.read_grid_static(grid, what, level)
-    }
-    fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
-        self.inner.grid_decode_cost(grid, level)
     }
     fn lateral_chunk(&self, _grid: u8, _level: u8, _surface: bool) -> Option<[usize; 2]> {
         *self.chunk.lock().unwrap()

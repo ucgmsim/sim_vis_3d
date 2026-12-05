@@ -47,7 +47,7 @@ impl Drop for Deadline {
 #[should_panic(expected = "deliberate failure")]
 fn a_failing_assertion_fails_promptly_with_a_blocked_worker() {
     let _deadline = Deadline::new(Duration::from_secs(20));
-    let store = Counting::analytic();
+    let store = Counting::single();
     let e = engine(store.clone(), Some(gpu()), options(2, [320, 200]));
     tick_until_ready(&e);
     store.set_open(false);
@@ -69,7 +69,7 @@ fn engines_failing_side_by_side_all_finish() {
     let handles: Vec<_> = (0..4)
         .map(|_| {
             std::thread::spawn(|| {
-                let store = Counting::analytic();
+                let store = Counting::single();
                 let e = engine(store, Some(gpu()), options(2, [160, 100]));
                 tick_until_ready(&e);
                 panic!("deliberate failure");

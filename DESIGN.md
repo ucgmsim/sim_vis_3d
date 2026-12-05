@@ -193,8 +193,9 @@ being drawn. Vulkan is forced on Linux.
 
 - `svs-store`: the `SceneStore` trait (grid-indexed reads of frames, planes, lateral crops,
   statics, the surface, rupture, relief, context, decode cost), `Hdf5Store` (mmap, chunk
-  tables read lazily and bounds-checked on first use, parallel zstd and predictor undo) and
-  `SyntheticStore` (the analytic field of `tests/analytic.py`).
+  tables read lazily and bounds-checked on first use, parallel zstd and predictor undo).
+  Its tests and those of the crates above it read the two fixture stores in
+  `testdata/stores`.
 - `svs-engine`: residency, levels of detail, decode-ahead, playback and screenshots.
 - `svs-render`: plane quads textured with R8 codes, decoded by the inverse companding in the
   shader, then the normaliser and LUT; relief, rupture, overlays, CPU ray marching for hover.
@@ -246,8 +247,8 @@ on every route but `/health`, and a discovery file under `$XDG_RUNTIME_DIR/sim-v
 - **Rust** (`cargo test --workspace`): unit tests, the fixtures against their
   sidecars, the reducer, the API on a headless server, golden screenshots on lavapipe.
 - `scripts/ci.sh` (in `nix develop '.#ci'`) runs the contract checks, `cargo fmt --check`,
-  clippy with `-D warnings` and the Rust tests. `scripts/gui-smoke.sh` drives `svs view
-  --synthetic` under Xvfb. Heavy jobs (real conversions, real-case tests) go through
+  clippy with `-D warnings` and the Rust tests. `scripts/gui-smoke.sh` drives `svs view` on
+  `testdata/stores/fake_multigrid.svs.h5` under Xvfb. Heavy jobs (real conversions, real-case tests) go through
   `scripts/heavy`, a machine-wide lock.
 
 ## 8. Toolchain

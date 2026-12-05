@@ -1,5 +1,5 @@
 //! In-process integration tests of the agent API on an ephemeral port over the
-//! analytic `SyntheticStore`, driven by a blocking ureq client.
+//! `fake_single` fixture store, driven by a blocking ureq client.
 
 use serde_json::{Value, json};
 
@@ -9,7 +9,13 @@ use std::time::Duration;
 use svs_engine::{Budgets, Engine, EngineOptions};
 use svs_render::overlay::OverlayFlags;
 use svs_server::{RunningServer, ServerOptions, TokenMode};
-use svs_store::SyntheticStore;
+use svs_store::Hdf5Store;
+
+/// `testdata/stores/fake_single.svs.h5` (with a rupture and a small context).
+fn fixture() -> Arc<Hdf5Store> {
+    let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/stores/fake_single.svs.h5");
+    Arc::new(Hdf5Store::open(std::path::Path::new(p)).expect("fixture store"))
+}
 
 struct Harness {
     rt: tokio::runtime::Runtime,
@@ -28,12 +34,8 @@ fn start(with_gpu: bool, name: &str) -> Harness {
         auto_tick: Some(Duration::from_millis(5)),
         ..EngineOptions::default()
     };
-    let engine = Engine::start(
-        Arc::new(SyntheticStore::analytic()),
-        with_gpu.then(svs_render::GpuContext::for_tests),
-        opts,
-    )
-    .expect("engine");
+    let engine = Engine::start(fixture(), with_gpu.then(svs_render::GpuContext::for_tests), opts)
+        .expect("engine");
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -313,7 +315,7 @@ fn discovery_file_lifecycle() {
 #[test]
 fn generated_tokens_are_random_128_bit() {
     let engine = Engine::start(
-        Arc::new(SyntheticStore::analytic()),
+        fixture(),
         None,
         EngineOptions { auto_tick: None, ..EngineOptions::default() },
     )
@@ -340,22 +342,17 @@ fn generated_tokens_are_random_128_bit() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `/info` carries the context counts and attribution; absent without context.
+/// `/info` carries the context counts and attribution.
 #[test]
 fn info_reports_the_context() {
     let opts = EngineOptions { viewport: [64, 48], ..EngineOptions::default() };
-    let engine =
-        Engine::start(Arc::new(SyntheticStore::analytic().with_context()), None, opts).unwrap();
+    let engine = Engine::start(fixture(), None, opts).unwrap();
     let info = serde_json::to_value(svs_server::info_of(&engine)).unwrap();
     let c = &info["context"];
-    assert_eq!(c["towns"], 4);
+    assert_eq!(c["towns"], 2);
     assert_eq!(c["stations"], 1);
     assert_eq!(c["lines"]["lake"], 1);
     assert_eq!(c["basin_names"], json!(["Wanaka"]));
-    assert!(c["attribution"].as_str().unwrap().contains("Synthetic"));
+    assert!(c["attribution"].as_str().unwrap().contains("OpenStreetMap"));
     engine.shutdown();
-    let plain = Engine::start(Arc::new(SyntheticStore::analytic()), None, EngineOptions::default())
-        .unwrap();
-    assert!(serde_json::to_value(svs_server::info_of(&plain)).unwrap().get("context").is_none());
-    plain.shutdown();
 }

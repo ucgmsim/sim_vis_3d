@@ -1,6 +1,6 @@
-//! `Hdf5Store` and `SyntheticStore` on multi-grid stores: every grid of
-//! `fake_multigrid` and of the real `.scratch/stores/rch_allgrids.svs.h5` (skipped when
-//! absent) against the Python reference reader, and the synthetic stack.
+//! `Hdf5Store` on multi-grid stores: every grid of `fake_multigrid` and of the real
+//! `.scratch/stores/rch_allgrids.svs.h5` (skipped when absent) against the Python
+//! reference reader, and the fixture's stack.
 
 mod common;
 
@@ -8,25 +8,26 @@ use common::*;
 use serde_json::Value;
 use std::path::Path;
 use svs_core::{Axis, stack};
-use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError, SyntheticStore};
+use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError};
 
 #[test]
-fn synthetic_stacked_store() {
-    let s = SyntheticStore::stacked();
+fn multigrid_fixture_stack() {
+    let s = Hdf5Store::open(&fixture("fake_multigrid")).unwrap();
     let m = s.meta();
-    assert_eq!(m.grids.len(), 2);
+    assert_eq!(m.grids.len(), 3);
     assert!(m.grids[0].has_slab());
-    assert_eq!(s.grid_level_shape(0, 0), [40, 36, 12]);
-    assert!(matches!(s.read_grid_plane(0, Axis::Z, 12, 0, 0, None), Err(StoreError::Absent(_))));
-    assert_eq!(s.read_grid_plane(0, Axis::Y, 5, 0, 0, None).unwrap().dims, [40, 1, 12]);
-    assert_eq!(s.read_grid_plane(1, Axis::X, 3, 0, 0, None).unwrap().dims, [1, 19, 8]);
-    assert!(matches!(s.read_grid_plane(2, Axis::X, 3, 0, 0, None), Err(StoreError::Absent(_))));
+    assert_eq!(s.grid_level_shape(0, 0), [41, 37, 4]);
+    assert!(matches!(s.read_grid_plane(0, Axis::Z, 4, 0, 0, None), Err(StoreError::Absent(_))));
+    assert_eq!(s.read_grid_plane(0, Axis::Y, 5, 0, 0, None).unwrap().dims, [41, 1, 4]);
+    assert_eq!(s.read_grid_plane(1, Axis::X, 3, 0, 0, None).unwrap().dims, [1, 19, 4]);
+    assert!(s.read_grid_plane(3, Axis::X, 3, 0, 0, None).is_err());
     let c0 = s.read_grid_frame(0, 1, 5).unwrap().buf.companding().unwrap();
     let c1 = s.read_grid_frame(1, 0, 5).unwrap().buf.companding().unwrap();
-    assert_eq!(c0, c1, "one companding");
+    let c2 = s.read_grid_frame(2, 0, 5).unwrap().buf.companding().unwrap();
+    assert!(c0 == c1 && c1 == c2, "one companding");
     let scene = svs_store::scene_info(&s);
-    assert_eq!(scene.grid.shape, [40, 36, 28]);
-    assert_eq!(scene.parts().len(), 3);
+    assert_eq!(scene.grid.shape, [41, 37, 14]);
+    assert_eq!(scene.parts().len(), 4);
 }
 
 #[test]

@@ -6,8 +6,8 @@
 real desktop session, so treat this as the intended behaviour.
 
 ```
-svs view  [STORE] [--synthetic] [--size 1600x1000] [--no-api] [--port 0] [--bind 127.0.0.1] [--token T] [--state FILE]
-svs serve [STORE] [--synthetic] [--size 1600x1000]            [--port 7878] [--bind 127.0.0.1] [--token T] [--state FILE]
+svs view  STORE [--size 1600x1000] [--no-api] [--port 0] [--bind 127.0.0.1] [--token T] [--state FILE]
+svs serve STORE [--size 1600x1000]            [--port 7878] [--bind 127.0.0.1] [--token T] [--state FILE]
 ```
 
 `--size` is also the default screenshot size. `--state` takes a `ViewState` JSON, the body

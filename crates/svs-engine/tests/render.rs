@@ -20,7 +20,7 @@ fn distinct(rgba: &[u8]) -> usize {
 
 #[test]
 fn screenshot_equals_a_direct_render_of_the_same_textures() {
-    let store = Counting::analytic();
+    let store = Counting::single();
     let gpu = gpu();
     let e = engine(store.clone(), Some(gpu.clone()), options(2, [640, 400]));
     // A cut block, so clipped faces and the volume-sourced top face are exercised.
@@ -39,7 +39,8 @@ fn screenshot_equals_a_direct_render_of_the_same_textures() {
 
     let rec = e.last_screenshot_draw().unwrap();
     assert_eq!(rec.size, [w, h]);
-    assert_eq!(rec.clips.slices.len(), 2, "two side faces clipped to the cut block");
+    // Each side face is two pieces: the level-0 slab and the level-1 rest.
+    assert_eq!(rec.clips.slices.len(), 4, "two side faces clipped to the cut block");
     assert!(rec.clips.surface.is_some(), "the top face is the surface, clipped too");
     let scene = e.scene().clone();
     let statics = StaticScene {
@@ -71,7 +72,7 @@ fn screenshot_equals_a_direct_render_of_the_same_textures() {
 
 #[test]
 fn ticks_render_the_block_and_report_stats() {
-    let store = Counting::analytic();
+    let store = Counting::single();
     let e = engine(store.clone(), Some(gpu()), options(2, [480, 320]));
     tick_until_ready(&e);
     let (rgba, size) = e.read_frame_rgba().unwrap();
@@ -82,7 +83,8 @@ fn ticks_render_the_block_and_report_stats() {
     assert!(fs.complete && fs.values_decoded > 0 && fs.bytes_requested == fs.values_decoded);
     assert!(fs.upload_ms > 0.0 && fs.render_ms > 0.0, "{fs:?}");
     let planes: Vec<&str> = fs.levels.iter().map(|l| l.plane.as_str()).collect();
-    assert_eq!(planes, ["volume", "face:i_lo", "face:j_lo", "face:top"]);
+    // Each side face is two pieces: the level-0 slab and the level-1 rest.
+    assert_eq!(planes, ["volume", "face:i_lo", "face:i_lo", "face:j_lo", "face:j_lo", "face:top"]);
     assert!(st.memory.vram_bytes > 0);
     let me = std::thread::current().id();
     assert!(store.calls().iter().all(|c| c.thread != me));
@@ -107,7 +109,7 @@ fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
     use svs_engine::{Face, visible_faces};
     use svs_session::{CameraPatch, LayersPatch};
-    let store = Counting::analytic();
+    let store = Counting::single();
     let e = engine(store, Some(gpu()), options(2, [640, 400]));
     let g = e.scene().grid;
     let centre = (g.node_world_km([0, 0, 0]) + g.node_world_km(g.shape.map(|n| n - 1))) / 2.0;
@@ -189,7 +191,7 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
 #[test]
 fn face_layer_draws_the_faces_with_vs() {
     use svs_session::{DisplayPatch, SliceLayer};
-    let store = Counting::analytic();
+    let store = Counting::single();
     let e = engine(store, Some(gpu()), options(2, [640, 400]));
     let (wave, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
     assert!(e.last_screenshot_draw().unwrap().clips.surface.is_some());
@@ -203,7 +205,8 @@ fn face_layer_draws_the_faces_with_vs() {
     let (vs, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
     assert!(rec.clips.surface.is_none() && !rec.state.layers.surface);
-    assert!(rec.state.slices.len() == 3 && rec.state.slices.iter().all(|s| s.layer == layer));
+    // Two pieces (slab and rest) per side face and the top face.
+    assert!(rec.state.slices.len() == 5 && rec.state.slices.iter().all(|s| s.layer == layer));
     assert!(rec.plan.statics.contains(&svs_store::StaticField::Vs));
     assert_ne!(wave, vs);
 }
@@ -215,7 +218,7 @@ fn face_layer_draws_the_faces_with_vs() {
 fn top_face_draws_the_stored_surface_vs() {
     use svs_session::{DisplayPatch, SliceLayer};
     use svs_store::StaticField;
-    let e = engine(Counting::analytic(), Some(gpu()), options(2, [640, 400]));
+    let e = engine(Counting::single(), Some(gpu()), options(2, [640, 400]));
     submit(
         &e,
         vec![

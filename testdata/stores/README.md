@@ -14,7 +14,8 @@ every grid under `/grids/{n}`, `grid_count` at the root.
 - `fake_multigrid.svs.h5` (about 0.1 MB): `fake_sw4.write_fake_allgrids_case`, a
   curvilinear 200 m top grid over a 300 m hill (41 x 37 x 6, slab 600 m: `level0_nk` 4),
   a Cartesian 400 m grid (21 x 19 x 4 after its interface layer is dropped) and a
-  Cartesian 800 m grid (12 x 11 x 4, origin x = 5600 m), 8 frames, ZFP input.
+  Cartesian 800 m grid (12 x 11 x 4, origin x = 5600 m), 8 frames, ZFP input, with the
+  same tiny `/context` group draped on the hill.
 - `*.expected.json`: what a reader must get back (see the docstring of
   `scripts/make_fixture_store.py`): every grid's attributes, decoded codes and
   magnitudes at points of every coded and Vs-code dataset, both sides of each slab

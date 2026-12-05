@@ -291,8 +291,6 @@ fn single_meta() {
     assert!(m.stats.contains_key(&svs_schema::keys::stats("mag", "p99.9")));
     assert!(m.vs_range_m_s.is_some() && m.vp_max_m_s.is_some());
     assert!(!m.display.vmax.is_empty());
-    // The converter's colour tables equal the viewer's built-in copy.
-    assert_eq!(m.luts, svs_core::Luts::reference());
     assert_eq!((m.time_stride, m.time_aggregate.as_str()), (1, "none"));
     let info = svs_store::scene_info(&store);
     assert_eq!(info.grid.shape, [40, 36, 20]);

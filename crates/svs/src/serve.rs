@@ -5,8 +5,7 @@
 //!
 //! `--bind` defaults to 127.0.0.1 and `--port` to 7878 (0 = free
 //! port); without a GPU adapter the server still starts (screenshots are `503
-//! unavailable`) and says so on stderr; `--synthetic` serves the analytic
-//! `SyntheticStore` (tests) and then needs no store path.
+//! unavailable`) and says so on stderr.
 
 use clap::Args;
 use std::io::Write;
@@ -20,9 +19,8 @@ use svs_store::SceneStore;
 /// `svs serve` arguments.
 #[derive(Debug, Args)]
 pub(crate) struct ServeArgs {
-    /// Store (`*.svs.h5`); omitted with `--synthetic`.
-    #[arg(required_unless_present = "synthetic")]
-    pub store: Option<PathBuf>,
+    /// Store (`*.svs.h5`).
+    pub store: PathBuf,
     /// Port (0 picks a free one).
     #[arg(long, default_value_t = 7878)]
     pub port: u16,
@@ -35,9 +33,6 @@ pub(crate) struct ServeArgs {
     /// Offscreen viewport and default screenshot size, `WxH`.
     #[arg(long, default_value = "1600x1000", value_parser = parse_size)]
     pub size: [u32; 2],
-    /// Serve the analytic synthetic store instead of a file.
-    #[arg(long)]
-    pub synthetic: bool,
     /// Initial view (a `ViewState` JSON or a `GET /state` body).
     #[arg(long)]
     pub state: Option<PathBuf>,
@@ -63,15 +58,8 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Opens the store (or the analytic synthetic one). Shared with `svs view`.
-pub(crate) fn open_store(
-    synthetic: bool,
-    path: Option<&std::path::Path>,
-) -> Result<Arc<dyn SceneStore>, String> {
-    if synthetic {
-        return Ok(Arc::new(svs_store::SyntheticStore::analytic()));
-    }
-    let path = path.ok_or("a store path is required (or --synthetic)")?;
+/// Opens the store. Shared with `svs view`.
+pub(crate) fn open_store(path: &std::path::Path) -> Result<Arc<dyn SceneStore>, String> {
     match svs_store::Hdf5Store::open(path) {
         Ok(s) => Ok(Arc::new(s)),
         Err(e) => Err(format!("{}: {e}", path.display())),
@@ -98,8 +86,8 @@ pub(crate) fn load_view(
 /// Serves until interrupted.
 pub(crate) fn run(args: ServeArgs) -> ExitCode {
     // Open the store while the device is created (each ~0.2 s at production scale).
-    let (synthetic, path) = (args.synthetic, args.store.clone());
-    let opening = std::thread::spawn(move || open_store(synthetic, path.as_deref()));
+    let path = args.store.clone();
+    let opening = std::thread::spawn(move || open_store(&path));
     let gpu = match svs_render::GpuContext::shared_headless() {
         Ok(g) => Some(g),
         Err(e) => {

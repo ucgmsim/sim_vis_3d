@@ -30,12 +30,8 @@ use svs_engine::{Engine, EngineOptions};
 /// `svs view` arguments.
 #[derive(Debug, Args)]
 pub(crate) struct ViewArgs {
-    /// Store (`*.svs.h5`); omitted with `--synthetic`.
-    #[arg(required_unless_present = "synthetic")]
-    pub store: Option<PathBuf>,
-    /// Show the analytic synthetic store instead of a file.
-    #[arg(long)]
-    pub synthetic: bool,
+    /// Store (`*.svs.h5`).
+    pub store: PathBuf,
     /// Initial window size (logical points), `WxH`; also the API's default screenshot size.
     #[arg(long, default_value = "1600x1000", value_parser = parse_size)]
     pub size: [u32; 2],
@@ -123,8 +119,8 @@ impl eframe::App for ViewApp {
 pub(crate) fn run(args: ViewArgs) -> ExitCode {
     // Open the store while eframe creates the window and the device; the creation
     // callback joins it.
-    let (synthetic, path) = (args.synthetic, args.store.clone());
-    let opening = std::thread::spawn(move || open_store(synthetic, path.as_deref()));
+    let path = args.store.clone();
+    let opening = std::thread::spawn(move || open_store(&path));
     let initial_view = match load_view(args.state.as_deref()) {
         Ok(v) => v,
         Err(e) => return fail(e),
@@ -134,12 +130,8 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
             Ok(rt) => Arc::new(rt),
             Err(e) => return fail(e),
         };
-    let title = if args.synthetic {
-        "svs: synthetic".to_owned()
-    } else {
-        let p = args.store.as_deref().unwrap_or(std::path::Path::new("store"));
-        format!("svs: {}", p.file_name().unwrap_or(p.as_os_str()).to_string_lossy())
-    };
+    let p = args.store.as_path();
+    let title = format!("svs: {}", p.file_name().unwrap_or(p.as_os_str()).to_string_lossy());
 
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     if std::env::var_os("WGPU_BACKEND").is_none() {

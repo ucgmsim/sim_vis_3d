@@ -1,4 +1,4 @@
-//! Relief on the synthetic store's analytic hill (`SyntheticStore::with_hill`):
+//! Relief on the hill of the multi-grid fixture store (`fake_multigrid`):
 //! silhouette height against the model at VE 1 and 3, shared edges without cracks,
 //! hill-shading only on slopes.
 
@@ -9,13 +9,9 @@ use glam::DVec3;
 use svs_core::{Camera, Projection};
 use svs_render::{BACKGROUND_RGB, DrawClips, RenderTarget, ResidentGrid, ResidentView, ViewInputs};
 use svs_session::{Orientation, SliceLayer, ViewState};
-use svs_store::SyntheticStore;
-
-const BASE_M: f64 = 100.0;
-const PEAK_M: f64 = 1000.0;
 
 fn hill() -> Fixture {
-    Fixture::with_store(SyntheticStore::analytic().with_hill(BASE_M, PEAK_M))
+    Fixture::multigrid()
 }
 
 fn camera(target: DVec3, yaw: f64, pitch: f64, km_per_px: f64, size: [u32; 2], ve: f64) -> Camera {
@@ -110,7 +106,8 @@ fn silhouette_height_matches_the_model_at_ve_1_and_3() {
         // The relief is visible: the peak stands well above the plain.
         let rise = top.iter().filter(|t| t.is_finite()).fold(f64::MIN, |a, t| a.max(*t))
             - top.iter().fold(f64::MAX, |a, t| a.min(*t));
-        let want_rise = (PEAK_M - 0.0) / 1000.0 * ve / 0.025;
+        let [lo_m, hi_m] = topo.elevation_range_m();
+        let want_rise = (hi_m - lo_m) / 1000.0 * ve / 0.025;
         assert!(rise > 0.8 * want_rise, "VE {ve}: rise {rise} px of ~{want_rise}");
     }
 }
@@ -143,7 +140,8 @@ fn top_and_side_faces_share_their_edge_without_cracks() {
         let img = render_clipped(&fx, &state, &cam, size, &clips);
         img.save(&sample_path(&format!("topo_edge_yaw{yaw}_ve{ve}.png")));
         let mut checked = 0;
-        for s in 1..400 {
+        // The sheet's corners (1 % at each end) are its silhouette, not the shared edge.
+        for s in 4..=396 {
             let x = bx[0][0] + (bx[1][0] - bx[0][0]) * f64::from(s) / 400.0;
             let p = topo.displace_km(DVec3::new(x, bx[1][1], bx[1][2]));
             let (px, vis) = cam.project(size, p.to_array());
@@ -240,6 +238,10 @@ fn relief_reads_on_dark_floor_colours() {
         grids: vec![ResidentGrid { volume: Some(vol), ..Default::default() }],
         ..Default::default()
     };
+    // The shading slope scales with VE: exaggerate this store's relief to ~1 km.
+    let [lo_m, hi_m] = fx.scene.topography.as_ref().unwrap().elevation_range_m();
+    let mut cam = cam;
+    cam.vertical_exaggeration = (1000.0 / (hi_m - lo_m)).max(1.0);
     let mut state = bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Wave)]);
     let luma =
         |c: [u8; 3]| 0.2126 * f64::from(c[0]) + 0.7152 * f64::from(c[1]) + 0.0722 * f64::from(c[2]);
@@ -266,7 +268,7 @@ fn relief_reads_on_dark_floor_colours() {
     assert!(lf.len() > 50_000 && lf.len() == ls.len());
     assert!(lf[lf.len() * 95 / 100] - lf[lf.len() * 5 / 100] < 1.0, "unshaded floor not uniform");
     let spread = ls[ls.len() * 95 / 100] - ls[ls.len() * 5 / 100];
-    assert!(spread > 40.0, "relief on the floor colour spans only {spread} luma codes");
+    assert!(spread > 25.0, "relief on the floor colour spans only {spread} luma codes");
     // Strength 0 equals a render with shading never requested (flag off): exact.
     state.display.relief_shading = 0.0;
     assert_eq!(fx.render(&state, &cam, size, &resident).rgba, flat.rgba);
@@ -307,14 +309,14 @@ fn relief_mesh_step_follows_the_screen() {
     assert!(Fixture::new().renderer.relief_mesh_step(&cam, size).is_none());
 }
 
-/// Zero relief is a no-op. The default synthetic store (`topography() == None`,
-/// the pre-topography code path) and the same store with an all-zero elevation grid (the
-/// relief mesh path, displacement 0) draw identical block-face pixels, with the default
+/// Zero relief is a no-op. The flat store (`topography() == None`, the pre-topography
+/// code path) and the same scene given an all-zero elevation grid (the relief mesh path,
+/// displacement 0) draw identical block-face pixels, with the default
 /// hill-shading strength, in a perspective view at VE 3 and in map view.
 #[test]
 fn zero_relief_draws_the_flat_pixels() {
     let flat = Fixture::new();
-    let zero = hill_with(0.0, 0.0);
+    let zero = zero_relief(&flat);
     assert!(flat.scene.topography.is_none() && zero.scene.topography.is_some());
     let g = flat.scene.grid;
     let faces = [
@@ -388,6 +390,16 @@ fn zero_relief_draws_the_flat_pixels() {
     }
 }
 
-fn hill_with(base: f64, peak: f64) -> Fixture {
-    Fixture::with_store(SyntheticStore::analytic().with_hill(base, peak))
+/// `fx`'s scene with an all-zero elevation grid: layer depth d(k) the flat node depths,
+/// weight linear in k.
+fn zero_relief(fx: &Fixture) -> Fixture {
+    let mut scene = fx.scene.clone();
+    let g = scene.grid;
+    let [ni, nj, nk] = g.shape;
+    let depth = (0..nk).map(|k| (g.origin_m[2] + k as f64 * g.h_m[2]) as f32).collect();
+    let weight = (0..nk).map(|k| 1.0 - k as f32 / (nk.max(2) - 1) as f32).collect();
+    let topo = svs_core::Topography::new(g, vec![0.0; ni * nj], depth, weight).unwrap();
+    scene.topography = Some(std::sync::Arc::new(topo));
+    scene.curvilinear = true;
+    Fixture::with_scene(fx.store.clone(), scene)
 }

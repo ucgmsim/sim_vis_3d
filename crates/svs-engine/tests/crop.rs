@@ -59,7 +59,7 @@ fn surface_crops(store: &Counting) -> Vec<(u8, Option<[[u32; 2]; 2]>)> {
 
 #[test]
 fn only_the_chunks_the_view_needs_are_requested() {
-    let store = Counting::analytic().with_chunk([CHUNK; 2]);
+    let store = Counting::single().with_chunk([CHUNK; 2]);
     let e = engine(store.clone(), None, options(2, VIEW));
     tick_until_ready(&e);
     store.clear();
@@ -90,7 +90,7 @@ fn only_the_chunks_the_view_needs_are_requested() {
 
 #[test]
 fn panning_by_less_than_the_margin_requests_nothing() {
-    let store = Counting::analytic().with_chunk([CHUNK; 2]);
+    let store = Counting::single().with_chunk([CHUNK; 2]);
     let e = engine(store.clone(), None, options(2, VIEW));
     close_up(&e, 0.0);
     tick_until_ready(&e);
@@ -113,7 +113,7 @@ fn panning_by_less_than_the_margin_requests_nothing() {
 
 #[test]
 fn a_scrub_shows_the_coarse_frame_first_then_refines() {
-    let store = Counting::analytic();
+    let store = Counting::single();
     let e = engine(store.clone(), None, options(2, VIEW));
     close_up(&e, 0.0);
     tick_until_ready(&e);
@@ -141,7 +141,7 @@ fn background_pixels(rgba: &[u8]) -> usize {
 fn a_cropped_close_up_draws_as_the_whole_plane_does() {
     let gpu = gpu();
     let render = |chunked: bool| {
-        let store = Counting::analytic();
+        let store = Counting::single();
         let store = if chunked { store.with_chunk([CHUNK; 2]) } else { store };
         let e = engine(store.clone(), Some(gpu.clone()), options(2, VIEW));
         submit(&e, vec![Command::SetFrame { frame: 12 }]);
@@ -159,7 +159,7 @@ fn a_cropped_close_up_draws_as_the_whole_plane_does() {
 
 #[test]
 fn outside_a_stale_crop_the_coarse_volume_leaves_no_pixel_blank() {
-    let store = Counting::analytic().with_chunk([CHUNK; 2]);
+    let store = Counting::single().with_chunk([CHUNK; 2]);
     let e = engine(store.clone(), Some(gpu()), options(2, VIEW));
     close_up(&e, -1.0);
     tick_until_ready(&e);
@@ -184,7 +184,7 @@ fn outside_a_stale_crop_the_coarse_volume_leaves_no_pixel_blank() {
 
 #[test]
 fn a_close_side_face_reads_only_the_columns_in_view() {
-    let store = Counting::analytic().with_chunk([CHUNK; 2]);
+    let store = Counting::single().with_chunk([CHUNK; 2]);
     let e = engine(store.clone(), None, options(2, VIEW));
     tick_until_ready(&e);
     store.clear();

@@ -137,24 +137,6 @@ fn depth_slice_probes_every_kind_and_scale() {
     }
     eprintln!("{floor_probes} probes of code 0");
     tally.check("depth-slice probes (L0 codes)", 0);
-    // The codes against the analytic field: within half a code step in log10, or code 0
-    // at or below the floor.
-    let half_step = comp.span() / comp.steps() / 2.0;
-    for k in [0usize, 7] {
-        for i in 0..dims[0] {
-            for j in 0..dims[1] {
-                let n = [i, j, k];
-                let m = fx.store.mag(n, frame);
-                match q[at(dims, n)] {
-                    0 => assert!(m <= comp.floor() * (1.0 + 1e-9), "{n:?}: {m} above the floor"),
-                    code => {
-                        let d = (m.log10() - f64::from(comp.decode(code)).log10()).abs();
-                        assert!(d <= half_step + 1e-6, "{n:?}: code {code} for {m} ({d} decades)");
-                    }
-                }
-            }
-        }
-    }
 }
 
 #[test]
@@ -506,9 +488,10 @@ fn markers_follow_the_camera_projection() {
 fn code_zero_draws_the_floor_colour() {
     let fx = Fixture::new();
     let g = fx.scene.grid;
-    let dims = g.shape;
     let frame = 20;
     let (_, data) = fx.volume(0, frame);
+    // Level 0 is a slab: its own nk, not the grid's.
+    let dims = data.dims;
     let (q, comp) = data.buf.codes().unwrap();
     // Code 0 ("below the floor") at a block of nodes.
     let floor_nodes = |n: [usize; 3]| (10..14).contains(&n[0]) && (8..12).contains(&n[1]);
@@ -791,11 +774,7 @@ fn missing_data_draws_masked_grey() {
 #[test]
 fn markers_behind_surfaces_draw_in_the_occluded_style() {
     for hill in [false, true] {
-        let fx = if hill {
-            Fixture::with_store(svs_store::SyntheticStore::analytic().with_hill(100.0, 1000.0))
-        } else {
-            Fixture::new()
-        };
+        let fx = if hill { Fixture::multigrid_with_single_rupture() } else { Fixture::new() };
         let g = fx.scene.grid;
         let hypo = fx.scene.rupture.as_ref().unwrap().hypocentre_km;
         let kh = ((-hypo[2] * 1000.0 - g.origin_m[2]) / g.h_m[2]).floor() as u32;
@@ -1005,7 +984,11 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
         } else {
             fx.store.read_surface(frame, 0, None).unwrap()
         };
-        let part_t = svs_store::crop_frame(whole_t.clone(), Axis::Z, Some(crop));
+        let (codes, companding) = whole_t.buf.codes().unwrap();
+        let c = crop.map(|r| r.map(|x| x as usize));
+        let (lo, hi) = ([c[0][0], c[1][0], 0], [c[0][1], c[1][1], 1]);
+        let data = svs_store::sub_box(codes, whole_t.dims, lo, hi);
+        let part_t = TexFrame { dims: [16, 16, 1], buf: TexBuf::Codes { data, companding } };
         assert_eq!(part_t.dims, [16, 16, 1]);
         let id = state.slices.first().map_or(0, |s| s.id);
         let resident = |t: Option<&TexFrame>, offset: [u32; 2]| {

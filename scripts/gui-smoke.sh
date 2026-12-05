@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# GUI smoke test: `svs view --synthetic` in a real window under Xvfb
+# GUI smoke test: `svs view testdata/stores/fake_multigrid.svs.h5` in a real window under Xvfb
 # on Mesa lavapipe. Waits for the discovery file, takes a screenshot through the API,
 # drags the block's west face with xdotool, checks through `svs ctl state` that a cut
 # changed, then closes the window and checks the process exits cleanly and removes its
@@ -40,7 +40,7 @@ for _ in $(seq 50); do [[ -e /tmp/.X11-unix/X$d ]] && break; sleep 0.1; done
 [[ -e /tmp/.X11-unix/X$d ]] || fail "Xvfb :$d did not start"
 say "Xvfb on $DISPLAY"
 
-svs view --synthetic --size 1280x800 >"$work/svs.out" 2>"$work/svs.err" &
+svs view testdata/stores/fake_multigrid.svs.h5 --size 1280x800 >"$work/svs.out" 2>"$work/svs.err" &
 svs_pid=$!
 
 # The discovery file appears once the window, engine and server are up.
@@ -68,7 +68,7 @@ rect=$(svs ctl status | tr -d ' \n' | grep -o '"gui_view_rect":\[[-0-9.,e]*\]' |
 IFS=, read -r rx ry rw rh <<<"$rect"
 cx=$(awk -v x="$rx" -v w="$rw" 'BEGIN { printf "%.0f", x + w / 2 }')
 cy=$(awk -v y="$ry" -v h="$rh" 'BEGIN { printf "%.0f", y + h / 2 }')
-wid=$(xdotool search --sync --name '^svs: synthetic$' | head -1) || fail "window not found"
+wid=$(xdotool search --sync --name '^svs: fake_multigrid.svs.h5$' | head -1) || fail "window not found"
 say "window $wid, view rect [$rect], dragging from ($cx, $cy)"
 xdotool mousemove --window "$wid" "$cx" "$cy"
 sleep 0.3

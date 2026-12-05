@@ -96,10 +96,10 @@ fn check_index(value: usize, extent: usize, what: &str) -> Result<(), CoreError>
 }
 
 /// An axis stops halving once it would drop below this many nodes.
-pub const PYRAMID_MIN_NODES: usize = 16;
+const PYRAMID_MIN_NODES: usize = 16;
 /// The coarsest level is the first whose whole volume has at most this many values
 ///.
-pub(crate) const PYRAMID_MAX_COARSE_VALUES: usize = 2_000_000;
+const PYRAMID_MAX_COARSE_VALUES: usize = 2_000_000;
 
 /// Cumulative per-axis factors of every level of the pyramid, level 0 (`[1, 1, 1]`)
 /// first: each level halves every axis whose halved count `ceil(n/2)` stays at least
@@ -107,23 +107,14 @@ pub(crate) const PYRAMID_MAX_COARSE_VALUES: usize = 2_000_000;
 /// [`PYRAMID_MAX_COARSE_VALUES`] values (or the first that no axis can halve). For a
 /// surface pass `nk = 1`.
 pub fn pyramid_factors(shape: [usize; 3]) -> Vec<[u32; 3]> {
-    pyramid_factors_with(shape, PYRAMID_MIN_NODES, PYRAMID_MAX_COARSE_VALUES)
-}
-
-/// [`pyramid_factors`] with other thresholds (fixtures use a smaller coarsest size).
-pub fn pyramid_factors_with(
-    shape: [usize; 3],
-    min_nodes: usize,
-    max_coarse_values: usize,
-) -> Vec<[u32; 3]> {
     let mut out = vec![[1u32; 3]];
     let mut n = shape;
-    while n.iter().product::<usize>() > max_coarse_values {
+    while n.iter().product::<usize>() > PYRAMID_MAX_COARSE_VALUES {
         let mut f = *out.last().expect("level 0");
         let mut halved = false;
         for a in 0..3 {
             let h = n[a].div_ceil(2);
-            if h >= min_nodes {
+            if h >= PYRAMID_MIN_NODES {
                 n[a] = h;
                 f[a] *= 2;
                 halved = true;

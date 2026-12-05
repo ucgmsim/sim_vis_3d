@@ -1,4 +1,4 @@
-//! CLI tests: spawn `svs serve --synthetic` on an ephemeral port and drive it
+//! CLI tests: spawn `svs serve` on the `fake_multigrid` fixture store on an ephemeral port and drive it
 //! with `svs ctl` (through the discovery file and through `--url`/`--token`).
 
 use serde_json::Value;
@@ -29,7 +29,9 @@ fn serve(name: &str) -> Served {
     let _ = std::fs::remove_dir_all(&runtime);
     std::fs::create_dir_all(&runtime).unwrap();
     let mut child = Command::new(SVS)
-        .args(["serve", "--synthetic", "--port", "0", "--size", "320x200"])
+        .arg("serve")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/stores/fake_multigrid.svs.h5"))
+        .args(["--port", "0", "--size", "320x200"])
         .env("XDG_RUNTIME_DIR", &runtime)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -75,7 +77,7 @@ fn serve_and_drive_with_ctl() {
     let ctl = |args: &[&str]| ctl_in(&s.runtime, args);
 
     let info = ok_json(&ctl(&["info"]));
-    assert_eq!(info["frames"]["n"], 60);
+    assert_eq!(info["frames"]["n"], 8);
     assert_eq!(ok_json(&ctl(&["state"]))["revision"], 0);
     assert!(ok_json(&ctl(&["status"]))["frame_stats"].is_object());
 
@@ -94,7 +96,7 @@ fn serve_and_drive_with_ctl() {
     step(&["cut", "depth", "hi", "--index", "5"]);
     step(&["reset-cuts"]);
     step(&["camera", "--yaw", "-30", "--pitch", "40", "--distance", "20"]);
-    step(&["layer", "rupture", "on"]);
+    step(&["layer", "towns", "off"]);
     step(&["display", "--vmax", "0.5", "--decades", "2"]);
     let v = step(&["--wait", "cmd", r#"[{"op":"set_time","time_s":1.0}]"#]);
     assert_eq!(v["ready"], true);
@@ -102,7 +104,7 @@ fn serve_and_drive_with_ctl() {
     let st = ok_json(&ctl(&["state"]));
     assert_eq!(st["revision"], 12);
     assert_eq!(st["state"]["time"]["frame"], 2);
-    assert_eq!(st["state"]["layers"]["rupture"], true);
+    assert_eq!(st["state"]["layers"]["towns"], false);
     ok_json(&ctl(&["wait-ready"]));
 
     let png = s.runtime.join("shot.png");
@@ -126,7 +128,7 @@ fn serve_and_drive_with_ctl() {
     let empty = s.runtime.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let o = ctl_in(&empty, &["--url", &s.url, "--token", &s.token, "info"]);
-    assert_eq!(ok_json(&o)["frames"]["n"], 60);
+    assert_eq!(ok_json(&o)["frames"]["n"], 8);
     let o = ctl_in(&empty, &["--url", &s.url, "--token", "wrong", "info"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("unauthorised"));

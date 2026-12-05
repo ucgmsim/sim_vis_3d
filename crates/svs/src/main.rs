@@ -1,9 +1,9 @@
 //! `svs`: one binary, several faces.
 //!
 //! ```text
-//! svs view STORE [--synthetic] [--size WxH] [--no-api] [--port N] [--token T] [--state VIEW.json]
+//! svs view STORE [--size WxH] [--no-api] [--port N] [--token T] [--state VIEW.json]
 //!                                                            native window + embedded HTTP API
-//! svs serve STORE [--port N] [--bind ADDR] [--token T] [--size WxH] [--synthetic]
+//! svs serve STORE [--port N] [--bind ADDR] [--token T] [--size WxH]
 //!                                                            the same session with no window
 //! svs ctl ...                                                CLI client of the HTTP API
 //! svs check-store STORE [--deep]                             reader self-check

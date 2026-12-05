@@ -9,7 +9,8 @@ pyramid bound so the tiny grids have more than one level:
   a tiny synthetic ``/context`` group;
 - ``fake_multigrid``: `fake_sw4.write_fake_allgrids_case`, a curvilinear
   200 m top grid over a hill above Cartesian 400 m and 800 m grids with other
-  lateral windows (8 frames), with a 600 m slab so level 0 is partial.
+  lateral windows (8 frames), with a 600 m slab so level 0 is partial, and the
+  same tiny ``/context`` group (draped on the hill).
 
 Each sidecar holds what a reader in any language must get back:
 
@@ -394,7 +395,7 @@ def generate(directory: Path, name: str) -> dict[str, object]:
     pp.prepare(
         case.input_path, case.ssi_path, store, rupture_fields=fields, options=options
     )
-    context = _synthetic_context(store) if name == SINGLE else None
+    context = _synthetic_context(store)
     with ViewStore(store) as view, h5py.File(store, "r") as file:
         frame = int(np.argmax(view.frame_max()))
         vol = file[fmt.GRIDS_VOLUME.format(grid=0, level=1)]

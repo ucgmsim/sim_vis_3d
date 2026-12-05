@@ -1,6 +1,6 @@
 //! The GUI without a window: synthetic pointer and key events are fed into
 //! `Gui::ui` inside a bare `egui::Context`, against an engine on the headless GPU over the
-//! analytic `SyntheticStore`; the assertions are on the session the engine holds.
+//! fixture stores; the assertions are on the session the engine holds.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use glam::DVec3;
@@ -11,7 +11,13 @@ use svs_engine::{Engine, EngineOptions};
 use svs_gui::interact::{self, Face, Target};
 use svs_gui::{Gui, GuiOptions, ViewHost};
 use svs_session::{CameraPatch, Command, CommandBatch, CutSide, Origin, SlicePosition, ViewState};
-use svs_store::{SceneStore, SyntheticStore};
+use svs_store::{Hdf5Store, SceneStore};
+
+/// A fixture store (`testdata/stores/{name}.svs.h5`).
+fn fixture(name: &str) -> Arc<Hdf5Store> {
+    let p = format!("{}/../../testdata/stores/{name}.svs.h5", env!("CARGO_MANIFEST_DIR"));
+    Arc::new(Hdf5Store::open(std::path::Path::new(&p)).expect("fixture store"))
+}
 
 const SCREEN: Vec2 = Vec2::new(1280.0, 860.0);
 
@@ -42,12 +48,11 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        Self::with_store(SyntheticStore::analytic())
+        Self::with_store(fixture("fake_single"))
     }
 
-    fn with_store(store: SyntheticStore) -> Self {
+    fn with_store(store: Arc<Hdf5Store>) -> Self {
         let gpu = svs_render::GpuContext::for_tests();
-        let store = Arc::new(store);
         let luts = store.meta().luts.clone();
         let opts =
             EngineOptions { auto_tick: None, viewport: [800, 600], ..EngineOptions::default() };
@@ -209,6 +214,10 @@ fn drag_face(h: &mut Harness, face: Face, d: f64) -> (f64, f64, f64) {
 #[test]
 fn dragging_each_face_moves_its_cut_by_the_dragged_distance() {
     let mut h = Harness::new();
+    // The fixture's town sits at the top face's centre; its label would take the hover.
+    h.api(vec![Command::SetLayers {
+        layers: svs_session::LayersPatch { towns: Some(false), ..Default::default() },
+    }]);
     for face in Face::ALL {
         let n = face.outward_normal();
         let (a, b) = others(n);
@@ -500,12 +509,12 @@ fn ve_two_face_drag_follows_the_pointer() {
     }
 }
 
-/// On the analytic hill the faces are drawn displaced by the relief; hovering the
+/// On the multi-grid fixture's hill the faces are drawn displaced by the relief; hovering the
 /// displayed face centre finds the face, and dragging it moves its (index-space) cut by
 /// the dragged distance; hovering the top face hits it at the displayed point.
 #[test]
 fn dragging_and_hovering_faces_on_the_hill() {
-    let mut h = Harness::with_store(SyntheticStore::analytic().with_hill(100.0, 1000.0));
+    let mut h = Harness::with_store(fixture("fake_multigrid"));
     let topo = h.engine.scene().topography.clone().expect("hill");
     let g = h.engine.scene().grid;
     for face in [Face::Top, Face::IHi, Face::ILo, Face::JHi, Face::JLo] {
@@ -566,7 +575,7 @@ fn dragging_and_hovering_faces_on_the_hill() {
 /// store's name and a spinner), not a blank rectangle.
 #[test]
 fn view_shows_a_loading_state_before_the_first_frame() {
-    let store = Arc::new(SyntheticStore::analytic());
+    let store = fixture("fake_single");
     let luts = store.meta().luts.clone();
     let opts = EngineOptions { auto_tick: None, viewport: [800, 600], ..EngineOptions::default() };
     // No device: nothing is ever presented.

@@ -1,5 +1,5 @@
 //! Shared fixtures for the headless render tests: the device, a `SceneInfo` and
-//! `StaticScene` built from the `SyntheticStore`, uploads, a render-and-read-back helper, CPU expectations and pixel lookup.
+//! `StaticScene` built from a committed fixture store (`testdata/stores`), uploads, a render-and-read-back helper, CPU expectations and pixel lookup.
 //!
 //! CPU expectations decode the stored code with `Companding::decode` (node centres)
 //! or [`decode_filtered`] (a linearly filtered code, as the shader does).
@@ -9,7 +9,7 @@
 pub(crate) mod watchdog;
 
 use glam::DVec3;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use svs_core::colour::{self, Lut, Luts, lut_index};
 use svs_core::{Camera, Companding, LevelInfo, Projection, SceneInfo};
 use svs_render::{
@@ -17,7 +17,32 @@ use svs_render::{
     ViewInputs,
 };
 use svs_session::{Layers, Orientation, Slice, SliceLayer, ViewState};
-use svs_store::{SceneStore, StaticField, SyntheticStore, TexBuf, TexFrame};
+use svs_store::{Hdf5Store, SceneStore, StaticField, TexBuf, TexFrame};
+
+/// `fake_single.svs.h5`: one flat Cartesian grid (40 x 36 x 20 at 200 m, 60 frames) with a
+/// rupture and a context.
+pub(crate) const FAKE_SINGLE: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/stores/fake_single.svs.h5");
+/// `fake_multigrid.svs.h5`: a curvilinear 200 m top grid over a hill above two Cartesian
+/// grids, 8 frames, with a context, no rupture.
+pub(crate) const FAKE_MULTIGRID: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/stores/fake_multigrid.svs.h5");
+
+fn open_shared(cell: &'static OnceLock<Arc<Hdf5Store>>, path: &str) -> Arc<Hdf5Store> {
+    cell.get_or_init(|| Arc::new(Hdf5Store::open(std::path::Path::new(path)).unwrap())).clone()
+}
+
+/// The flat single-grid fixture store, opened once per test binary.
+pub(crate) fn single_store() -> Arc<Hdf5Store> {
+    static S: OnceLock<Arc<Hdf5Store>> = OnceLock::new();
+    open_shared(&S, FAKE_SINGLE)
+}
+
+/// The multi-grid fixture store on a hill, opened once per test binary.
+pub(crate) fn multigrid_store() -> Arc<Hdf5Store> {
+    static S: OnceLock<Arc<Hdf5Store>> = OnceLock::new();
+    open_shared(&S, FAKE_MULTIGRID)
+}
 
 /// The device, checked against `SVS_EXPECT_ADAPTER` when set.
 pub(crate) fn gpu() -> GpuContext {
@@ -25,30 +50,49 @@ pub(crate) fn gpu() -> GpuContext {
     GpuContext::for_tests()
 }
 
-/// Everything the tests need about the synthetic scene.
+/// Everything the tests need about a fixture store's scene.
 pub(crate) struct Fixture {
     pub gpu: GpuContext,
-    pub store: SyntheticStore,
+    pub store: Arc<Hdf5Store>,
     pub scene: SceneInfo,
     pub statics: StaticScene,
     pub renderer: Renderer,
 }
 
 impl Fixture {
+    /// The flat single-grid store (`fake_single`).
     pub(crate) fn new() -> Self {
-        Self::with_store(SyntheticStore::analytic())
+        Self::with_store(single_store())
     }
 
-    pub(crate) fn with_store(store: SyntheticStore) -> Self {
-        let scene = svs_store::scene_info(&store);
+    /// The multi-grid store on a hill (`fake_multigrid`), in its stacked scene.
+    pub(crate) fn multigrid() -> Self {
+        Self::with_store(multigrid_store())
+    }
+
+    /// The multi-grid hill scene carrying `fake_single`'s rupture (same origin and lateral
+    /// extent; `fake_multigrid` has none): for markers drawn on the relief.
+    pub(crate) fn multigrid_with_single_rupture() -> Self {
+        let (store, single) = (multigrid_store(), single_store());
+        let mut scene = svs_store::scene_info(&*store);
+        scene.rupture = svs_store::scene_info(&*single).rupture;
+        let statics = StaticScene {
+            luts: store.meta().luts.clone(),
+            rupture: single.rupture().cloned().map(Arc::new),
+        };
+        Self::assemble(store, scene, statics)
+    }
+
+    pub(crate) fn with_store(store: Arc<Hdf5Store>) -> Self {
+        let scene = svs_store::scene_info(&*store);
         Self::with_scene(store, scene)
     }
 
-    /// The analytic store with the scene's levels replaced by `factors` (level l has
+    /// The single-grid store with the scene's levels replaced by `factors` (level l has
     /// `factors[l]`): for textures built by a test at levels the store does not serve.
     pub(crate) fn with_levels(factors: &[[u32; 3]]) -> Self {
-        let store = SyntheticStore::analytic();
-        let mut scene = svs_store::scene_info(&store);
+        let store = single_store();
+        let mut scene = svs_store::scene_info(&*store);
         scene.levels = factors
             .iter()
             .enumerate()
@@ -58,12 +102,17 @@ impl Fixture {
         Self::with_scene(store, scene)
     }
 
-    fn with_scene(store: SyntheticStore, scene: SceneInfo) -> Self {
-        let gpu = gpu();
+    /// A store drawn with a (possibly edited) scene.
+    pub(crate) fn with_scene(store: Arc<Hdf5Store>, scene: SceneInfo) -> Self {
         let statics = StaticScene {
             luts: store.meta().luts.clone(),
             rupture: store.rupture().cloned().map(Arc::new),
         };
+        Self::assemble(store, scene, statics)
+    }
+
+    fn assemble(store: Arc<Hdf5Store>, scene: SceneInfo, statics: StaticScene) -> Self {
+        let gpu = gpu();
         let renderer = Renderer::new(&gpu, &scene, &statics);
         Fixture { gpu, store, scene, statics, renderer }
     }

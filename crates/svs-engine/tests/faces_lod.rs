@@ -6,7 +6,7 @@ use svs_core::{Axis, Camera, LevelInfo, NodeGrid, Projection};
 use svs_engine::{Face, level_for_pixel, select_level, slice_hidden_by_block, visible_faces};
 use svs_session::{BlockState, Orientation};
 
-/// The analytic grid (40 × 36 × 20 nodes, 200 m).
+/// A 40 × 36 × 20 node grid at 200 m.
 fn grid() -> NodeGrid {
     NodeGrid::isotropic(200.0, [6000.0, 6000.0, 0.0], [40, 36, 20])
 }
@@ -256,7 +256,10 @@ fn level_selection_uses_the_displaced_top_face_at_ve_5() {
 /// 2048-texel texture side, and a close view refines to level 0.
 #[test]
 fn level_selection_at_production_dimensions() {
-    let mut scene = svs_store::scene_info(&svs_store::SyntheticStore::analytic());
+    // The fixture store's scene with the grid, levels and grids replaced.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/stores/fake_single.svs.h5");
+    let store = svs_store::Hdf5Store::open(std::path::Path::new(path)).unwrap();
+    let mut scene = svs_store::scene_info(&store);
     let grid = NodeGrid::isotropic(200.0, [0.0, 0.0, 0.0], [3261, 1541, 18]);
     scene.grid = grid;
     scene.levels = [[1, 1, 1], [2, 2, 1], [4, 4, 1], [8, 8, 1]]

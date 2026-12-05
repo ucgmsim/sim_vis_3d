@@ -1353,14 +1353,6 @@ impl SceneStore for Hdf5Store {
         self.context.clone()
     }
 
-    fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3] {
-        self.grids
-            .get(usize::from(grid))
-            .and_then(|g| g.vol.get(usize::from(level)))
-            .and_then(Option::as_ref)
-            .map_or([0; 3], |v| v.shape)
-    }
-
     fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> Result<TexFrame> {
         let g = self.grid_data(grid)?;
         let v = self.volume_of(g, level)?;
@@ -1407,8 +1399,21 @@ impl SceneStore for Hdf5Store {
         };
         Some([c.chunk[0], c.chunk[1]])
     }
+}
 
-    fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
+impl Hdf5Store {
+    /// (ni_L, nj_L, nk_L) of grid `grid`'s `/grids/{n}/vol{L}/mag`; level 0 of a slab
+    /// has `level0_nk` layers. `[0, 0, 0]` for a level or grid the store does not have.
+    pub fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3] {
+        self.grids
+            .get(usize::from(grid))
+            .and_then(|g| g.vol.get(usize::from(level)))
+            .and_then(Option::as_ref)
+            .map_or([0; 3], |v| v.shape)
+    }
+
+    /// Values and chunks per frame of a level of grid `grid`; calibrated at open.
+    pub fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
         self.grids
             .get(usize::from(grid))
             .and_then(|g| g.costs.get(usize::from(level)))

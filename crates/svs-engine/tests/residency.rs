@@ -13,7 +13,7 @@ use svs_session::{Command, SliceSpec};
 /// A camera from the south-west (the initial one): faces i = lo, j = lo and the top.
 #[test]
 fn back_faces_and_hidden_slices_are_never_requested() {
-    let store = Counting::analytic();
+    let store = Counting::single();
     let e = engine(store.clone(), None, options(3, [4000, 3000]));
     let scene = e.scene().clone();
     // A hidden free slice and a visible one inside the uncut block.
@@ -28,8 +28,13 @@ fn back_faces_and_hidden_slices_are_never_requested() {
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
     let labels: Vec<String> = p.planes.iter().map(|p| p.label()).collect();
-    assert_eq!(labels, ["face:i_lo", "face:j_lo", "face:top"]);
-    assert!(p.planes.iter().all(|p| p.level == 0), "a 4000 px view needs level 0");
+    // Each side face is two pieces: the level-0 slab and the level-1 rest below it.
+    assert_eq!(labels, ["face:i_lo", "face:i_lo", "face:j_lo", "face:j_lo", "face:top"]);
+    let slab = scene.grids[0].level0_nk as f64 - 0.5;
+    for pl in &p.planes {
+        let want = if pl.k_range[0] < slab { 0 } else { scene.volume_finest_level };
+        assert_eq!(pl.level, want, "a 4000 px view needs level 0 where it exists: {}", pl.label());
+    }
     let calls = store.calls();
     assert!(!calls.is_empty());
     for c in &calls {
@@ -87,7 +92,7 @@ fn back_faces_and_hidden_slices_are_never_requested() {
 
 #[test]
 fn level_zero_is_not_requested_when_a_coarser_level_suffices() {
-    let store = Counting::analytic();
+    let store = Counting::single();
     // A small view: one level-1 texel already covers a pixel.
     let e = engine(store.clone(), None, options(2, [24, 16]));
     tick_until_ready(&e);
@@ -116,7 +121,7 @@ fn level_zero_is_not_requested_when_a_coarser_level_suffices() {
 
 #[test]
 fn the_render_thread_makes_no_store_calls() {
-    let store = Counting::with_frames(12);
+    let store = Counting::single();
     let e = engine(store.clone(), None, options(2, [1600, 1000]));
     submit(&e, vec![Command::SetLooping { looping: true }, Command::Play]);
     let t0 = Instant::now();
@@ -133,7 +138,7 @@ fn the_render_thread_makes_no_store_calls() {
 
 #[test]
 fn stale_requests_are_dropped_after_a_scrub() {
-    let store = Counting::analytic();
+    let store = Counting::single();
     store.set_open(false);
     let e = engine(store.clone(), None, options(1, [4000, 3000]));
     // Frame 0 requested; the single worker blocks in its first call.
@@ -162,7 +167,7 @@ fn stale_requests_are_dropped_after_a_scrub() {
 
 #[test]
 fn decode_ahead_fills_the_ring_in_the_play_direction_within_the_cap() {
-    let store = Counting::with_frames(40);
+    let store = Counting::single();
     let mut opts = options(3, [24, 16]);
     // Room for the current frame and four ahead.
     let probe = engine(store.clone(), None, opts.clone());
@@ -201,7 +206,7 @@ fn decode_ahead_fills_the_ring_in_the_play_direction_within_the_cap() {
 
 #[test]
 fn ready_revision_advances_only_when_planes_are_resident() {
-    let store = Counting::analytic();
+    let store = Counting::single();
     let e = engine(store.clone(), None, options(2, [4000, 3000]));
     tick_until_ready(&e);
     assert_eq!(e.status().ready_revision, 0);

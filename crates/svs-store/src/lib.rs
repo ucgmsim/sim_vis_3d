@@ -1,6 +1,6 @@
 //! Scene-store access (DESIGN.md §4): the [`SceneStore`]
 //! trait, GPU-ready buffers ([`TexBuf`], [`TexFrame`], defined in svs-core and re-exported
-//! here), the analytic [`SyntheticStore`] and the HDF5 reader [`Hdf5Store`].
+//! here) and the HDF5 reader [`Hdf5Store`].
 //!
 //! Every path and attribute name comes from `svs_schema` (no `"/..."` literals here; a
 //! test enforces it).
@@ -14,9 +14,6 @@ use svs_core::{
 pub use svs_core::companding::Companding;
 pub use svs_core::context::{Context, ContextError};
 pub use svs_core::texture::{TexBuf, TexFrame};
-
-pub mod synthetic;
-pub use synthetic::SyntheticStore;
 
 pub mod codec;
 mod h5;
@@ -69,8 +66,7 @@ pub enum StoreError {
 /// Result of store access.
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 
-/// Read access to a scene store. Implementations:
-/// [`SyntheticStore`], [`Hdf5Store`]; tests may add fakes.
+/// Read access to a scene store: [`Hdf5Store`]; tests wrap it (counting, gating).
 ///
 /// One wavefield field, `mag`, served as companded codes ([`TexBuf::Codes`]);
 /// levels are pyramid (level `L` of `meta().levels`). No time series.
@@ -83,18 +79,10 @@ pub trait SceneStore: Send + Sync {
     /// Rupture products, loaded eagerly at open.
     fn rupture(&self) -> Option<&RuptureData>;
     /// The relief of a curvilinear store (elevation pyramid, layer depth and
-    /// weight), built at open; `None` (the default) for flat stores.
-    fn topography(&self) -> Option<std::sync::Arc<svs_core::Topography>> {
-        None
-    }
-    /// The geographic context (`/context`), read at open; `None` (the default)
-    /// without one.
-    fn context(&self) -> Option<std::sync::Arc<svs_core::Context>> {
-        None
-    }
-    /// (ni_L, nj_L, nk_L) of grid `grid`'s `/grids/{n}/vol{L}/mag`; level 0 of a slab
-    /// has `level0_nk` layers. `[0, 0, 0]` for a level or grid the store does not have.
-    fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3];
+    /// weight), built at open; `None` for flat stores.
+    fn topography(&self) -> Option<std::sync::Arc<svs_core::Topography>>;
+    /// The geographic context (`/context`), read at open; `None` without one.
+    fn context(&self) -> Option<std::sync::Arc<svs_core::Context>>;
     /// Whole volume frame of one level of grid `grid`, `[i][j][k]` order.
     fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> Result<TexFrame>;
     /// One axis plane of a level of grid `grid` (slab of thickness 1; `index` is a
@@ -114,16 +102,11 @@ pub trait SceneStore: Send + Sync {
     ) -> Result<TexFrame>;
     /// A static volume of grid `grid` at a level: peak mag (codes), Vs (f16).
     fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame>;
-    /// Values and chunks per frame of a level of grid `grid`; calibrated at open.
-    fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate;
     /// The lateral (i, j) chunk extents of grid `grid`'s level-`level` volume
     /// (`surface`: of the surface pyramid, grid 0), so the engine can ask for chunk-aligned
-    /// [`Crop`]s of planes and surfaces. `None` (the default): crops are not offered and
-    /// every plane is read whole.
-    fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]> {
-        let _ = (grid, level, surface);
-        None
-    }
+    /// [`Crop`]s of planes and surfaces. `None`: crops are not offered and every plane
+    /// is read whole.
+    fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]>;
 }
 
 /// A lateral sub-rectangle of a plane or surface at its level: `[[i_lo, i_hi],
@@ -155,20 +138,6 @@ pub fn sub_box<T: Copy>(v: &[T], shape: [usize; 3], lo: [usize; 3], hi: [usize; 
         }
     }
     out
-}
-
-/// `crop` of a whole plane frame (extent 1 along `axis`); the frame itself for `None`.
-pub fn crop_frame(t: TexFrame, axis: Axis, crop: Option<Crop>) -> TexFrame {
-    let Some(crop) = crop else { return t };
-    let (lo, hi) = crop_box(axis, crop, t.dims);
-    let dims: [usize; 3] = std::array::from_fn(|a| hi[a] - lo[a]);
-    let buf = match &t.buf {
-        TexBuf::Codes { data, companding } => {
-            TexBuf::Codes { data: sub_box(data, t.dims, lo, hi), companding: *companding }
-        }
-        TexBuf::F16(v) => TexBuf::F16(sub_box(v, t.dims, lo, hi)),
-    };
-    TexFrame { dims, buf }
 }
 
 /// A static (time-independent) field.

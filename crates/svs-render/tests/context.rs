@@ -1,6 +1,5 @@
-//! Geographic context on the synthetic store's built-in context
-//! (`SyntheticStore::with_context`), flat and on the analytic hill: draped vertices on the
-//! relief, the town marker's pixel and label, crowding, layer toggles, cuts, attribution.
+//! Geographic context of the fixture stores, flat (`fake_single`) and draped on the hill
+//! (`fake_multigrid`): draped vertices on the relief, the town marker's pixel and label, crowding, layer toggles, cuts, attribution.
 
 mod common;
 
@@ -10,11 +9,15 @@ use svs_core::{LineKind, PlaceKind};
 use svs_render::context::{self as cx, LIFT_KM};
 use svs_render::{DrawClips, ResidentView, ViewInputs};
 use svs_session::{Orientation, SliceLayer, ViewState};
-use svs_store::SyntheticStore;
+use svs_store::SceneStore;
 
 fn fixture(hill: bool) -> Fixture {
-    let s = SyntheticStore::analytic().with_context();
-    Fixture::with_store(if hill { s.with_hill(100.0, 1000.0) } else { s })
+    if hill { Fixture::multigrid() } else { Fixture::new() }
+}
+
+/// The store's context, as the reader gives it.
+fn context(fx: &Fixture) -> std::sync::Arc<svs_core::Context> {
+    fx.store.context().expect("fixture context")
 }
 
 /// The relief top face with every context layer of `Layers::default()` on.
@@ -108,18 +111,18 @@ fn town_marker_lands_on_its_pixel_with_a_clear_label() {
         state.camera = cam.clone();
         let img = fx.render(&state, &cam, size, &ResidentView::default());
         save_sample(&format!("context_map_hill{hill}.png"), &img);
-        let ctx = fx.scene.context.clone().unwrap();
+        let ctx = context(&fx);
         let wanaka = ctx.places.iter().find(|p| p.rank == 0 && p.kind == PlaceKind::Town).unwrap();
         let pos = cx::Ground::of(&fx.scene).point(wanaka.xy_km[0], wanaka.xy_km[1]);
         let (px, vis) = cam.project(size, pos.to_array());
         assert!(vis);
-        // The analytic map camera puts this point at a known pixel: X = 9.5 km, Y = 9.9 km.
-        let c = fx.scene.grid.node_world_km([20, 18, 0]);
+        // The map camera puts the store's (X, Y) of the town at a known pixel.
+        let [x, y] = wanaka.xy_km;
         let expect =
-            [(9.5 - cam.target_km[0]) / 0.025 + 199.5, 199.5 - (9.9 - cam.target_km[1]) / 0.025];
+            [(x - cam.target_km[0]) / 0.025 + 199.5, 199.5 - (y - cam.target_km[1]) / 0.025];
         assert!(
             (px[0] - expect[0]).abs() < 1e-6 && (px[1] - expect[1]).abs() < 1e-6,
-            "{px:?} {expect:?} {c}"
+            "{px:?} {expect:?}"
         );
         assert_eq!(img.at_px(px), cx::TOWN_RGB, "town dot at {px:?}");
         let placed = labels(&fx.scene, &state, size);
@@ -145,25 +148,29 @@ fn crowded_views_drop_the_lower_ranks() {
     let mut state = context_state(&fx);
     state.layers.basins = false;
     state.layers.stations = false;
-    // Zoomed far out in a small view: Wānaka (rank 0) and Albert Town (rank 2) are a few
-    // pixels apart and every label is tried; the ones placed are a prefix by rank among
-    // the towns that compete for the same space, and the most prominent always wins.
-    let size = [160u32, 90];
-    state.camera = map_camera(&fx.scene, 0.12, size);
+    let towns = context(&fx).places.iter().filter(|p| p.kind == PlaceKind::Town).count();
+    // Zoomed far out in a small view: the towns are a few pixels apart and every label is
+    // tried; the ones placed are a prefix by rank among the towns that compete for the
+    // same space, and the most prominent always wins.
+    // (The fixture has two towns, 2.6 km apart: a short view at 0.3 km/px, narrow enough
+    // that the outcome does not hinge on egui's font metrics, which differ between the
+    // crate's and the workspace's feature sets.)
+    let size = [120u32, 50];
+    state.camera = map_camera(&fx.scene, 0.3, size);
     let placed = labels(&fx.scene, &state, size);
     let names: Vec<&str> = placed.iter().map(|l| l.text.as_str()).collect();
     assert!(names.contains(&"Wānaka"), "{names:?}");
-    assert!(names.len() < 4, "crowded view kept every label: {names:?}");
-    // The cap keeps the most prominent: density 0.05 (cap 2) keeps ranks 0 and 1.
+    assert!(names.len() < towns, "crowded view kept every label: {names:?}");
+    // The cap keeps the most prominent: density 0.025 (cap 1) keeps rank 0.
     state.camera = map_camera(&fx.scene, 0.025, [400, 400]);
-    state.display.label_density = 0.05;
+    state.display.label_density = 0.025;
     let names: Vec<String> =
         labels(&fx.scene, &state, [400, 400]).into_iter().map(|l| l.text).collect();
-    assert_eq!(names, ["Wānaka", "Glenorchy"]);
+    assert_eq!(names, ["Wānaka"]);
     // Density 0: no labels at all; the markers stay.
     state.display.label_density = 0.0;
     assert!(labels(&fx.scene, &state, [400, 400]).is_empty());
-    assert_eq!(lists(&fx, &state, &state.camera.clone(), [400, 400]).places.len(), 4);
+    assert_eq!(lists(&fx, &state, &state.camera.clone(), [400, 400]).places.len(), towns);
 }
 
 #[test]
@@ -175,8 +182,9 @@ fn layer_toggles_change_the_draw_lists_and_the_attribution() {
     let kinds = |s: &ViewState| -> Vec<LineKind> {
         lists(&fx, s, &cam, size).lines.iter().map(|l| l.0).collect()
     };
+    let ctx = context(&fx);
     assert_eq!(kinds(&state), [LineKind::Lake, LineKind::Coast, LineKind::Basin]);
-    assert_eq!(lists(&fx, &state, &cam, size).places.len(), 5);
+    assert_eq!(lists(&fx, &state, &cam, size).places.len(), ctx.places.len());
     assert!(cx::attribution_shown(&fx.scene, &state));
     state.layers.rivers = true;
     state.layers.roads = true;
@@ -197,8 +205,10 @@ fn layer_toggles_change_the_draw_lists_and_the_attribution() {
     let l = lists(&fx, &state, &cam, size);
     assert!(l.lines.is_empty() && l.places.is_empty());
     assert!(!cx::attribution_shown(&fx.scene, &state));
-    // A store without context: nothing, and no attribution even with the layers on.
-    let plain = Fixture::with_store(SyntheticStore::analytic());
+    // A scene without context: nothing, and no attribution even with the layers on.
+    let mut scene = fx.scene.clone();
+    (scene.context, scene.context_summary) = (None, None);
+    let plain = Fixture::with_scene(fx.store.clone(), scene);
     let s = context_state(&plain);
     assert!(lists(&plain, &s, &cam, size).lines.is_empty());
     assert!(!cx::attribution_shown(&plain.scene, &s));
@@ -223,7 +233,7 @@ fn cuts_remove_lines_and_labels() {
     }
     assert!(l.places.iter().all(|p| p.1[0] <= x_cut));
     let names: Vec<String> = labels(&fx.scene, &state, size).into_iter().map(|l| l.text).collect();
-    assert!(!names.iter().any(|n| n == "Wānaka" || n == "Luggate"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "Wānaka"), "{names:?}");
     assert!(names.iter().any(|n| n == "Glenorchy"), "{names:?}");
     // The top cut down: nothing is draped.
     state.block.cuts[2][0] = 2;
@@ -247,7 +257,7 @@ fn hidden_places_lose_their_labels() {
     let ground = cx::Ground::of(&fx.scene);
     let clip = cx::clip_rect(&fx.scene, &state).unwrap();
     let proj = cx::Projector::new(&cam, size);
-    let ctx = fx.scene.context.clone().unwrap();
+    let ctx = context(&fx);
     let hidden: Vec<bool> = ctx
         .places
         .iter()
@@ -276,7 +286,8 @@ fn save_sample(name: &str, img: &Image) {
 }
 
 /// The texts the overlays paint for a state (galleys of the painted text shapes).
-fn painted_texts(scene: &svs_core::SceneInfo, state: &ViewState) -> Vec<String> {
+fn painted_texts(fx: &Fixture, state: &ViewState) -> Vec<String> {
+    let scene = &fx.scene;
     let ctx = egui::Context::default();
     let flags = svs_render::overlay::OverlayFlags {
         colour_bar: false,
@@ -284,12 +295,12 @@ fn painted_texts(scene: &svs_core::SceneInfo, state: &ViewState) -> Vec<String> 
         time: false,
         labels: false,
     };
-    let luts = svs_core::Luts::reference();
+    let luts = fx.luts();
     let status = svs_session::Status::default();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         let painter = ui.ctx().layer_painter(egui::LayerId::background());
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
-        svs_render::overlay::paint(&painter, rect, scene, &luts, state, &status, flags);
+        svs_render::overlay::paint(&painter, rect, scene, luts, state, &status, flags);
     });
     out.textures_delta.clear();
     let mut texts: Vec<String> = out
@@ -310,16 +321,16 @@ fn attribution_is_painted_iff_a_context_layer_is_on() {
     let mut state = context_state(&fx);
     state.camera = map_camera(&fx.scene, 0.025, [400, 400]);
     let attribution = fx.scene.context.as_ref().unwrap().attribution.clone();
-    let texts = painted_texts(&fx.scene, &state);
+    let texts = painted_texts(&fx, &state);
     assert!(texts.contains(&attribution), "{texts:?}");
     assert!(texts.iter().any(|t| t == "Wānaka"));
     // Only rivers on (no labels): still attributed.
     let l = &mut state.layers;
     (l.towns, l.stations, l.lakes, l.coast, l.basins, l.rivers) =
         (false, false, false, false, false, true);
-    assert_eq!(painted_texts(&fx.scene, &state), std::slice::from_ref(&attribution));
+    assert_eq!(painted_texts(&fx, &state), std::slice::from_ref(&attribution));
     state.layers.rivers = false;
-    assert!(painted_texts(&fx.scene, &state).is_empty());
+    assert!(painted_texts(&fx, &state).is_empty());
 }
 
 /// Label placement is cached per thread while nothing it depends on changes: the
