@@ -166,6 +166,34 @@ impl Topography {
         Ok(Topography { grid, levels, layer_depth_m, layer_weight, layer_weight_fallback, range_m })
     }
 
+    /// WP-L2: the same relief over another layer profile (a stacked scene grid with this
+    /// grid's (ni, nj)), reusing the elevation pyramid instead of rebuilding it.
+    pub fn restacked(
+        &self,
+        grid: NodeGrid,
+        layer_depth_m: Vec<f32>,
+        layer_weight: Vec<f32>,
+    ) -> Result<Topography, String> {
+        let [ni, nj, nk] = grid.shape;
+        if [ni, nj] != [self.grid.shape[0], self.grid.shape[1]] {
+            return Err(format!("topography: restacked onto a {ni} x {nj} grid"));
+        }
+        if layer_depth_m.len() != nk
+            || layer_weight.len() != nk
+            || layer_depth_m.iter().chain(&layer_weight).any(|v| !v.is_finite())
+        {
+            return Err(format!("topography: bad layer profile for nk = {nk}"));
+        }
+        Ok(Topography {
+            grid,
+            levels: self.levels.clone(),
+            layer_depth_m,
+            layer_weight,
+            layer_weight_fallback: false,
+            range_m: self.range_m,
+        })
+    }
+
     /// ē = −d(0) (m): the model is exact at the surface (w(0) = 1).
     pub fn mean_elevation_m(&self) -> f64 {
         -f64::from(self.layer_depth_m[0])

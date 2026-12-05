@@ -104,7 +104,12 @@ fn level_zero_is_not_requested_when_a_coarser_level_suffices() {
         values_of(s, &svs_engine::DataKey { grid: 0, source: Source::Volume, level: 1, frame: 0 })
             + values_of(
                 s,
-                &svs_engine::DataKey { grid: 0, source: Source::Surface, level: 1, frame: 0 },
+                &svs_engine::DataKey {
+                    grid: 0,
+                    source: Source::Surface { crop: None },
+                    level: 1,
+                    frame: 0,
+                },
             )
     });
 }

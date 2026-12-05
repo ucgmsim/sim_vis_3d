@@ -194,7 +194,7 @@ impl ResidentVolume {
     ) -> Result<Self, UploadError> {
         let companding = codes_of(t)?;
         let texture = texture_3d(gpu, &format!("volume L{level} f{frame}"), t.dims, &t.buf)?;
-        Ok(ResidentVolume { level, frame, texture, companding })
+        Ok(ResidentVolume { level, frame, texture, companding, offset: [0; 2] })
     }
 }
 
@@ -213,7 +213,16 @@ impl ResidentPlane {
         let companding = codes_of(t)?;
         let label = format!("plane {slice_id} L{level}@{index} f{frame}");
         let texture = texture_3d(gpu, &label, t.dims, &t.buf)?;
-        Ok(ResidentPlane { slice_id, level, index, frame, texture, companding, grid: 0 })
+        Ok(ResidentPlane {
+            slice_id,
+            level,
+            index,
+            frame,
+            texture,
+            companding,
+            grid: 0,
+            offset: [0; 2],
+        })
     }
 }
 

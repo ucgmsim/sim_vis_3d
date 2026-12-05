@@ -1644,6 +1644,51 @@ impl SceneStore for Hdf5Store {
         self.static_of(g, what, level)
     }
 
+    fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]> {
+        let c = if surface {
+            self.surface.get(usize::from(level))?
+        } else {
+            self.grids.get(usize::from(grid))?.vol.get(usize::from(level))?.as_ref()?
+        };
+        Some([c.chunk[0], c.chunk[1]])
+    }
+
+    fn read_grid_plane_crop(
+        &self,
+        grid: u8,
+        axis: Axis,
+        index: usize,
+        frame: usize,
+        level: u8,
+        crop: crate::Crop,
+    ) -> Result<TexFrame> {
+        let g = self.grid_data(grid)?;
+        let v = self.volume_of(g, level)?;
+        if index >= v.shape[axis.index()] {
+            // The whole-plane read gives the right error.
+            return self.plane_of(g, axis, index, frame, level);
+        }
+        self.check_frame(frame)?;
+        let (mut lo, mut hi) = crate::crop_box(axis, crop, v.shape);
+        lo[axis.index()] = index;
+        hi[axis.index()] = index + 1;
+        if (0..3).any(|a| hi[a] <= lo[a]) {
+            return Err(StoreError::OutOfRange(format!("empty crop {crop:?}")));
+        }
+        self.codes(v, frame, lo, hi)
+    }
+
+    fn read_surface_crop(&self, frame: usize, level: u8, crop: crate::Crop) -> Result<TexFrame> {
+        let l = self.level(level)?;
+        self.check_frame(frame)?;
+        let s = &self.surface[l];
+        let (lo, hi) = crate::crop_box(Axis::Z, crop, s.shape);
+        if (0..3).any(|a| hi[a] <= lo[a]) {
+            return Err(StoreError::OutOfRange(format!("empty crop {crop:?}")));
+        }
+        self.codes(s, frame, lo, hi)
+    }
+
     fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
         self.grids
             .get(usize::from(grid))

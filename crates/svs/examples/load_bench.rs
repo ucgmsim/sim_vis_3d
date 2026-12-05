@@ -54,6 +54,22 @@ fn until_complete(e: &Engine, frame: Option<u32>) -> f64 {
     }
 }
 
+/// WP-L2: ticks until a frame of the current revision (and `frame`, if given) has been
+/// presented, complete or not (coarse first); returns ms.
+fn until_shown(e: &Engine, frame: Option<u32>) -> f64 {
+    let t0 = Instant::now();
+    let rev = e.snapshot().revision;
+    loop {
+        e.tick(Instant::now());
+        let fs = e.status().frame_stats.clone();
+        if fs.presented > 0 && fs.revision >= rev && frame.is_none_or(|f| fs.frame == f) {
+            return ms(t0);
+        }
+        assert!(t0.elapsed() < Duration::from_secs(120), "timed out");
+        std::thread::sleep(Duration::from_micros(500));
+    }
+}
+
 fn status_kb(key: &str) -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -161,8 +177,10 @@ fn main() {
     let dyn_store: Arc<dyn SceneStore> = store.clone();
     let e = Engine::start(dyn_store, Some(gpu), options).expect("engine");
     let engine_ms = ms(t);
+    let st = e.start_timings();
 
-    let first_ms = until_complete(&e, None);
+    let first_shown_ms = until_shown(&e, None);
+    let first_ms = first_shown_ms + until_complete(&e, None);
     let fs = e.status().frame_stats.clone();
     let first = json!({
         "decode_ms": fs.decode_ms, "upload_ms": fs.upload_ms, "render_ms": fs.render_ms,
@@ -177,14 +195,18 @@ fn main() {
 
     // Scrub: 30 random jumps.
     let mut seed = 0x9e37_79b9_u64;
+    let mut scrub_shown = Vec::new();
     let mut scrub: Vec<f64> = (0..30)
         .map(|_| {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let f = ((seed >> 33) % u64::from(nt)) as u32;
             submit(&e, vec![Command::SetFrame { frame: f }]);
-            until_complete(&e, Some(f))
+            let shown = until_shown(&e, Some(f));
+            scrub_shown.push(shown);
+            shown + until_complete(&e, Some(f))
         })
         .collect();
+    let scrub_shown_med = percentile(&mut scrub_shown, 0.5);
     let scrub_med = percentile(&mut scrub, 0.5);
     let scrub_p95 = percentile(&mut scrub, 0.95);
 
@@ -222,6 +244,43 @@ fn main() {
     let close_first_ms = until_complete(&e, None);
     let close_play = playback(&e, &store, secs);
 
+    // WP-L2: pan while zoomed in (paused): 20 steps of 1 km east, each until complete.
+    store.reset_io_stats();
+    let mut pan: Vec<f64> = (1..=20)
+        .map(|n| {
+            submit(
+                &e,
+                vec![Command::SetCamera {
+                    camera: CameraPatch {
+                        target_km: Some([c.x + f64::from(n), c.y, 0.0]),
+                        ..Default::default()
+                    },
+                }],
+            );
+            until_complete(&e, None)
+        })
+        .collect();
+    let pan_io = store.io_stats();
+    let pan_med = percentile(&mut pan, 0.5);
+    let pan_max = percentile(&mut pan, 1.0);
+
+    // WP-L2: zoom in from the whole domain to a 3 km close-up: first shown (coarse) and
+    // the selected levels shown (complete).
+    submit(&e, vec![Command::ResetCamera]);
+    until_complete(&e, None);
+    submit(
+        &e,
+        vec![Command::SetCamera {
+            camera: CameraPatch {
+                target_km: Some([c.x, c.y, 0.0]),
+                distance_km: Some(3.0),
+                ..Default::default()
+            },
+        }],
+    );
+    let zoom_shown_ms = until_shown(&e, None);
+    let zoom_in_ms = zoom_shown_ms + until_complete(&e, None);
+
     let out = json!({
         "store": path, "adapter": adapter, "frames": nt,
         "open_ms": open_ms,
@@ -233,11 +292,20 @@ fn main() {
         "gpu_device_ms": gpu_ms,
         "open_and_gpu_ms": open_and_gpu_ms,
         "engine_start_ms": engine_ms,
+        "engine_start": {
+            "scene_ms": st.scene_ms, "renderer_ms": st.renderer_ms, "total_ms": st.total_ms,
+            "pipelines_ms": st.renderer.pipelines_ms, "textures_ms": st.renderer.textures_ms,
+            "topo_ms": st.renderer.topo_ms, "rupture_ms": st.renderer.rupture_ms,
+        },
         "first_frame_ms": first_ms,
+        "first_shown_ms": first_shown_ms,
         "first": first,
         "process_to_first_frame_ms": to_first_frame_ms,
         "play_default": default_play,
-        "scrub_ms": {"median": scrub_med, "p95": scrub_p95},
+        "scrub_ms": {"median": scrub_med, "p95": scrub_p95, "shown_median": scrub_shown_med},
+        "pan_ms": {"median": pan_med, "max": pan_max, "mb_read": pan_io.bytes as f64 / 1e6},
+        "zoom_in_ms": zoom_in_ms,
+        "zoom_in_shown_ms": zoom_shown_ms,
         "drag_ms": {"median": drag_med, "max": drag_max},
         "closeup_first_ms": close_first_ms,
         "play_closeup": close_play,

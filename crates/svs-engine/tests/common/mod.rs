@@ -14,7 +14,7 @@ use svs_engine::{Budgets, Engine, EngineOptions};
 use svs_render::GpuContext;
 use svs_session::{Command, CommandBatch, Origin, SessionHandle};
 use svs_store::{
-    CostEstimate, SceneStore, StaticField, StoreMeta, SyntheticStore, TexFrame,
+    CostEstimate, Crop, SceneStore, StaticField, StoreMeta, SyntheticStore, TexFrame,
     synthetic::SyntheticParams,
 };
 
@@ -35,6 +35,8 @@ pub struct Call {
     pub level: u8,
     pub frame: usize,
     pub thread: ThreadId,
+    /// WP-L2: the crop of a cropped plane or surface read.
+    pub crop: Option<Crop>,
 }
 
 /// Wraps a store, recording every data call and optionally blocking them until opened.
@@ -45,6 +47,11 @@ pub struct Counting {
     pub calls: Mutex<Vec<Call>>,
     gate: Mutex<bool>,
     gate_cv: Condvar,
+    /// WP-L2: lateral chunk extents offered for crops (`None`: no crops).
+    pub chunk: Mutex<Option<[usize; 2]>>,
+    /// WP-L2: plane and surface reads wait while set (volumes still answer).
+    planes_gate: Mutex<bool>,
+    planes_cv: Condvar,
 }
 
 impl Counting {
@@ -55,6 +62,9 @@ impl Counting {
             calls: Mutex::new(Vec::new()),
             gate: Mutex::new(true),
             gate_cv: Condvar::new(),
+            chunk: Mutex::new(None),
+            planes_gate: Mutex::new(true),
+            planes_cv: Condvar::new(),
         })
     }
 
@@ -79,6 +89,9 @@ impl Counting {
             calls: Mutex::new(Vec::new()),
             gate: Mutex::new(true),
             gate_cv: Condvar::new(),
+            chunk: Mutex::new(None),
+            planes_gate: Mutex::new(true),
+            planes_cv: Condvar::new(),
         })
     }
 
@@ -90,6 +103,35 @@ impl Counting {
             return Err(svs_store::StoreError::Absent(format!("volume level {level}")));
         }
         Ok(())
+    }
+
+    /// WP-L2: opens or closes plane and surface reads only.
+    pub fn set_planes_open(&self, open: bool) {
+        *self.planes_gate.lock().unwrap() = open;
+        self.planes_cv.notify_all();
+    }
+
+    /// WP-L2: offer crops of `chunk` lateral extents.
+    pub fn with_chunk(self: Arc<Self>, chunk: [usize; 2]) -> Arc<Self> {
+        *self.chunk.lock().unwrap() = Some(chunk);
+        self
+    }
+
+    fn record_crop(&self, grid: u8, kind: Kind, level: u8, frame: usize, crop: Option<Crop>) {
+        self.calls.lock().unwrap().push(Call {
+            grid,
+            kind,
+            level,
+            frame,
+            thread: std::thread::current().id(),
+            crop,
+        });
+        {
+            let g = self.planes_gate.lock().unwrap();
+            let _g = self.planes_cv.wait_while(g, |open| !*open).unwrap();
+        }
+        let g = self.gate.lock().unwrap();
+        let _g = self.gate_cv.wait_while(g, |open| !*open).unwrap();
     }
 
     pub fn set_open(&self, open: bool) {
@@ -113,7 +155,12 @@ impl Counting {
             level,
             frame,
             thread: std::thread::current().id(),
+            crop: None,
         });
+        if matches!(kind, Kind::Plane(..) | Kind::Surface) {
+            let g = self.planes_gate.lock().unwrap();
+            let _g = self.planes_cv.wait_while(g, |open| !*open).unwrap();
+        }
         let g = self.gate.lock().unwrap();
         let _g = self.gate_cv.wait_while(g, |open| !*open).unwrap();
     }
@@ -203,6 +250,35 @@ impl SceneStore for Counting {
     }
     fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
         self.inner.grid_decode_cost(grid, level)
+    }
+    fn lateral_chunk(&self, _grid: u8, _level: u8, _surface: bool) -> Option<[usize; 2]> {
+        *self.chunk.lock().unwrap()
+    }
+    fn read_grid_plane_crop(
+        &self,
+        grid: u8,
+        axis: Axis,
+        index: usize,
+        frame: usize,
+        level: u8,
+        crop: Crop,
+    ) -> svs_store::Result<TexFrame> {
+        self.record_crop(grid, Kind::Plane(axis, index), level, frame, Some(crop));
+        if grid == 0 {
+            self.absent(level)?;
+        }
+        let whole = self.inner.read_grid_plane(grid, axis, index, frame, level)?;
+        Ok(svs_store::crop_frame(&whole, axis, crop))
+    }
+    fn read_surface_crop(
+        &self,
+        frame: usize,
+        level: u8,
+        crop: Crop,
+    ) -> svs_store::Result<TexFrame> {
+        self.record_crop(0, Kind::Surface, level, frame, Some(crop));
+        let whole = self.inner.read_surface(frame, level)?;
+        Ok(svs_store::crop_frame(&whole, Axis::Z, crop))
     }
 }
 

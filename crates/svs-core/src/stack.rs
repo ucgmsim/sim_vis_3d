@@ -1,4 +1,6 @@
-//! WP-MG2: the scene as a stack of grids and parts (DESIGN.md §32).
+    /// Largest |e₁ − ē₁ − α (e₀ − m₀)| over the fitted nodes (m; WP-L2: a strided sample):
+    /// how far the grid's own surface is from a scaled copy of the top grid's; the depth
+    /// error is this × |w(k)|./! WP-MG2: the scene as a stack of grids and parts (DESIGN.md §32).
 //!
 //! A store holds one grid (format 2) or several mesh-refinement grids stacked in depth
 //! (format 3, grid 0 on top). Within a grid whose volume starts above level 0
@@ -279,8 +281,9 @@ pub struct LowerProfile {
     pub weight: Vec<f32>,
     /// α.
     pub alpha: f64,
-    /// Largest |e₁ − ē₁ − α (e₀ − m₀)| over the grid's nodes (m): how far the grid's own
-    /// surface is from a scaled copy of the top grid's; the depth error is this × |w(k)|.
+    /// Largest |e₁ − ē₁ − α (e₀ − m₀)| over the fitted nodes (m; WP-L2: a strided sample):
+    /// how far the grid's own surface is from a scaled copy of the top grid's; the depth
+    /// error is this × |w(k)|.
     pub residual_m: f64,
 }
 
@@ -294,16 +297,22 @@ pub fn lower_profile(g: &GridInfo, top: &Topography) -> Option<LowerProfile> {
         return None;
     }
     let t = &top.grid;
-    // e₀ at each of the grid's nodes (fractional top-grid level-0 indices).
-    let mut e0 = Vec::with_capacity(ni * nj);
-    for i in 0..ni {
+    // e₀ at the grid's nodes (fractional top-grid level-0 indices). WP-L2: on a strided
+    // sample of at most ~2^16 nodes (the fit of two smooth surfaces; every node took 40 ms
+    // of engine start at production scale).
+    let stride = ((ni * nj) as f64 / 65536.0).sqrt().ceil().max(1.0) as usize;
+    let mut e0 = Vec::new();
+    let mut e1s = Vec::new();
+    for i in (0..ni).step_by(stride) {
         let fi = (g.grid.origin_m[0] + i as f64 * g.grid.h_m[0] - t.origin_m[0]) / t.h_m[0];
-        for j in 0..nj {
+        for j in (0..nj).step_by(stride) {
             let fj = (g.grid.origin_m[1] + j as f64 * g.grid.h_m[1] - t.origin_m[1]) / t.h_m[1];
             e0.push(top.elevation_at(0, fi, fj));
+            e1s.push(e1[i * nj + j]);
         }
     }
-    let n = (ni * nj) as f64;
+    let e1 = &e1s;
+    let n = e0.len() as f64;
     let m0 = e0.iter().sum::<f64>() / n;
     let m1 = e1.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
     let (mut sxy, mut sxx) = (0.0, 0.0);
@@ -339,10 +348,7 @@ pub fn stack_topography(
 ) -> Result<Topography, String> {
     let scene = scene_grid(grids);
     let [ni, nj, _] = scene.shape;
-    let elevation = match top {
-        Some(t) => t.levels[0].elevation_m.clone(),
-        None => vec![0.0; ni * nj],
-    };
+    let elevation = if top.is_some() { Vec::new() } else { vec![0.0; ni * nj] };
     let mut depth = Vec::with_capacity(scene.shape[2]);
     let mut weight = Vec::with_capacity(scene.shape[2]);
     for (n, g) in grids.iter().enumerate() {
@@ -366,7 +372,11 @@ pub fn stack_topography(
             }
         }
     }
-    Topography::new(scene, elevation, depth, Some(weight))
+    match top {
+        // WP-L2: the stacked scene has the top grid's (ni, nj): reuse its elevation pyramid.
+        Some(t) => t.restacked(scene, depth, weight),
+        None => Topography::new(scene, elevation, depth, Some(weight)),
+    }
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use glam::DVec3;
 use svs_core::{Axis, DisplayKind, SceneInfo};
 use svs_render::{geom, upload::plane_index_at_level};
 use svs_session::{Orientation, SliceLayer, ViewState};
-use svs_store::StaticField;
+use svs_store::{Crop, StaticField};
 
 /// Where a texture comes from in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,9 +21,14 @@ pub enum Source {
         axis: Axis,
         /// Index at the key's level.
         index: u32,
+        /// WP-L2: the chunk-aligned lateral part read (`None`: the whole plane).
+        crop: Option<Crop>,
     },
     /// The free surface (`read_surface`).
-    Surface,
+    Surface {
+        /// WP-L2: the chunk-aligned part read (`None`: the whole surface).
+        crop: Option<Crop>,
+    },
     /// A static field (`read_static`; frame is 0).
     Static(StaticField),
 }
@@ -75,6 +80,9 @@ pub struct PlannedPlane {
     pub grid: u8,
     /// WP-MG2: the piece's scene-k range (`None`: the whole plane, a single-part scene).
     pub k_range: Option<[f64; 2]>,
+    /// WP-L2: the world (x, y) box (km, flat) of the piece's part inside the view frustum
+    /// (`None`: unknown, read whole), from which [`crate::crop`] derives its crop.
+    pub view_xy: Option<[[f64; 2]; 2]>,
 }
 
 impl PlannedPlane {
@@ -175,14 +183,18 @@ pub fn values_of(scene: &SceneInfo, key: &DataKey) -> u64 {
     let Some(g) = grids.get(usize::from(key.grid)) else { return 0 };
     let Some(l) = g.levels.get(usize::from(key.level)) else { return 0 };
     let [ni, nj, nk] = l.shape.map(|n| n as u64);
+    // WP-L2: a crop's lateral extents.
+    let lateral = |crop: &Option<Crop>, n: u64, a: usize| {
+        crop.map_or(n, |c| u64::from(c[a][1].saturating_sub(c[a][0])).min(n))
+    };
     match key.source {
         Source::Volume | Source::Static(_) => ni * nj * nk,
-        Source::Plane { axis, .. } => match axis {
-            Axis::X => nj * nk,
-            Axis::Y => ni * nk,
-            Axis::Z => ni * nj,
+        Source::Plane { axis, crop, .. } => match axis {
+            Axis::X => lateral(&crop, nj, 1) * nk,
+            Axis::Y => lateral(&crop, ni, 0) * nk,
+            Axis::Z => lateral(&crop, ni, 0) * lateral(&crop, nj, 1),
         },
-        Source::Surface => ni * nj,
+        Source::Surface { crop } => lateral(&crop, ni, 0) * lateral(&crop, nj, 1),
     }
 }
 
@@ -191,7 +203,7 @@ pub fn values_of(scene: &SceneInfo, key: &DataKey) -> u64 {
 /// coarsest level (sampled from the resident volume) and for oblique slices.
 fn source_for(scene: &SceneInfo, p: &PlannedPlane, coarse: u8) -> Option<Source> {
     if p.surface {
-        return Some(Source::Surface);
+        return Some(Source::Surface { crop: None });
     }
     let (axis, index0) = geom::axis_of(&p.orientation)?;
     if p.level >= coarse {
@@ -201,7 +213,7 @@ fn source_for(scene: &SceneInfo, p: &PlannedPlane, coarse: u8) -> Option<Source>
     let g = &grids[usize::from(p.grid)];
     let lg = g.flat_level(&scene.grid, p.level);
     let index = plane_index_at_level(&scene.grid, &lg, axis, index0) as u32;
-    Some(Source::Plane { axis, index })
+    Some(Source::Plane { axis, index, crop: None })
 }
 
 fn axis_orientation(axis: Axis, index: u32) -> Orientation {
@@ -240,6 +252,7 @@ fn pieces(
         };
         let mut p = template.clone();
         p.level = level.max(min_level);
+        p.view_xy = crate::crop::visible_xy(camera, viewport, corners, topo);
         return vec![p];
     }
     let z = |k: f64| -(scene.grid.origin_m[2] + k * scene.grid.h_m[2]) / 1000.0;
@@ -281,6 +294,7 @@ fn pieces(
         p.grid = part.grid;
         p.level = level;
         p.k_range = Some([a, b]);
+        p.view_xy = crate::crop::visible_xy(camera, viewport, &piece_corners, topo);
         p.source = if template.source.is_some() || matches!(template.kind, PlaneKind::Slice(_)) {
             source_for(scene, &p, coarse)
         } else {
@@ -296,6 +310,7 @@ fn pieces(
             && last.render_id == p.render_id
         {
             last.k_range = Some([last.k_range.unwrap()[0], b]);
+            last.view_xy = crate::crop::union_xy(last.view_xy, p.view_xy);
             continue;
         }
         out.push(p);
@@ -338,6 +353,7 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
             source: (!matches!(layer, SliceLayer::Relief)).then_some(Source::Volume),
             grid: 0,
             k_range: None,
+            view_xy: None,
         };
         let (a, b) =
             if axis == Axis::Z { (f64::from(f.index0), f64::from(f.index0)) } else { (k_lo, k_hi) };
@@ -351,7 +367,7 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
             if surface {
                 // The top face's surface dataset (grid 0) starts at level 0.
                 p.grid = 0;
-                p.source = Some(Source::Surface);
+                p.source = Some(Source::Surface { crop: None });
             } else if multi_part {
                 // p.source was computed per piece.
             } else if !matches!(layer, SliceLayer::Relief) {
@@ -388,6 +404,7 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
             source: None,
             grid: 0,
             k_range: None,
+            view_xy: None,
         };
         let nk = grid.shape[2].saturating_sub(1) as f64;
         let (a, b) = match geom::axis_of(&s.orientation) {

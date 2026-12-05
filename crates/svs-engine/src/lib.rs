@@ -30,6 +30,7 @@
 //!   ring cap ([`EngineOptions::ring_bytes`]) is reached; anything not wanted by the current
 //!   plan (or a pending screenshot) is evicted at once.
 
+mod crop;
 mod faces;
 mod lod;
 mod overlay_pass;
@@ -179,6 +180,19 @@ pub struct SliceImage {
     pub values: svs_session::SliceImageData,
 }
 
+/// WP-L2: [`Engine::start`] phases (ms).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StartTimings {
+    /// `scene_info` (stacking, relief summary).
+    pub scene_ms: f64,
+    /// `Renderer::new` (its own phases in `renderer`).
+    pub renderer_ms: f64,
+    /// The renderer's phases.
+    pub renderer: svs_render::RendererTimings,
+    /// The whole start.
+    pub total_ms: f64,
+}
+
 /// Exactly what a draw was given, so a test (or a GUI) can redraw it with svs-render.
 #[derive(Debug, Clone)]
 pub struct DrawRecord {
@@ -211,7 +225,8 @@ struct Presented {
 enum GpuTex {
     Volume(ResidentVolume),
     Static(ResidentStatic),
-    Plane(wgpu::Texture, svs_store::Companding),
+    /// A plane texture, its companding and (WP-L2) its crop's level (i, j) offset.
+    Plane(wgpu::Texture, svs_store::Companding, [u32; 2]),
 }
 
 impl GpuTex {
@@ -219,7 +234,7 @@ impl GpuTex {
         let t = match self {
             GpuTex::Volume(v) => &v.texture,
             GpuTex::Static(s) => &s.texture,
-            GpuTex::Plane(t, _) => t,
+            GpuTex::Plane(t, _, _) => t,
         };
         let s = t.size();
         let texel = if t.format() == svs_render::WAVE_FORMAT_F16 { 2 } else { 1 };
@@ -247,11 +262,15 @@ struct Core {
     discarded: u64,
     last_record: Option<DrawRecord>,
     plan: Option<Plan>,
+    /// WP-L2: the crop each visible piece last asked for (hysteresis, [`crop::apply`]).
+    crops: HashMap<crop::CropId, Option<svs_store::Crop>>,
 }
 
 struct Inner {
     store: Arc<dyn SceneStore>,
     scene: SceneInfo,
+    /// WP-L2: the store's lateral chunk extents, for cropped plane reads.
+    chunks: crop::Chunks,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
     luts: Luts,
@@ -274,6 +293,7 @@ struct Inner {
     shutdown: AtomicBool,
     ever_ready: AtomicBool,
     driver: Mutex<Option<std::thread::JoinHandle<()>>>,
+    start_timings: Mutex<StartTimings>,
 }
 
 /// The session host.
@@ -475,13 +495,20 @@ impl Inner {
     fn upload(&self, gpu: &GpuContext, key: &DataKey, dec: &Decoded) -> Option<GpuTex> {
         let t = &*dec.frame;
         let r = match key.source {
-            Source::Volume | Source::Surface => {
-                ResidentVolume::upload(gpu, key.level, key.frame, t).map(GpuTex::Volume)
+            Source::Volume | Source::Surface { .. } => {
+                ResidentVolume::upload(gpu, key.level, key.frame, t).map(|mut v| {
+                    v.offset = crop_offset(key.source);
+                    GpuTex::Volume(v)
+                })
             }
             Source::Static(_) => ResidentStatic::upload(gpu, key.level, t).map(GpuTex::Static),
             Source::Plane { .. } => {
                 upload::texture_3d(gpu, "svs plane", t.dims, &t.buf).map(|tex| {
-                    GpuTex::Plane(tex, t.buf.companding().unwrap_or(placeholder_companding()))
+                    GpuTex::Plane(
+                        tex,
+                        t.buf.companding().unwrap_or(placeholder_companding()),
+                        crop_offset(key.source),
+                    )
                 })
             }
         };
@@ -540,8 +567,10 @@ impl Inner {
             let Some(source) = pl.source else { continue };
             let key = DataKey { grid: pl.grid, source, level: pl.level, frame };
             match (source, get(&key)) {
-                (Source::Surface, Some(GpuTex::Volume(v))) => resident.surface = Some(v.clone()),
-                (Source::Plane { index, .. }, Some(GpuTex::Plane(t, c))) => {
+                (Source::Surface { .. }, Some(GpuTex::Volume(v))) => {
+                    resident.surface = Some(v.clone())
+                }
+                (Source::Plane { index, .. }, Some(GpuTex::Plane(t, c, offset))) => {
                     let dup = resident.planes.iter().any(|r| {
                         r.slice_id == pl.render_id
                             && r.grid == pl.grid
@@ -557,6 +586,7 @@ impl Inner {
                             texture: t.clone(),
                             companding: *c,
                             grid: pl.grid,
+                            offset: *offset,
                         })
                     }
                 }
@@ -627,8 +657,12 @@ impl Inner {
             core.last_interaction.is_some_and(|t| now.duration_since(t) < INTERACTION_HOLD);
         let playing = snap.state.time.playing;
         let mut p = plan(&self.scene, &snap.state, core.viewport);
+        // WP-L2: each piece reads only the chunks its view needs (before the budget test,
+        // which then counts the cropped values).
+        crop::apply(&mut p, &self.scene, &self.chunks, &mut core.crops);
         if (playing || interacting) && self.over_budget(core, &p, &snap.state, playing) {
             p = p.coarsened(&self.scene);
+            crop::apply(&mut p, &self.scene, &self.chunks, &mut core.crops);
         }
         core.tick_wanted = self.wanted_for(&p, &snap.state, playing);
         self.request(core);
@@ -685,7 +719,13 @@ impl Inner {
         let resident = keys.iter().filter(|k| core.cache.contains_key(k)).count();
         let complete = resident == keys.len();
         let same_frame = core.presented.is_none_or(|q| q.frame == frame);
-        if !(complete || (same_frame && core.cache.contains_key(&keys[0]))) {
+        // WP-L2 coarse first: on open, a scrub or a camera jump, present as soon as the
+        // coarsest volumes (grid 0 and the shown lower grids) of the frame are resident, and
+        // again as finer planes arrive. While playing, a new frame is shown only complete
+        // (the advance waits for it), as before.
+        let coarse_ready = keys[..1 + p.lower.len()].iter().all(|k| core.cache.contains_key(k));
+        let playing = snap.state.time.playing;
+        if !(complete || (coarse_ready && (same_frame || !playing))) {
             return None;
         }
         let sig = Presented {
@@ -731,11 +771,25 @@ impl Inner {
             shown: Some(p.coarse),
         });
         for pl in &p.planes {
-            let shown = pl.source.and_then(|source| {
-                core.cache
-                    .contains_key(&DataKey { grid: pl.grid, source, level: pl.level, frame })
-                    .then_some(pl.level)
-            });
+            // WP-L2: a plane not yet resident is drawn from its grid's coarsest volume.
+            let coarsest = |g: u8| {
+                if g == 0 { Some(p.coarse) } else { p.lower.iter().find(|l| l.0 == g).map(|l| l.1) }
+            };
+            let shown = match pl.source {
+                Some(source) => {
+                    if core.cache.contains_key(&DataKey {
+                        grid: pl.grid,
+                        source,
+                        level: pl.level,
+                        frame,
+                    }) {
+                        Some(pl.level)
+                    } else {
+                        coarsest(pl.grid)
+                    }
+                }
+                None => Some(pl.level),
+            };
             stats.levels.push(PlaneLevel { plane: pl.label(), level: pl.level, shown });
         }
         log::debug!(
@@ -956,6 +1010,17 @@ impl Inner {
     }
 }
 
+/// WP-L2: the level (i, j) of a cropped texture's first texel (`[0, 0]` uncropped).
+fn crop_offset(source: Source) -> [u32; 2] {
+    match source {
+        Source::Surface { crop: Some(c) } => [c[0][0], c[1][0]],
+        Source::Plane { axis, crop: Some(c), .. } => {
+            std::array::from_fn(|a| if a == axis.index() { 0 } else { c[a][0] })
+        }
+        _ => [0; 2],
+    }
+}
+
 fn placeholder_companding() -> svs_store::Companding {
     svs_store::Companding::standard(1.0, 1.0).expect("valid companding")
 }
@@ -983,7 +1048,10 @@ impl Engine {
         gpu: Option<GpuContext>,
         options: EngineOptions,
     ) -> Result<Arc<Engine>, EngineError> {
+        let t_start = Instant::now();
         let scene = scene_info(&*store);
+        let scene_ms = t_start.elapsed().as_secs_f64() * 1e3;
+        let chunks = crop::Chunks::of(&*store, &scene);
         if scene.levels.is_empty() {
             return Err(svs_store::StoreError::Invalid("the store has no levels".into()).into());
         }
@@ -1001,11 +1069,13 @@ impl Engine {
         let luts = store.meta().luts.clone();
         let overlay_extras =
             svs_render::overlay::OverlayExtras::of(&scene, &store.meta().time_aggregate);
+        let t_renderer = Instant::now();
         let renderer = gpu.as_ref().map(|g| {
             let statics =
                 StaticScene { luts: luts.clone(), rupture: store.rupture().cloned().map(Arc::new) };
             Renderer::new(g, &scene, &statics)
         });
+        let renderer_ms = t_renderer.elapsed().as_secs_f64() * 1e3;
         let status = Arc::new(Status {
             gpu: gpu.as_ref().map(|g| g.info.clone()).unwrap_or_default(),
             memory: MemoryStatus {
@@ -1041,7 +1111,9 @@ impl Engine {
                 discarded: 0,
                 last_record: None,
                 plan: None,
+                crops: HashMap::new(),
             }),
+            chunks,
             scene,
             gpu,
             renderer,
@@ -1062,6 +1134,7 @@ impl Engine {
             shutdown: AtomicBool::new(false),
             ever_ready: AtomicBool::new(false),
             driver: Mutex::new(None),
+            start_timings: Mutex::new(StartTimings::default()),
             options,
         });
         if let Some(period) = inner.options.auto_tick {
@@ -1081,7 +1154,18 @@ impl Engine {
                 .expect("spawn driver thread");
             *lock(&inner.driver) = Some(h);
         }
+        *lock(&inner.start_timings) = StartTimings {
+            scene_ms,
+            renderer_ms,
+            renderer: inner.renderer.as_ref().map(|r| r.build_timings).unwrap_or_default(),
+            total_ms: t_start.elapsed().as_secs_f64() * 1e3,
+        };
         Ok(Arc::new(Engine { inner }))
+    }
+
+    /// WP-L2: where [`Engine::start`] spent its time.
+    pub fn start_timings(&self) -> StartTimings {
+        *lock(&self.inner.start_timings)
     }
 
     /// The store.

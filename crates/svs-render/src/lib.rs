@@ -294,6 +294,67 @@ fn clip_quad(q: &geom::Quad, b: [[f64; 3]; 2]) -> geom::Quad {
     }
 }
 
+/// WP-L2: `lg` with its first node moved to level (i, j) = `offset` (a cropped texture).
+fn shifted(lg: &NodeGrid, offset: [u32; 2]) -> NodeGrid {
+    let mut g = *lg;
+    for (a, &o) in offset.iter().enumerate() {
+        g.origin_m[a] += f64::from(o) * g.h_m[a];
+        g.shape[a] = g.shape[a].saturating_sub(o as usize);
+    }
+    g
+}
+
+/// WP-L2: the world (x, y) box (km) between the first and last node centres of a texture
+/// of `dims` starting at level (i, j) = `offset` of `lg`, on a plane normal to `axis`;
+/// `None` for a whole plane (nothing cropped).
+fn crop_xy(lg: &NodeGrid, offset: [u32; 2], dims: [usize; 3], axis: Axis) -> Option<[[f64; 2]; 2]> {
+    let lateral = |a: usize| a != axis.index();
+    let whole = (0..2).all(|a| !lateral(a) || (offset[a] == 0 && dims[a] >= lg.shape[a]));
+    if whole {
+        return None;
+    }
+    // World Y ↔ i, world X ↔ j (`upload::tex_from_world`).
+    let range = |a: usize| {
+        if !lateral(a) {
+            return [f64::NEG_INFINITY, f64::INFINITY];
+        }
+        let n0 = f64::from(offset[a]);
+        let n1 = n0 + dims[a].saturating_sub(1) as f64;
+        [(lg.origin_m[a] + n0 * lg.h_m[a]) / 1000.0, (lg.origin_m[a] + n1 * lg.h_m[a]) / 1000.0]
+    };
+    Some([range(1), range(0)])
+}
+
+/// WP-L2: the intersection of two crop boxes (`None` = uncropped).
+fn intersect_xy(a: Option<[[f64; 2]; 2]>, b: Option<[[f64; 2]; 2]>) -> Option<[[f64; 2]; 2]> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(std::array::from_fn(|n| {
+            [a[n][0].max(b[n][0]), a[n][1].min(b[n][1]).max(a[n][0].max(b[n][0]))]
+        })),
+        (x, None) | (None, x) => x,
+    }
+}
+
+/// WP-L2: a quad split at a crop box: the part inside (drawn from the cropped texture,
+/// `true`) and up to four strips around it (drawn from the coarse volume, `false`); the
+/// whole quad, `true`, without a crop. Empty parts are dropped.
+fn split_quad(q: &geom::Quad, crop: Option<[[f64; 2]; 2]>) -> Vec<(geom::Quad, bool)> {
+    let Some([[x0, x1], [y0, y1]]) = crop else { return vec![(*q, true)] };
+    const BIG: f64 = f64::INFINITY;
+    let boxes = [
+        ([x0, x1], [y0, y1], true),
+        ([-BIG, x0], [-BIG, BIG], false),
+        ([x1, BIG], [-BIG, BIG], false),
+        ([x0, x1], [-BIG, y0], false),
+        ([x0, x1], [y1, BIG], false),
+    ];
+    boxes
+        .iter()
+        .map(|&([a, b], [c, d], fine)| (clip_quad(q, [[a, c, -BIG], [b, d, BIG]]), fine))
+        .filter(|(p, _)| p.edge_x.cross(p.edge_y).length() > 1e-12)
+        .collect()
+}
+
 /// WP-CTX2: what a view draws of the geographic context ([`Renderer::context_draw_lists`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ContextDrawLists {
@@ -440,6 +501,9 @@ pub struct ResidentVolume {
     pub texture: wgpu::Texture,
     /// The dataset's companding (shader uniforms).
     pub companding: Companding,
+    /// WP-L2: the level (i, j) of the texture's first texel: a cropped surface frame
+    /// (`[0, 0]` for a whole one). The part outside is drawn from the volume.
+    pub offset: [u32; 2],
 }
 
 /// A resident plane of an axis slice at some level (codes in store order).
@@ -461,6 +525,9 @@ pub struct ResidentPlane {
     pub companding: Companding,
     /// WP-MG2: the grid the plane belongs to (`index` is a node index of that grid's level).
     pub grid: u8,
+    /// WP-L2: the level (i, j) of the texture's first texel: a cropped plane (`[0, 0]` for a
+    /// whole one; the normal's entry is 0). The part outside is drawn from the volume.
+    pub offset: [u32; 2],
 }
 
 /// A resident single-component static volume.
@@ -515,6 +582,45 @@ pub struct Renderer {
     /// WP-TOPO: the relief of a curvilinear store; `None` draws exactly as before.
     topo: Option<topo::TopoGpu>,
     dummy_r32: wgpu::TextureView,
+    /// WP-L2: how long [`Renderer::new`] spent on each part (engine-start instrumentation).
+    pub build_timings: RendererTimings,
+}
+
+/// WP-L2: a lap timer for [`RendererTimings`]; always 0 on wasm32, where `Instant` panics.
+struct Lap(#[cfg(not(target_arch = "wasm32"))] std::time::Instant);
+
+impl Lap {
+    fn new() -> Self {
+        Lap(
+            #[cfg(not(target_arch = "wasm32"))]
+            std::time::Instant::now(),
+        )
+    }
+
+    /// ms since the last lap.
+    fn lap(&mut self) -> f64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ms = self.0.elapsed().as_secs_f64() * 1e3;
+            self.0 = std::time::Instant::now();
+            ms
+        }
+        #[cfg(target_arch = "wasm32")]
+        0.0
+    }
+}
+
+/// WP-L2: [`Renderer::new`] phases (ms).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RendererTimings {
+    /// Bind-group layouts and pipelines (shader compilation).
+    pub pipelines_ms: f64,
+    /// Sampler, LUT and dummy textures.
+    pub textures_ms: f64,
+    /// Relief mesh textures.
+    pub topo_ms: f64,
+    /// Rupture buffers and isochrones.
+    pub rupture_ms: f64,
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -654,6 +760,8 @@ struct SliceDraw {
 impl Renderer {
     /// Builds pipelines and uploads the static scene (LUTs, rupture, markers).
     pub fn new(gpu: &GpuContext, scene: &SceneInfo, statics: &StaticScene) -> Self {
+        let mut t_lap = Lap::new();
+        let mut build_timings = RendererTimings::default();
         let device = &gpu.device;
         use wgpu::ShaderStages as S;
         use wgpu::TextureViewDimension as D;
@@ -802,6 +910,7 @@ impl Renderer {
             },
         );
 
+        build_timings.pipelines_ms = t_lap.lap();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("svs linear clamp"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -853,7 +962,9 @@ impl Renderer {
         let mut slip_max_m = 1.0;
         let mut hypocentre_km = None;
         let mut iso: Vec<LineVertex> = Vec::new();
+        build_timings.textures_ms = t_lap.lap();
         let topo_gpu = scene.topography.clone().map(|t| topo::TopoGpu::new(gpu, t, &scene.georef));
+        build_timings.topo_ms = t_lap.lap();
         // TOPO: the rupture, its isochrones and the hypocentre sit below the local free
         // surface (SW4 source depths are measured from the topography), so they are lifted
         // by the local elevation (`Topography::source_lift_km`).
@@ -952,6 +1063,7 @@ impl Renderer {
             isochrones,
             topo: topo_gpu,
             dummy_r32: topo::dummy_r32(gpu),
+            build_timings: RendererTimings { rupture_ms: t_lap.lap(), ..build_timings },
         }
     }
 
@@ -1127,10 +1239,16 @@ impl Renderer {
                             .map(|p| {
                                 let lg = self.flat_level_grid(part.grid, p.level);
                                 let dims = upload::texture_dims(&p.texture);
-                                let m =
-                                    upload::plane_affine_dims(&lg, axis, p.index as usize, dims);
+                                // WP-L2: a cropped plane starts at its offset.
+                                let cropped = crop_xy(&lg, p.offset, dims, axis);
+                                let m = upload::plane_affine_dims(
+                                    &shifted(&lg, p.offset),
+                                    axis,
+                                    p.index as usize,
+                                    dims,
+                                );
                                 let m = upload::layout_affine(&p.texture, m);
-                                (m, p.companding, p.texture.clone(), p.level)
+                                (m, p.companding, p.texture.clone(), p.level, cropped)
                             })
                     };
                     let plane = plane_of(part);
@@ -1158,7 +1276,7 @@ impl Renderer {
                         let rest_src = rest_part.and_then(plane_of).or_else(|| {
                             volume_source(part.grid)
                                 .zip(volume_level(part.grid))
-                                .map(|((m, c, t), l)| (m, c, t, l))
+                                .map(|((m, c, t), l)| (m, c, t, l, None))
                         });
                         match (slab_src, rest_src) {
                             (Some(s0), Some(r1)) if r1.3 > 0 => {
@@ -1175,28 +1293,43 @@ impl Renderer {
                     } else {
                         None
                     };
-                    let source = match plane {
-                        Some((m, c, t, _)) => Some((m, c, t)),
+                    // WP-L2: a cropped plane draws only the part its texture covers (with the
+                    // blend partner's crop too); the rest of the piece samples the coarse
+                    // volume, so nothing is blank while the crop follows the view.
+                    let crop = intersect_xy(
+                        plane.as_ref().and_then(|p| p.4),
+                        blend.as_ref().and_then(|b| (b.0).4),
+                    );
+                    let source = match &plane {
+                        Some((m, c, t, _, _)) => Some((*m, *c, t.clone())),
                         None => volume_source(part.grid),
                     };
-                    let mut d = self.slice_draw(&piece, (far, far_hi), source, [layer, 0], opacity);
-                    d.top = axis == Axis::Z && index == 0 && part.grid == 0;
-                    if let Some(((m, c, t, _), zz, primary_l0)) = blend {
-                        let [a, b, max_code, _] = c.shader_params();
-                        let r = rows_f32(m);
-                        d.uniform.blend = [
-                            r[0],
-                            r[1],
-                            r[2],
-                            [a, b, max_code, 1.0],
-                            [zz[0] as f32, zz[1] as f32, 1.0, if primary_l0 { 1.0 } else { 0.0 }],
-                        ];
-                        d.blend_texture = Some(t);
+                    for (q, fine) in split_quad(&piece, crop) {
+                        let src = if fine { source.clone() } else { volume_source(part.grid) };
+                        let mut d = self.slice_draw(&q, (far, far_hi), src, [layer, 0], opacity);
+                        d.top = axis == Axis::Z && index == 0 && part.grid == 0;
+                        if fine && let Some(((m, c, t, _, _), zz, primary_l0)) = &blend {
+                            let [a, b, max_code, _] = c.shader_params();
+                            let r = rows_f32(*m);
+                            d.uniform.blend = [
+                                r[0],
+                                r[1],
+                                r[2],
+                                [a, b, max_code, 1.0],
+                                [
+                                    zz[0] as f32,
+                                    zz[1] as f32,
+                                    1.0,
+                                    if *primary_l0 { 1.0 } else { 0.0 },
+                                ],
+                            ];
+                            d.blend_texture = Some(t.clone());
+                        }
+                        d.grid = part.grid;
+                        self.topo_mesh(&mut d, &q, Some(axis), state.display.relief_shading);
+                        out.push((d, if first { outline.clone() } else { Vec::new() }));
+                        first = false;
                     }
-                    d.grid = part.grid;
-                    self.topo_mesh(&mut d, &piece, Some(axis), state.display.relief_shading);
-                    out.push((d, if first { outline.clone() } else { Vec::new() }));
-                    first = false;
                 }
             } else {
                 let Some(plane) = geom::oblique_of(&slice.orientation) else { continue };
@@ -1234,17 +1367,26 @@ impl Renderer {
             if let Some(b) = clips.surface {
                 quad = clip_quad(&quad, b);
             }
+            let mut crop = None;
             let source = match &resident.surface {
                 Some(s) => {
                     let g = self.surface_level_grid(s.level);
-                    let m = upload::layout_affine(&s.texture, upload::plane_affine(&g, Axis::Z, 0));
+                    let dims = upload::texture_dims(&s.texture);
+                    crop = crop_xy(&g, s.offset, dims, Axis::Z);
+                    let m = upload::plane_affine_dims(&shifted(&g, s.offset), Axis::Z, 0, dims);
+                    let m = upload::layout_affine(&s.texture, m);
                     Some((m, s.companding, s.texture.clone()))
                 }
                 None => volume_source(0),
             };
-            let mut d = self.slice_draw(&quad, (far, far_hi), source, [0, 1], 0.0);
-            self.topo_mesh(&mut d, &quad, Some(Axis::Z), state.display.relief_shading);
-            out.push((d, Vec::new()));
+            // WP-L2: a cropped surface frame covers part of the face; the coarse volume's top
+            // layer the rest.
+            for (q, fine) in split_quad(&quad, crop) {
+                let src = if fine { source.clone() } else { volume_source(0) };
+                let mut d = self.slice_draw(&q, (far, far_hi), src, [0, 1], 0.0);
+                self.topo_mesh(&mut d, &q, Some(Axis::Z), state.display.relief_shading);
+                out.push((d, Vec::new()));
+            }
         }
         out
     }

@@ -156,6 +156,71 @@ pub trait SceneStore: Send + Sync {
     fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
         if grid == 0 { self.decode_cost(level) } else { CostEstimate::default() }
     }
+    /// WP-L2: the lateral (i, j) chunk extents of grid `grid`'s level-`level` volume
+    /// (`surface`: of the surface pyramid, grid 0), so the engine can ask for chunk-aligned
+    /// [`Crop`]s of planes and surfaces. `None` (the default): crops are not offered and
+    /// every plane is read whole.
+    fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]> {
+        let _ = (grid, level, surface);
+        None
+    }
+    /// WP-L2: [`Self::read_grid_plane`] restricted to `crop` (the plane's in-plane lateral
+    /// ranges; k is always whole). The result has the cropped extents. The default reads
+    /// the whole plane and crops it; a chunked reader reads only the chunks it needs.
+    fn read_grid_plane_crop(
+        &self,
+        grid: u8,
+        axis: Axis,
+        index: usize,
+        frame: usize,
+        level: u8,
+        crop: Crop,
+    ) -> Result<TexFrame> {
+        Ok(crop_frame(&self.read_grid_plane(grid, axis, index, frame, level)?, axis, crop))
+    }
+    /// WP-L2: [`Self::read_surface`] restricted to `crop`.
+    fn read_surface_crop(&self, frame: usize, level: u8, crop: Crop) -> Result<TexFrame> {
+        Ok(crop_frame(&self.read_surface(frame, level)?, Axis::Z, crop))
+    }
+}
+
+/// WP-L2: a lateral sub-rectangle of a plane or surface at its level: `[[i_lo, i_hi],
+/// [j_lo, j_hi]]` (half-open level indices; the range along a vertical plane's normal is
+/// ignored, k is always whole).
+pub type Crop = [[u32; 2]; 2];
+
+/// WP-L2: the `[lo, hi)` box of `crop` on a plane normal to `axis` of a level with extents
+/// `shape` (the normal's range is the plane itself, k whole), clamped to `shape`.
+pub fn crop_box(axis: Axis, crop: Crop, shape: [usize; 3]) -> ([usize; 3], [usize; 3]) {
+    let mut lo = [0; 3];
+    let mut hi = shape;
+    for a in 0..2 {
+        if a != axis.index() {
+            hi[a] = (crop[a][1] as usize).min(shape[a]);
+            lo[a] = (crop[a][0] as usize).min(hi[a]);
+        }
+    }
+    (lo, hi)
+}
+
+/// WP-L2: `crop` of a whole plane frame (extent 1 along `axis`).
+pub fn crop_frame(t: &TexFrame, axis: Axis, crop: Crop) -> TexFrame {
+    let (lo, hi) = crop_box(axis, crop, t.dims);
+    let [_, nj, nk] = t.dims;
+    let dims: [usize; 3] = std::array::from_fn(|a| hi[a] - lo[a]);
+    let mut idx = Vec::with_capacity(dims.iter().product());
+    for i in lo[0]..hi[0] {
+        for j in lo[1]..hi[1] {
+            idx.extend(((i * nj + j) * nk + lo[2])..((i * nj + j) * nk + hi[2]));
+        }
+    }
+    let buf = match &t.buf {
+        TexBuf::Codes { data, companding } => {
+            TexBuf::Codes { data: idx.iter().map(|&n| data[n]).collect(), companding: *companding }
+        }
+        TexBuf::F16(v) => TexBuf::F16(idx.iter().map(|&n| v[n]).collect()),
+    };
+    TexFrame { dims, buf }
 }
 
 /// A static (time-independent) field.

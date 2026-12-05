@@ -45,7 +45,7 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
     // The top face is the surface; one piece.
     let top: Vec<_> = p.planes.iter().filter(|pl| pl.label() == "face:top").collect();
     assert_eq!(top.len(), 1);
-    assert!(top[0].surface && top[0].source == Some(Source::Surface));
+    assert!(top[0].surface && top[0].source == Some(Source::Surface { crop: None }));
     // Both grids' coarsest volumes are wanted (grid 1 has one level).
     assert_eq!(p.lower, vec![(1, 0)]);
     let keys = p.keys(0);

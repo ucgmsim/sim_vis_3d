@@ -1131,3 +1131,78 @@ fn k_thin_blocks_use_the_ij_layout() {
         assert_eq!(layout_affine(&t, m), m);
     }
 }
+
+/// WP-L2: a cropped surface frame (and a cropped depth plane) is drawn where its texels
+/// are, exactly as the whole frame there; the rest of the face from the coarse volume, as
+/// without the frame; and no pixel of the face is left blank.
+#[test]
+fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
+    use svs_render::BACKGROUND_RGB;
+    let fx = Fixture::new();
+    let g = fx.scene.grid;
+    let frame = 20;
+    let coarse = (fx.scene.levels.len() - 1) as u8;
+    let (vol, _) = fx.volume(coarse, frame);
+    let size = [304u32, 336u32];
+    let cam = map_camera(&fx.scene, KPP, size);
+    let crop = [[8, 24], [12, 28]];
+    for depth_plane in [false, true] {
+        let mut state = if depth_plane {
+            bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Wave)])
+        } else {
+            bare_state(&fx.scene, &[])
+        };
+        state.layers.surface = !depth_plane;
+        let whole_t = if depth_plane {
+            fx.store.read_plane(Axis::Z, 0, frame, 0).unwrap()
+        } else {
+            fx.store.read_surface(frame, 0).unwrap()
+        };
+        let part_t = svs_store::crop_frame(&whole_t, Axis::Z, crop);
+        assert_eq!(part_t.dims, [16, 16, 1]);
+        let id = state.slices.first().map_or(0, |s| s.id);
+        let resident = |t: Option<&TexFrame>, offset: [u32; 2]| {
+            let mut r = ResidentView { volume: Some(vol.clone()), ..Default::default() };
+            if let Some(t) = t {
+                if depth_plane {
+                    let mut p = ResidentPlane::upload(&fx.gpu, id, 0, 0, frame as u32, t).unwrap();
+                    p.offset = offset;
+                    r.planes.push(p);
+                } else {
+                    let mut s = upload_frame(&fx.gpu, 0, frame as u32, t);
+                    s.offset = offset;
+                    r.surface = Some(s);
+                }
+            }
+            r
+        };
+        let whole = fx.render(&state, &cam, size, &resident(Some(&whole_t), [0, 0]));
+        let coarse_only = fx.render(&state, &cam, size, &resident(None, [0, 0]));
+        let cropped = fx.render(&state, &cam, size, &resident(Some(&part_t), [8, 12]));
+        save(if depth_plane { "cropped_plane.png" } else { "cropped_surface.png" }, &cropped);
+        let (mut inside, mut outside) = (0, 0);
+        for i in 0..g.shape[0] {
+            for j in 0..g.shape[1] {
+                let px = node_pixel(&cam, size, g.node_world_km([i, j, 0]));
+                let got = cropped.at_px(px);
+                assert_ne!(got, BACKGROUND_RGB, "node ({i}, {j}) blank");
+                let within = |n: usize, [lo, hi]: [u32; 2]| n > lo as usize && n + 1 < hi as usize;
+                if within(i, crop[0]) && within(j, crop[1]) {
+                    assert_eq!(got, whole.at_px(px), "node ({i}, {j}) inside the crop");
+                    inside += 1;
+                } else if !(i + 1 >= crop[0][0] as usize
+                    && i <= crop[0][1] as usize
+                    && j + 1 >= crop[1][0] as usize
+                    && j <= crop[1][1] as usize)
+                {
+                    assert_eq!(got, coarse_only.at_px(px), "node ({i}, {j}) outside the crop");
+                    outside += 1;
+                }
+            }
+        }
+        assert!(inside > 100 && outside > 500, "{inside} {outside}");
+        // No blank pixel anywhere on the face.
+        let blank = |img: &Image| img.rgba.chunks(4).filter(|p| p[..3] == BACKGROUND_RGB).count();
+        assert_eq!(blank(&cropped), blank(&whole), "the cropped draw leaves no hole");
+    }
+}
