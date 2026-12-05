@@ -258,3 +258,46 @@ fn level_selection_uses_the_displaced_top_face_at_ve_5() {
     );
     assert!(rel.unwrap() <= flat.unwrap(), "{rel:?} vs {flat:?}");
 }
+
+/// WP-L1: level selection at production dimensions (the 1 Hz top grid stored at 200 m,
+/// 3261 × 1541 × 18, pyramid factors 1, 2, 4, 8 in i and j): the whole-domain default view
+/// at 1080p never asks for level 0 of the surface or the faces, every chosen plane fits a
+/// 2048-texel texture side, and a close view refines to level 0.
+#[test]
+fn level_selection_at_production_dimensions() {
+    let mut scene = svs_store::scene_info(&svs_store::SyntheticStore::analytic());
+    let grid = NodeGrid::isotropic(200.0, [0.0, 0.0, 0.0], [3261, 1541, 18]);
+    scene.grid = grid;
+    scene.levels = [[1, 1, 1], [2, 2, 1], [4, 4, 1], [8, 8, 1]]
+        .iter()
+        .enumerate()
+        .map(|(l, &f)| LevelInfo::of(&grid, l as u8, f))
+        .collect();
+    scene.volume_finest_level = 0;
+    scene.grids.clear();
+    scene.topography = None;
+    let state = svs_session::ViewState::initial(&scene);
+    let p = svs_engine::plan(&scene, &state, [1920, 1080]);
+    let table: Vec<(String, u8)> = p.planes.iter().map(|pl| (pl.label(), pl.level)).collect();
+    println!("default view at 1080p: {table:?}");
+    assert!(!p.planes.is_empty());
+    for pl in &p.planes {
+        assert!(pl.level >= 1, "the whole domain at 1080p needs no level 0: {table:?}");
+        let shape = scene.levels[usize::from(pl.level)].shape;
+        let side = match pl.orientation {
+            Orientation::Depth { .. } => shape[0].max(shape[1]),
+            Orientation::EastWest { .. } => shape[1].max(shape[2]),
+            Orientation::NorthSouth { .. } => shape[0].max(shape[2]),
+            _ => 0,
+        };
+        assert!(side <= 2048, "{}: level {} is {side} texels wide", pl.label(), pl.level);
+    }
+    // Close to the middle of the surface: level 0.
+    let mut close = state.clone();
+    let c = grid.node_world_km([1630, 770, 0]);
+    close.camera.target_km = [c.x, c.y, 0.0];
+    close.camera.distance_km = 5.0;
+    let p = svs_engine::plan(&scene, &close, [1920, 1080]);
+    let top = p.planes.iter().find(|pl| pl.label() == "face:top").expect("top face");
+    assert_eq!(top.level, 0);
+}

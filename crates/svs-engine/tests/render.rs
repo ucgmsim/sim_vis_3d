@@ -216,3 +216,63 @@ fn face_layer_draws_the_faces_with_vs() {
     assert!(rec.plan.statics.contains(&svs_store::StaticField::Vs));
     assert_ne!(wave, vs);
 }
+
+/// WP-L1: with the faces showing Vs the uncut top face draws the stored full-resolution
+/// surface Vs (`StaticField::SurfaceVs`, grid 0 only), not the coarse volume's top layer;
+/// a cut top face goes back to the volume.
+#[test]
+fn top_face_draws_the_stored_surface_vs() {
+    use svs_session::{DisplayPatch, SliceLayer};
+    use svs_store::StaticField;
+    let e = engine(Counting::analytic(), Some(gpu()), options(2, [640, 400]));
+    submit(
+        &e,
+        vec![
+            Command::SetDisplay {
+                display: DisplayPatch { face_layer: Some(SliceLayer::Vs), ..Default::default() },
+            },
+            Command::SetCamera {
+                camera: svs_session::CameraPatch { pitch_deg: Some(90.0), ..Default::default() },
+            },
+        ],
+    );
+    let (with, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
+    let rec = e.last_screenshot_draw().unwrap();
+    assert!(rec.plan.statics.contains(&StaticField::SurfaceVs), "{:?}", rec.plan.statics);
+    let sv = rec.resident.surface_vs.as_ref().expect("surface Vs resident");
+    let [ni, nj, _] = e.scene().grid.shape;
+    assert_eq!(svs_render::upload::texture_dims(&sv.texture), [ni, nj, 1]);
+    let keys = rec.plan.keys(rec.frame);
+    assert!(
+        keys.iter()
+            .filter(|k| k.source == svs_engine::Source::Static(StaticField::SurfaceVs))
+            .all(|k| k.grid == 0)
+    );
+    // The same view sampling the volume's Vs (surface Vs withheld) looks different: the
+    // volume's Vs is the coarsest level's, the surface's is level 0.
+    let mut volume_only = rec.resident.clone();
+    volume_only.surface_vs = None;
+    let r = e.renderer().unwrap();
+    let gpu = e.gpu().unwrap();
+    let target = RenderTarget::new(gpu, [400, 300]);
+    let view = ViewInputs { state: &rec.state, camera: &rec.camera, size: [400, 300] };
+    r.draw_clipped(gpu, &target, &view, &rec.resident, &rec.clips);
+    let direct = target.read_rgba(gpu);
+    r.draw_clipped(gpu, &target, &view, &volume_only, &rec.clips);
+    let coarse = target.read_rgba(gpu);
+    assert_eq!(direct, with, "the screenshot is the direct render");
+    assert_ne!(direct, coarse, "surface Vs must change the top face");
+
+    // Cut the top: the face is interior, no surface Vs.
+    submit(
+        &e,
+        vec![Command::SetCut {
+            axis: CutAxis::Depth,
+            side: CutSide::Lo,
+            to: SlicePosition::DeltaNodes(2),
+        }],
+    );
+    e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
+    let rec = e.last_screenshot_draw().unwrap();
+    assert!(!rec.plan.statics.contains(&StaticField::SurfaceVs));
+}

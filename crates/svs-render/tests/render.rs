@@ -1106,3 +1106,28 @@ fn level_one_side_face_meets_the_level_zero_surface() {
         assert!(checked > 300, "{checked}");
     }
 }
+
+/// WP-L1: a block one node deep in k (surface frame, depth plane, surface static) with
+/// several i rows is uploaded as an `nj × ni × 1` image (rows of j), not as ni slices of a
+/// one-texel-wide image (which the NVIDIA driver padded to hundreds of MB at production
+/// scale); `texture_dims` and `layout_affine` read the layout back. Other blocks keep the
+/// `nk × nj × ni` layout.
+#[test]
+fn k_thin_blocks_use_the_ij_layout() {
+    use svs_render::upload::{layout_affine, tex_from_world, texture_3d, texture_dims};
+    let gpu = gpu();
+    let f16s = |n: usize| TexBuf::F16((0..n).map(|v| f16::from_f32(v as f32)).collect());
+    let surface = texture_3d(&gpu, "t", [5, 3, 1], &f16s(15)).unwrap();
+    let s = surface.size();
+    assert_eq!((s.width, s.height, s.depth_or_array_layers), (3, 5, 1));
+    assert_eq!(texture_dims(&surface), [5, 3, 1]);
+    let m = tex_from_world([0.0; 3], [100.0; 3], [5, 3, 1]);
+    assert_eq!(layout_affine(&surface, m), [m[1], m[2], m[0]]);
+    for (dims, wh) in [([1, 3, 4], (4, 3, 1)), ([5, 1, 4], (4, 1, 5)), ([5, 3, 2], (2, 3, 5))] {
+        let t = texture_3d(&gpu, "t", dims, &f16s(dims.iter().product())).unwrap();
+        let s = t.size();
+        assert_eq!((s.width, s.height, s.depth_or_array_layers), wh, "{dims:?}");
+        assert_eq!(texture_dims(&t), dims);
+        assert_eq!(layout_affine(&t, m), m);
+    }
+}

@@ -69,6 +69,9 @@ pub struct Topography {
     /// WP-TOPO2: whether w(k) is the linear fallback (the store has no
     /// `/grid/layer_weight`, an older conversion).
     pub layer_weight_fallback: bool,
+    /// WP-L1: [min, max] of level 0, computed once: [`Self::elevation_range_m`] was a scan
+    /// of every node, called per face per frame (≈ 50 ms a frame on a 3261 × 1541 grid).
+    range_m: [f64; 2],
 }
 
 /// TOPO: hill-shade light (§WP-TOPO 4): from the north-west at 45° altitude.
@@ -122,8 +125,7 @@ impl Topography {
                     .collect()
             }
         };
-        let mut levels =
-            vec![ElevationLevel { factor: 1, shape: [ni, nj], elevation_m: elevation_m.clone() }];
+        let mut levels = vec![ElevationLevel { factor: 1, shape: [ni, nj], elevation_m }];
         loop {
             let last = levels.last().expect("level 0");
             let [a, b] = last.shape;
@@ -131,13 +133,25 @@ impl Topography {
                 break;
             }
             let shape = [a.div_ceil(2), b.div_ceil(2)];
+            // WP-L1: row pairs, no per-node bounds arithmetic (≈ 4× faster on 3261 × 1541);
+            // the same means in the same order (pairs along j, then the rows) as before.
             let mut out = Vec::with_capacity(shape[0] * shape[1]);
+            let e = &last.elevation_m;
             for i in 0..shape[0] {
+                let r0 = &e[2 * i * b..(2 * i + 1) * b];
+                let r1 = (2 * i + 1 < a).then(|| &e[(2 * i + 1) * b..(2 * i + 2) * b]);
                 for j in 0..shape[1] {
-                    let (mut s, mut n) = (0.0f64, 0u32);
-                    for ii in 2 * i..(2 * i + 2).min(a) {
-                        for jj in 2 * j..(2 * j + 2).min(b) {
-                            s += f64::from(last.elevation_m[ii * b + jj]);
+                    let j1 = 2 * j + 1;
+                    let (mut s, mut n) = (f64::from(r0[2 * j]), 1u32);
+                    if j1 < b {
+                        s += f64::from(r0[j1]);
+                        n += 1;
+                    }
+                    if let Some(r1) = r1 {
+                        s += f64::from(r1[2 * j]);
+                        n += 1;
+                        if j1 < b {
+                            s += f64::from(r1[j1]);
                             n += 1;
                         }
                     }
@@ -146,7 +160,10 @@ impl Topography {
             }
             levels.push(ElevationLevel { factor: last.factor * 2, shape, elevation_m: out });
         }
-        Ok(Topography { grid, levels, layer_depth_m, layer_weight, layer_weight_fallback })
+        let range_m = levels[0].elevation_m.iter().fold([f64::MAX, f64::MIN], |[lo, hi], &e| {
+            [lo.min(f64::from(e)), hi.max(f64::from(e))]
+        });
+        Ok(Topography { grid, levels, layer_depth_m, layer_weight, layer_weight_fallback, range_m })
     }
 
     /// ē = −d(0) (m): the model is exact at the surface (w(0) = 1).
@@ -156,10 +173,7 @@ impl Topography {
 
     /// Level-0 elevation range (m).
     pub fn elevation_range_m(&self) -> [f64; 2] {
-        self.levels[0]
-            .elevation_m
-            .iter()
-            .fold([f64::MAX, f64::MIN], |[lo, hi], &e| [lo.min(f64::from(e)), hi.max(f64::from(e))])
+        self.range_m
     }
 
     /// Fractional level-0 (i, j, k) of a world point (km).

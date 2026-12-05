@@ -95,7 +95,20 @@ pub(crate) struct Coded {
     /// Companding of the codes.
     pub companding: Companding,
     /// Chunk table, (nt, chunks per frame, 2) flattened: offset, size.
-    pub table: Vec<u64>,
+    pub table: Table,
+}
+
+/// WP-L1: where a chunk table's rows live.
+#[derive(Debug, Clone)]
+pub(crate) enum Table {
+    /// Read at open and every row bounds-checked there (a table libhdf5 stores chunked or
+    /// filtered, or a big-endian one).
+    Owned(Vec<u64>),
+    /// Rows read from the memory map on use (the table is a contiguous little-endian
+    /// dataset at this file offset) and bounds-checked on first use: opening no longer
+    /// reads and checks every row of every table (≈ 80 MB for 1500 production frames).
+    /// `svs check-store` still checks them all.
+    Mapped { offset: usize },
 }
 
 impl Coded {
@@ -109,21 +122,54 @@ impl Coded {
         self.chunk.iter().product()
     }
 
-    /// Checks every table row against the file length (called at open, so reads never
-    /// index the map out of bounds).
+    /// Row `n` (frame · chunks per frame + chunk) as stored, unchecked. `map` is the file.
+    pub fn raw_row(&self, map: &[u8], n: usize) -> [u64; 2] {
+        match &self.table {
+            Table::Owned(v) => [v[2 * n], v[2 * n + 1]],
+            Table::Mapped { offset } => {
+                let at = offset + 16 * n;
+                let word = |a: usize| {
+                    let b: [u8; 8] = map[a..a + 8].try_into().expect("8 bytes");
+                    u64::from_le_bytes(b)
+                };
+                [word(at), word(at + 8)]
+            }
+        }
+    }
+
+    /// Row `n`, refused with the typed error if it lies outside the file (R2: an
+    /// unallocated chunk, size 0 or HADDR_UNDEF, is refused too: the writer writes every
+    /// chunk, so it means a broken store).
+    pub fn row(&self, map: &[u8], n: usize) -> Result<[u64; 2]> {
+        let [offset, size] = self.raw_row(map, n);
+        let file_len = map.len() as u64;
+        if size == 0 || offset.checked_add(size).is_none_or(|e| e > file_len) {
+            let cpf = self.chunks_per_frame();
+            return Err(StoreError::Invalid(format!(
+                "{}: chunk table row (frame {}, chunk {}) = (offset {offset}, size {size}) \
+                 is outside the file ({file_len} bytes)",
+                self.path,
+                n / cpf,
+                n % cpf
+            )));
+        }
+        Ok([offset, size])
+    }
+
+    /// Checks an owned table's length and every row against the file length (at open, so
+    /// reads never index the map out of bounds); a mapped table's rows are checked on use.
     pub fn validate_table(&self, file_len: u64) -> Result<()> {
+        let Table::Owned(v) = &self.table else { return Ok(()) };
         let cpf = self.chunks_per_frame();
-        if self.table.len() != self.nt * cpf * 2 {
+        if v.len() != self.nt * cpf * 2 {
             return Err(StoreError::Invalid(format!(
                 "{}: chunk table has {} entries, expected {} × {cpf} × 2",
                 self.path,
-                self.table.len(),
+                v.len(),
                 self.nt
             )));
         }
-        for (n, &[offset, size]) in self.table.as_chunks::<2>().0.iter().enumerate() {
-            // R2: an unallocated chunk (size 0 or HADDR_UNDEF) is refused: the writer
-            // writes every chunk, so it means a broken store.
+        for (n, &[offset, size]) in v.as_chunks::<2>().0.iter().enumerate() {
             let end = offset.checked_add(size);
             if size == 0 || end.is_none_or(|e| e > file_len) {
                 return Err(StoreError::Invalid(format!(
@@ -172,8 +218,8 @@ impl Coded {
         // Decode each chunk into its intersection with the box: (box-local origin, dims, codes).
         let decode = |dec: &mut Option<Decoder>, cid: &[usize; 3]| -> Result<Block> {
             let lin = (cid[0] * self.grid[1] + cid[1]) * self.grid[2] + cid[2];
-            let row = (frame * cpf + lin) * 2;
-            let (offset, size) = (self.table[row] as usize, self.table[row + 1] as usize);
+            let [offset, size] = self.row(map, frame * cpf + lin)?;
+            let (offset, size) = (offset as usize, size as usize);
             let src = &map[offset..offset + size];
             if dec.is_none() {
                 *dec = Some(Decoder::new()?);

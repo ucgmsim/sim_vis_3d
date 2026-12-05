@@ -407,6 +407,9 @@ pub struct ResidentView {
     pub vs: Option<ResidentStatic>,
     /// Topography mask (value > 0.5 = above the free surface, drawn `MASKED_RGB`).
     pub mask: Option<ResidentStatic>,
+    /// WP-L1: the stored full-resolution surface Vs (f16 `[ni, nj, 1]`, level 0); the top
+    /// face samples it instead of the volume's Vs when present.
+    pub surface_vs: Option<ResidentStatic>,
     /// WP-MG2: the grids below the top (multi-grid stores): their coarsest volume and
     /// statics. The fields above are grid 0's.
     pub grids: Vec<ResidentGrid>,
@@ -641,6 +644,9 @@ struct SliceDraw {
     blend_texture: Option<wgpu::Texture>,
     /// WP-MG2: the grid whose statics (Vs, peak) the draw samples.
     grid: u8,
+    /// WP-L1: a depth plane at the top of grid 0 (k = 0), which samples the stored
+    /// full-resolution surface Vs when it is resident.
+    top: bool,
     /// Mesh cells (1 × 1 without relief).
     cells: u32,
 }
@@ -993,9 +999,12 @@ impl Renderer {
         };
         let stat = |s: &Option<ResidentStatic>| match s {
             Some(st) => (
-                rows_f32(upload::level_affine(
-                    &self.flat_level_grid(grid, st.level),
-                    upload::texture_dims(&st.texture),
+                rows_f32(upload::layout_affine(
+                    &st.texture,
+                    upload::level_affine(
+                        &self.flat_level_grid(grid, st.level),
+                        upload::texture_dims(&st.texture),
+                    ),
                 )),
                 st.decode,
                 1u32,
@@ -1053,7 +1062,7 @@ impl Renderer {
             v.map(|v| {
                 let dims = upload::texture_dims(&v.texture);
                 let m = upload::level_affine(&self.flat_level_grid(g, v.level), dims);
-                (m, v.companding, v.texture.clone())
+                (upload::layout_affine(&v.texture, m), v.companding, v.texture.clone())
             })
         };
         let mut out = Vec::new();
@@ -1120,6 +1129,7 @@ impl Renderer {
                                 let dims = upload::texture_dims(&p.texture);
                                 let m =
                                     upload::plane_affine_dims(&lg, axis, p.index as usize, dims);
+                                let m = upload::layout_affine(&p.texture, m);
                                 (m, p.companding, p.texture.clone(), p.level)
                             })
                     };
@@ -1170,6 +1180,7 @@ impl Renderer {
                         None => volume_source(part.grid),
                     };
                     let mut d = self.slice_draw(&piece, (far, far_hi), source, [layer, 0], opacity);
+                    d.top = axis == Axis::Z && index == 0 && part.grid == 0;
                     if let Some(((m, c, t, _), zz, primary_l0)) = blend {
                         let [a, b, max_code, _] = c.shader_params();
                         let r = rows_f32(m);
@@ -1226,7 +1237,8 @@ impl Renderer {
             let source = match &resident.surface {
                 Some(s) => {
                     let g = self.surface_level_grid(s.level);
-                    Some((upload::plane_affine(&g, Axis::Z, 0), s.companding, s.texture.clone()))
+                    let m = upload::layout_affine(&s.texture, upload::plane_affine(&g, Axis::Z, 0));
+                    Some((m, s.companding, s.texture.clone()))
                 }
                 None => volume_source(0),
             };
@@ -1367,6 +1379,7 @@ impl Renderer {
             blend_texture: None,
             cells: 1,
             grid: 0,
+            top: false,
         }
     }
 
@@ -1464,6 +1477,18 @@ impl Renderer {
         };
         let display_u = self.display_uniform(state, resident);
         let group0 = make_group0(&display_u, &resident.peak, &resident.vs, &resident.mask);
+        // WP-L1: the top face's statics with the surface Vs (its affine puts the surface at
+        // k = 0 of a one-layer block).
+        let surface_group = resident.surface_vs.as_ref().map(|_| {
+            let u = self.display_uniform_of(
+                state,
+                &resident.peak,
+                &resident.surface_vs,
+                &resident.mask,
+                0,
+            );
+            make_group0(&u, &resident.peak, &resident.surface_vs, &resident.mask)
+        });
         let lower_groups: Vec<(u8, wgpu::BindGroup)> = resident
             .grids
             .iter()
@@ -1500,7 +1525,7 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(
-                            self.topo.as_ref().map_or(&self.dummy_r32, |t| &t.elevation[t.level]),
+                            self.topo.as_ref().map_or(&self.dummy_r32, |t| &t.elevation),
                         ),
                     },
                     wgpu::BindGroupEntry {
@@ -1734,12 +1759,26 @@ impl Renderer {
             pass.set_bind_group(0, &group0, &[]);
 
             pass.set_pipeline(&self.slice_pipeline);
-            let mut bound = 0u8;
+            // 0..: grid 0 / a lower grid's statics; u16::MAX: the top face's (surface Vs).
+            const SURFACE: u16 = u16::MAX;
+            let mut bound = 0u16;
             for (g, (d, _)) in slice_groups.iter().zip(&draws) {
                 // WP-MG2: a piece of a lower grid samples that grid's statics.
-                let want = if lower_groups.iter().any(|l| l.0 == d.grid) { d.grid } else { 0 };
+                let want = if lower_groups.iter().any(|l| l.0 == d.grid) {
+                    u16::from(d.grid)
+                } else if surface_group.is_some() && d.grid == 0 && d.top {
+                    SURFACE
+                } else {
+                    0
+                };
                 if want != bound {
-                    let g0 = lower_groups.iter().find(|l| l.0 == want).map_or(&group0, |l| &l.1);
+                    let g0 = match &surface_group {
+                        Some(sg) if want == SURFACE => sg,
+                        _ => lower_groups
+                            .iter()
+                            .find(|l| u16::from(l.0) == want)
+                            .map_or(&group0, |l| &l.1),
+                    };
                     pass.set_bind_group(0, g0, &[]);
                     bound = want;
                 }

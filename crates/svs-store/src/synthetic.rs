@@ -879,6 +879,12 @@ impl SceneStore for SyntheticStore {
 
     fn read_static(&self, what: StaticField, level: u8) -> Result<TexFrame> {
         let info = self.check_level(level)?;
+        if what == StaticField::SurfaceVs {
+            // WP-L1: level-0 Vs of the top layer, whatever the level.
+            let [ni, nj, nk] = self.l0_shape();
+            let top: Vec<f64> = (0..ni * nj).map(|n| self.vs[n * nk]).collect();
+            return Ok(TexFrame { dims: [ni, nj, 1], buf: to_f16(&top) });
+        }
         let nk = self.stored_nk(level)?;
         let l0 = self.l0_shape();
         let buf = match what {
@@ -899,6 +905,7 @@ impl SceneStore for SyntheticStore {
             StaticField::Mask => {
                 return Err(StoreError::Absent("topography mask (flat synthetic store)".into()));
             }
+            StaticField::SurfaceVs => unreachable!("returned above"),
         };
         if nk < info.shape[2] {
             let n = info.shape[2];

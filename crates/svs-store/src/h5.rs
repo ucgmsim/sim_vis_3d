@@ -255,6 +255,31 @@ fn read_1d<T: hdf5::H5Type>(file: &hdf5::File, path: &str) -> Result<Vec<T>> {
     Ok(v)
 }
 
+thread_local! {
+    /// WP-L1: time spent loading and checking chunk tables in the current `open`.
+    static TABLE_TIME: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+/// WP-L1: where [`Hdf5Store::open`] spent its time (ms).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct OpenTimings {
+    /// libhdf5 open, attributes, small datasets (everything not listed below).
+    pub hdf5_ms: f64,
+    /// Chunk tables: reading and bounds-checking.
+    pub chunk_tables_ms: f64,
+    /// Rupture datasets.
+    pub rupture_ms: f64,
+    /// Relief: elevation read and pyramid.
+    pub topography_ms: f64,
+    /// `/context`.
+    pub context_ms: f64,
+    /// Memory map and decode-cost calibration (one coarsest-level decode).
+    pub calibrate_ms: f64,
+    /// The whole open.
+    pub total_ms: f64,
+}
+
 /// Opens a coded dataset and its chunk table, checking dtype, rank, chunking, filter,
 /// codec, predictor and companding, and every table row against the file length.
 fn load_coded(
@@ -326,6 +351,7 @@ fn load_coded(
         return Err(invalid(format!("{path}: {bits}-bit codes; the store holds u1")));
     }
 
+    let table_t0 = std::time::Instant::now();
     let tpath = format!("{}{path}", chunk_table_prefix());
     let tds = file
         .dataset(&tpath)
@@ -340,7 +366,19 @@ fn load_coded(
             tds.shape()
         )));
     }
-    let table = tds.read_raw::<u64>().map_err(h5e(&tpath))?;
+    // WP-L1: a contiguous little-endian table inside the file is read from the map on use.
+    let bytes = (frames * cpf * 16) as u64;
+    let mapped = tds.offset().filter(|&o| {
+        !tds.is_chunked()
+            && cfg!(target_endian = "little")
+            && tds.dtype().is_ok_and(|t| t.byte_order() == hdf5::datatype::ByteOrder::LittleEndian)
+            && tds.storage_size() == bytes
+            && o.checked_add(bytes).is_some_and(|e| e <= file_len)
+    });
+    let table = match mapped {
+        Some(offset) => crate::raw::Table::Mapped { offset: offset as usize },
+        None => crate::raw::Table::Owned(tds.read_raw::<u64>().map_err(h5e(&tpath))?),
+    };
     let coded = Coded {
         path: path.to_owned(),
         timed,
@@ -354,6 +392,7 @@ fn load_coded(
         table,
     };
     coded.validate_table(file_len)?;
+    TABLE_TIME.with(|t| t.set(t.get() + table_t0.elapsed()));
     Ok(coded)
 }
 
@@ -562,6 +601,8 @@ pub struct Hdf5Store {
     /// WP-CTX2: the `/context` group.
     context: Option<std::sync::Arc<svs_core::Context>>,
     counters: Counters,
+    /// WP-L1: phases of the open.
+    open_timings: OpenTimings,
 }
 
 /// WP-TOPO: `/grid/surface_elevation_m` `(ni, nj)`, `/grid/layer_depth_m` `(nk,)` and the
@@ -573,6 +614,7 @@ pub struct Hdf5Store {
 fn read_topography(
     file: &hdf5::File,
     meta: &StoreMeta,
+    map: &[u8],
 ) -> Result<Option<std::sync::Arc<svs_core::Topography>>> {
     let (elevation_path, depth_path, weight_path) = (
         paths::grid_surface_elevation_m(),
@@ -584,7 +626,7 @@ fn read_topography(
     if !meta.curvilinear || !exists(file, elevation_p) || !exists(file, depth_p) {
         return Ok(None);
     }
-    let (elevation, shape) = read_all::<f32>(file, elevation_p)?;
+    let (elevation, shape) = read_f32_parallel(file, elevation_p, map)?;
     let [ni, nj, _] = meta.grid.shape;
     if shape != [ni, nj] {
         return Err(invalid(format!("{elevation_p}: shape {shape:?}, expected [{ni}, {nj}]")));
@@ -666,6 +708,8 @@ impl Hdf5Store {
     /// the metadata, LUTs, material attributes and rupture, loads and bounds-checks every
     /// coded dataset's chunk table, memory-maps the file and calibrates the decode cost.
     pub fn open(path: &Path) -> Result<Self> {
+        let open_t0 = std::time::Instant::now();
+        TABLE_TIME.with(|t| t.set(std::time::Duration::ZERO));
         let shown = path.display().to_string();
         let io = |source| StoreError::Io { path: shown.clone(), source };
         let file_len = std::fs::metadata(path).map_err(io)?.len();
@@ -903,10 +947,6 @@ impl Hdf5Store {
                 .unwrap_or_else(|_| "none".into()),
             grids: grids.iter().map(|g| g.info.clone()).collect(),
         };
-        let rupture = read_rupture(&file)?;
-        let topography = read_topography(&file, &meta)?;
-        let context = read_context(&file)?;
-
         let raw = std::fs::File::open(path).map_err(io)?;
         // SAFETY: the map is read-only and private to this process; the store is immutable
         // once written (prepare writes to a temporary name and renames). A concurrent
@@ -915,6 +955,17 @@ impl Hdf5Store {
         if map.len() as u64 != file_len {
             return Err(invalid(format!("{owner}: file changed while opening")));
         }
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
+        let t = std::time::Instant::now();
+        let rupture = read_rupture(&file)?;
+        let rupture_ms = ms(t);
+        let t = std::time::Instant::now();
+        let topography = read_topography(&file, &meta, &map)?;
+        let topography_ms = ms(t);
+        let t = std::time::Instant::now();
+        let context = read_context(&file)?;
+        let context_ms = ms(t);
+        let t_cal = std::time::Instant::now();
 
         let mut store = Hdf5Store {
             meta,
@@ -927,8 +978,26 @@ impl Hdf5Store {
             topography,
             context,
             counters: Counters::default(),
+            open_timings: OpenTimings::default(),
         };
         store.calibrate()?;
+        let total_ms = ms(open_t0);
+        let chunk_tables_ms = TABLE_TIME.with(|t| t.get()).as_secs_f64() * 1e3;
+        let calibrate_ms = ms(t_cal);
+        store.open_timings = OpenTimings {
+            hdf5_ms: total_ms
+                - chunk_tables_ms
+                - rupture_ms
+                - topography_ms
+                - context_ms
+                - calibrate_ms,
+            chunk_tables_ms,
+            rupture_ms,
+            topography_ms,
+            context_ms,
+            calibrate_ms,
+            total_ms,
+        };
         Ok(store)
     }
 
@@ -978,6 +1047,11 @@ impl Hdf5Store {
         })
     }
 
+    /// WP-L1: where [`Self::open`] spent its time.
+    pub fn open_timings(&self) -> OpenTimings {
+        self.open_timings
+    }
+
     /// I/O of the raw read path since open (or [`Self::reset_io_stats`]).
     pub fn io_stats(&self) -> IoStats {
         self.counters.snapshot()
@@ -1010,8 +1084,7 @@ impl Hdf5Store {
         if frame >= c.nt || chunk >= c.chunks_per_frame() {
             return None;
         }
-        let row = (frame * c.chunks_per_frame() + chunk) * 2;
-        Some([c.table[row], c.table[row + 1]])
+        Some(c.raw_row(&self.map, frame * c.chunks_per_frame() + chunk))
     }
 
     /// Chunk grid (chunks per axis) and chunk shape of `/vol{level}/mag`.
@@ -1036,6 +1109,10 @@ impl Hdf5Store {
         for c in all {
             let ds = dataset(&self.file, &c.path)?;
             let total = c.nt * c.chunks_per_frame();
+            // WP-L1: every row against the file (open checks rows lazily, on first use).
+            if let Some(e) = (0..total).find_map(|n| c.row(&self.map, n).err()) {
+                problems.push(e.to_string());
+            }
             let samples: Vec<usize> = (0..16).map(|n| n * (total - 1) / 15).collect();
             for index in samples {
                 let Some(info) = ds.chunk_info(index) else {
@@ -1051,15 +1128,11 @@ impl Hdf5Store {
                     cid[a] = o / c.chunk[a];
                 }
                 let lin = (cid[0] * c.grid[1] + cid[1]) * c.grid[2] + cid[2];
-                let row = (frame * c.chunks_per_frame() + lin) * 2;
-                if (c.table[row], c.table[row + 1]) != (info.addr, info.size) {
+                let [t_off, t_size] = c.raw_row(&self.map, frame * c.chunks_per_frame() + lin);
+                if (t_off, t_size) != (info.addr, info.size) {
                     problems.push(format!(
-                        "{}: chunk {off:?}: table ({}, {}) != libhdf5 ({}, {})",
-                        c.path,
-                        c.table[row],
-                        c.table[row + 1],
-                        info.addr,
-                        info.size
+                        "{}: chunk {off:?}: table ({t_off}, {t_size}) != libhdf5 ({}, {})",
+                        c.path, info.addr, info.size
                     ));
                 }
             }
@@ -1242,6 +1315,8 @@ impl Hdf5Store {
             StaticField::Mask => {
                 Err(StoreError::Absent("topography mask (not in format 2)".into()))
             }
+            StaticField::SurfaceVs if g.group.unwrap_or(0) == 0 => self.read_surface_vs(),
+            StaticField::SurfaceVs => Err(StoreError::Absent("surface Vs below grid 0".into())),
         }
     }
 }
@@ -1338,6 +1413,70 @@ fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, 
         }
     }
     Ok((out, s))
+}
+
+/// WP-L1: an f32 dataset whose only filter is deflate, inflated chunk by chunk on rayon
+/// from the memory map (libhdf5 inflates serially: 94 ms for a 3261 × 1541 relief grid).
+/// Anything else (contiguous, other filters, other dtypes) goes through [`read_all`].
+fn read_f32_parallel(file: &hdf5::File, path: &str, map: &[u8]) -> Result<(Vec<f32>, Vec<usize>)> {
+    use rayon::prelude::*;
+    use std::io::Read;
+    const DEFLATE: i32 = 1;
+    let ds = dataset(file, path)?;
+    let shape = ds.shape();
+    let filters: Vec<i32> = ds.filters().iter().map(|f| f.id()).collect();
+    let little_f32 = matches!(
+        ds.dtype().and_then(|t| t.to_descriptor()),
+        Ok(TypeDescriptor::Float(hdf5::types::FloatSize::U4))
+    ) && cfg!(target_endian = "little");
+    let chunk = match ds.chunk() {
+        Some(c) if shape.len() == 2 && c.len() == 2 && filters == [DEFLATE] && little_f32 => c,
+        _ => return read_all::<f32>(file, path),
+    };
+    let (s, c) = ([shape[0], shape[1]], [chunk[0], chunk[1]]);
+    let n_chunks = s[0].div_ceil(c[0]) * s[1].div_ceil(c[1]);
+    let clen = c[0] * c[1] * 4;
+    let infos: Vec<_> = (0..n_chunks)
+        .map(|i| ds.chunk_info(i).ok_or_else(|| invalid(format!("{path}: no chunk {i}"))))
+        .collect::<Result<_>>()?;
+    let decoded: Vec<(Vec<usize>, Vec<u8>)> = infos
+        .par_iter()
+        .enumerate()
+        .map(|(index, info)| {
+            let (addr, size) = (info.addr as usize, info.size as usize);
+            let src = map
+                .get(addr..addr.saturating_add(size))
+                .ok_or_else(|| invalid(format!("{path}: chunk {index} outside the file")))?;
+            let mut bytes = Vec::with_capacity(clen);
+            if info.filter_mask & 1 == 0 {
+                flate2::read::ZlibDecoder::new(src)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| StoreError::Decode(format!("{path} chunk {index}: {e}")))?;
+            } else {
+                bytes.extend_from_slice(src);
+            }
+            if bytes.len() != clen {
+                return Err(StoreError::Decode(format!(
+                    "{path} chunk {index}: {} bytes",
+                    bytes.len()
+                )));
+            }
+            Ok((info.offset.iter().map(|&x| x as usize).collect(), bytes))
+        })
+        .collect::<Result<_>>()?;
+    let mut out = vec![0f32; s[0] * s[1]];
+    for (o, bytes) in decoded {
+        for i in 0..c[0].min(s[0].saturating_sub(o[0])) {
+            let nj = c[1].min(s[1].saturating_sub(o[1]));
+            let from = i * c[1] * 4;
+            let to = (o[0] + i) * s[1] + o[1];
+            let words = bytes[from..from + 4 * nj].as_chunks::<4>().0;
+            for (d, b) in out[to..to + nj].iter_mut().zip(words) {
+                *d = f32::from_le_bytes(*b);
+            }
+        }
+    }
+    Ok((out, shape))
 }
 
 /// Mean of index pairs along `axis`, the last odd one paired with itself (edge

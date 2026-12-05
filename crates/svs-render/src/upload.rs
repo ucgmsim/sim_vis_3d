@@ -78,7 +78,27 @@ pub enum UploadError {
     },
 }
 
+/// WP-L1: whether a block is stored in the "ij" layout: a block one node deep in k (a
+/// surface frame, a depth plane, a surface static) with more than one i row is uploaded as
+/// width = nj, height = ni, depth 1 instead of width = nk = 1, height = nj, depth = ni. The
+/// usual layout put a one-texel-wide image in each of ni slices, which the NVIDIA driver
+/// pads per row: a 3261 × 1541 surface took hundreds of MB of VRAM and ran the device out
+/// of memory at production scale. Such textures carry `COPY_SRC` as the marker
+/// [`texture_dims`] and [`layout_affine`] read.
+fn ij_layout(dims: [usize; 3]) -> bool {
+    dims[2] == 1 && dims[0] > 1
+}
+
+const IJ_MARKER: wgpu::TextureUsages = wgpu::TextureUsages::COPY_SRC;
+
 fn extent(dims: [usize; 3]) -> wgpu::Extent3d {
+    if ij_layout(dims) {
+        return wgpu::Extent3d {
+            width: dims[1] as u32,
+            height: dims[0] as u32,
+            depth_or_array_layers: 1,
+        };
+    }
     wgpu::Extent3d {
         width: dims[2] as u32,
         height: dims[1] as u32,
@@ -113,7 +133,9 @@ pub fn texture_3d(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
         format: format_of(data),
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | if ij_layout(dims) { IJ_MARKER } else { wgpu::TextureUsages::empty() },
         view_formats: &[],
     });
     write(gpu, &tex, dims, data);
@@ -131,6 +153,9 @@ pub fn write_texture_3d(
     check(gpu, dims, data)?;
     let want = (extent(dims), format_of(data));
     let have = (texture.size(), texture.format());
+    if texture.usage().contains(IJ_MARKER) != ij_layout(dims) {
+        return Err(UploadError::Mismatch { have, want });
+    }
     if have != want {
         return Err(UploadError::Mismatch { have, want });
     }
@@ -145,8 +170,9 @@ fn write(gpu: &crate::GpuContext, tex: &wgpu::Texture, dims: [usize; 3], data: &
         bytes_of(data),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some((dims[2] * bpp) as u32),
-            rows_per_image: Some(dims[1] as u32),
+            // The ij layout is the same bytes ([i][j], k = 1) seen as rows of j.
+            bytes_per_row: Some((if ij_layout(dims) { dims[1] } else { dims[2] } * bpp) as u32),
+            rows_per_image: Some(if ij_layout(dims) { dims[0] } else { dims[1] } as u32),
         },
         extent(dims),
     );
@@ -202,7 +228,16 @@ impl ResidentStatic {
 /// `[ni, nj, nk]` of a 3D texture made by this module.
 pub fn texture_dims(t: &wgpu::Texture) -> [usize; 3] {
     let s = t.size();
+    if t.usage().contains(IJ_MARKER) {
+        return [s.height as usize, s.width as usize, 1];
+    }
     [s.depth_or_array_layers as usize, s.height as usize, s.width as usize]
+}
+
+/// WP-L1: an affine from [`tex_from_world`] (rows u ↔ k, v ↔ j, w ↔ i) for `t`'s layout:
+/// rows (j, i, k) for an ij-layout texture, unchanged otherwise.
+pub fn layout_affine(t: &wgpu::Texture, m: [[f64; 4]; 3]) -> [[f64; 4]; 3] {
+    if t.usage().contains(IJ_MARKER) { [m[1], m[2], m[0]] } else { m }
 }
 
 /// The §15.2 affine for a node block with node (0, 0, 0) at SW4 `origin_m`, spacing `h_m`

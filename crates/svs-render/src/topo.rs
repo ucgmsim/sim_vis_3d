@@ -46,8 +46,8 @@ pub(crate) const FLAG_FLIP_V: u32 = 16;
 /// The relief on the GPU.
 pub(crate) struct TopoGpu {
     pub topo: Arc<Topography>,
-    /// One R32Float 2D texture per pyramid level (x = j, y = i).
-    pub elevation: Vec<wgpu::TextureView>,
+    /// R32Float 2D texture (x = j, y = i) of level [`Self::level`], the only one sampled.
+    pub elevation: wgpu::TextureView,
     /// R32Float nk × 2: d(k), w(k).
     pub profile: wgpu::TextureView,
     /// Light direction (world, unit).
@@ -99,11 +99,6 @@ pub(crate) fn dummy_r32(gpu: &GpuContext) -> wgpu::TextureView {
 
 impl TopoGpu {
     pub fn new(gpu: &GpuContext, topo: Arc<Topography>, georef: &Sw4Georef) -> TopoGpu {
-        let elevation = topo
-            .levels
-            .iter()
-            .map(|l| r32_texture(gpu, "svs elevation", l.shape[1], l.shape[0], &l.elevation_m))
-            .collect();
         let nk = topo.layer_depth_m.len();
         let mut prof = topo.layer_depth_m.clone();
         prof.extend_from_slice(&topo.layer_weight);
@@ -117,6 +112,10 @@ impl TopoGpu {
             step *= 2;
             level += 1;
         }
+        // WP-L1: only the level the mesh samples is uploaded (the level-0 grid alone is
+        // 20 MB of R32 at production scale).
+        let l = &topo.levels[level];
+        let elevation = r32_texture(gpu, "svs elevation", l.shape[1], l.shape[0], &l.elevation_m);
         let bounds = displaced_bounds(&topo, &topo.grid);
         TopoGpu {
             light: Topography::light_world(georef),

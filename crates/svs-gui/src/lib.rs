@@ -397,13 +397,18 @@ impl Gui {
             size_px[1] as f32,
         ]));
         let painter = ui.painter_at(rect);
-        match host.view_texture(size_px) {
+        // WP-L1: until the first frame is presented the view says what it is doing instead
+        // of staying blank.
+        let presented = self.session.status().frame_stats.presented > 0;
+        match host.view_texture(size_px).filter(|_| presented) {
             Some(tex) => {
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                 painter.image(tex, rect, uv, Color32::WHITE);
             }
             None => {
                 painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 24, 28));
+                paint_loading(&painter, rect, &self.opts.title, ctx.input(|i| i.time));
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
         let state = &snap.state;
@@ -774,4 +779,27 @@ pub fn relief_note(scene: &SceneInfo) -> Option<&'static str> {
         .as_deref()
         .filter(|t| t.layer_weight_fallback)
         .map(|_| "relief: linear layer-weight fallback")
+}
+
+/// WP-L1: the loading state of the 3D view (before the first frame): the store's name, a
+/// line of text and a turning arc.
+pub fn paint_loading(painter: &egui::Painter, rect: Rect, title: &str, time_s: f64) {
+    let c = rect.center();
+    let colour = Color32::from_gray(200);
+    painter.text(
+        c + egui::vec2(0.0, 28.0),
+        egui::Align2::CENTER_TOP,
+        format!("Loading {title} — preparing the first frame…"),
+        egui::FontId::proportional(16.0),
+        colour,
+    );
+    let r = 16.0;
+    let a0 = (time_s * 4.0) as f32;
+    let points: Vec<Pos2> = (0..=24)
+        .map(|n| {
+            let a = a0 + n as f32 * (1.5 * std::f32::consts::PI / 24.0);
+            c + egui::vec2(a.cos(), a.sin()) * r
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, egui::Stroke::new(3.0, colour)));
 }

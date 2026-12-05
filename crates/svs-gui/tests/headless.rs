@@ -626,3 +626,36 @@ fn relief_fallback_is_named() {
     scene.topography = None;
     assert_eq!(svs_gui::relief_note(&scene), None);
 }
+
+/// WP-L1: before the first frame is presented the 3D view shows a loading state (the
+/// store's name and a spinner), not a blank rectangle.
+#[test]
+fn view_shows_a_loading_state_before_the_first_frame() {
+    let store = Arc::new(SyntheticStore::analytic());
+    let luts = store.meta().luts.clone();
+    let opts = EngineOptions { auto_tick: None, viewport: [800, 600], ..EngineOptions::default() };
+    // No device: nothing is ever presented.
+    let engine = Engine::start(store, None, opts).expect("engine starts");
+    let mut gui = Gui::new(
+        engine.clone(),
+        GuiOptions { title: "synthetic".into(), luts, extras: Default::default() },
+    );
+    let ctx = egui::Context::default();
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+        ..Default::default()
+    };
+    let mut host = svs_gui::NoView;
+    let mut out = ctx.run_ui(raw, |ui| gui.ui(ui, &mut host));
+    out.textures_delta.clear();
+    let texts: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t.starts_with("Loading synthetic")), "{texts:?}");
+    assert_eq!(engine.status().frame_stats.presented, 0);
+}

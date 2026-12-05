@@ -321,3 +321,42 @@ fn attribution_is_painted_iff_a_context_layer_is_on() {
     state.layers.rivers = false;
     assert!(painted_texts(&fx.scene, &state).is_empty());
 }
+
+/// WP-L1: label placement is cached per thread while nothing it depends on changes: the
+/// time never invalidates it; the camera, the layers, the viewport and the scene do.
+#[test]
+fn label_cache_invalidation() {
+    let fx = fixture(true);
+    let state = context_state(&fx);
+    let size = [480u32, 400];
+    let stats = svs_render::overlay::label_cache_stats;
+    let (h0, m0) = stats();
+    let first = labels(&fx.scene, &state, size);
+    assert!(!first.is_empty(), "the view must place labels");
+    assert_eq!(stats(), (h0, m0 + 1));
+    assert_eq!(labels(&fx.scene, &state, size), first);
+    assert_eq!(stats(), (h0 + 1, m0 + 1), "same inputs: a hit");
+
+    let mut later = state.clone();
+    later.time.frame += 1;
+    later.time.time_s += 0.1;
+    assert_eq!(labels(&fx.scene, &later, size), first);
+    assert_eq!(stats(), (h0 + 2, m0 + 1), "the time does not invalidate");
+
+    let mut turned = state.clone();
+    turned.camera.yaw_deg += 30.0;
+    labels(&fx.scene, &turned, size);
+    assert_eq!(stats(), (h0 + 2, m0 + 2), "the camera invalidates");
+
+    let mut fewer = state.clone();
+    fewer.layers.towns = !fewer.layers.towns;
+    labels(&fx.scene, &fewer, size);
+    assert_eq!(stats().1, m0 + 3, "the layers invalidate");
+
+    labels(&fx.scene, &state, [481, 400]);
+    assert_eq!(stats().1, m0 + 4, "the viewport invalidates");
+
+    let other = fixture(false);
+    labels(&other.scene, &state, size);
+    assert_eq!(stats().1, m0 + 5, "another scene invalidates");
+}

@@ -625,19 +625,51 @@ fn corrupt_missing_chunk_table() {
     assert!(matches!(&e, StoreError::Invalid(m) if m.contains("missing chunk table")), "{e}");
 }
 
+/// WP-L1: chunk tables are read from the map and checked on first use: a row outside the
+/// file no longer fails the open, it fails the read that needs it (typed), other frames
+/// still read, and `check` (`svs check-store`) still reports it.
 #[test]
 fn corrupt_row_out_of_bounds() {
     let p = copy_fixture("oob");
     let len = std::fs::metadata(&p).unwrap().len();
+    let vol0 = paths::volume(0, Field::Mag);
     {
         let f = hdf5::File::open_rw(&p).unwrap();
-        let ds = f.dataset(&table_path(&paths::volume(0, Field::Mag))).unwrap();
+        let ds = f.dataset(&table_path(&vol0)).unwrap();
         let mut t = ds.read_raw::<u64>().unwrap();
-        t[2 * 7] = len - 10; // frame 7: offset near the end, size runs past it
+        let cpf = ds.shape()[1];
+        t[2 * 7 * cpf] = len - 10; // frame 7, chunk 0: offset near the end, size past it
         ds.write_raw(&t).unwrap();
     }
-    let e = open_err(&p);
+    let store = Hdf5Store::open(&p).expect("open checks rows lazily");
+    let clean = Hdf5Store::open(&fixture_full()).unwrap();
+    let e = store.read_frame(0, 7).unwrap_err();
     assert!(matches!(&e, StoreError::Invalid(m) if m.contains("outside the file")), "{e}");
+    assert!(e.to_string().contains("frame 7, chunk 0"), "{e}");
+    assert_eq!(store.read_frame(0, 6).unwrap().buf, clean.read_frame(0, 6).unwrap().buf);
+    let problems = store.check(false).unwrap();
+    assert!(problems.iter().any(|m| m.contains("outside the file")), "{problems:?}");
+}
+
+/// WP-L1: the rows the reader uses (mapped from the file) are the table HDF5 holds.
+#[test]
+fn mapped_chunk_tables_match_hdf5() {
+    let p = fixture_full();
+    let store = Hdf5Store::open(&p).unwrap();
+    let f = hdf5::File::open(&p).unwrap();
+    for ds_path in [paths::volume(0, Field::Mag), paths::volume(1, Field::Mag)] {
+        let ds = f.dataset(&table_path(&ds_path)).unwrap();
+        let (frames, cpf) = (ds.shape()[0], ds.shape()[1]);
+        let t = ds.read_raw::<u64>().unwrap();
+        for frame in 0..frames {
+            for chunk in 0..cpf {
+                let n = 2 * (frame * cpf + chunk);
+                let row = store.chunk_table_row(&ds_path, frame, chunk).unwrap();
+                assert_eq!(row, [t[n], t[n + 1]], "{ds_path} frame {frame} chunk {chunk}");
+            }
+        }
+    }
+    assert!(store.check(false).unwrap().is_empty());
 }
 
 #[test]
@@ -901,4 +933,25 @@ fn context_rch() {
     assert_eq!(s.lines.get("river"), Some(&162));
     assert_eq!(s.lines.get("basin"), Some(&9));
     assert_eq!(s.basin_names, ["Wanaka", "Wakatipu"]);
+}
+
+/// WP-L1: the relief grid inflated in parallel from the map equals libhdf5's read: the
+/// one-chunk fixture always, and the multi-chunk (edge-clipped) real store when present.
+#[test]
+fn parallel_relief_read_matches_hdf5() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let candidates = [
+        root.join("testdata/stores/fake_v3_multigrid.svs.h5"),
+        root.join(".scratch/stores/rch_parent.svs.h5"),
+    ];
+    let mut checked = 0;
+    for p in candidates.iter().filter(|p| p.exists()) {
+        let store = Hdf5Store::open(p).unwrap();
+        let topo = store.topography().expect("relief");
+        let f = hdf5::File::open(p).unwrap();
+        let want = f.dataset("/grid/surface_elevation_m").unwrap().read_raw::<f32>().unwrap();
+        assert_eq!(topo.levels[0].elevation_m, want, "{}", p.display());
+        checked += 1;
+    }
+    assert!(checked >= 1);
 }

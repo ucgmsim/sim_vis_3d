@@ -419,6 +419,87 @@ pub fn context_labels(
     state: &ViewState,
     size: [u32; 2],
 ) -> Vec<crate::context::PlacedLabel> {
+    let key = LabelKey::of(painter, scene, state, size);
+    let cached = LABEL_CACHE.with(|c| {
+        let c = c.borrow();
+        c.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())
+    });
+    if let Some(v) = cached {
+        LABEL_CACHE_STATS.with(|s| s.set((s.get().0 + 1, s.get().1)));
+        return v;
+    }
+    let v = place_context_labels(painter, scene, state, size);
+    LABEL_CACHE_STATS.with(|s| s.set((s.get().0, s.get().1 + 1)));
+    LABEL_CACHE.with(|c| *c.borrow_mut() = Some((key, v.clone())));
+    v
+}
+
+/// WP-L1: what label placement depends on. Placement (projection, occlusion against the
+/// relief, layout) cost 1–2 ms of CPU every painted frame although only the camera, the
+/// layers, cuts and display settings, the viewport and the fonts change it — never the
+/// time. The scene's context and relief are held (not just compared by address), so a new
+/// scene can never be mistaken for a cached one.
+#[derive(Clone)]
+struct LabelKey {
+    context: Option<std::sync::Arc<svs_core::Context>>,
+    topography: Option<std::sync::Arc<svs_core::Topography>>,
+    grid: svs_core::NodeGrid,
+    /// The state with its time reset.
+    state: ViewState,
+    size: [u32; 2],
+    pixels_per_point: f32,
+}
+
+impl LabelKey {
+    fn of(painter: &egui::Painter, scene: &SceneInfo, state: &ViewState, size: [u32; 2]) -> Self {
+        let mut state = state.clone();
+        state.time = Default::default();
+        LabelKey {
+            context: scene.context.clone(),
+            topography: scene.topography.clone(),
+            grid: scene.grid,
+            state,
+            size,
+            pixels_per_point: painter.pixels_per_point(),
+        }
+    }
+}
+
+impl PartialEq for LabelKey {
+    fn eq(&self, o: &Self) -> bool {
+        fn same<T>(a: &Option<std::sync::Arc<T>>, b: &Option<std::sync::Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        same(&self.context, &o.context)
+            && same(&self.topography, &o.topography)
+            && self.grid == o.grid
+            && self.size == o.size
+            && self.pixels_per_point == o.pixels_per_point
+            && self.state == o.state
+    }
+}
+
+thread_local! {
+    static LABEL_CACHE: std::cell::RefCell<Option<(LabelKey, Vec<crate::context::PlacedLabel>)>> =
+        const { std::cell::RefCell::new(None) };
+    static LABEL_CACHE_STATS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// WP-L1: (hits, misses) of this thread's label-placement cache ([`context_labels`]).
+pub fn label_cache_stats() -> (u64, u64) {
+    LABEL_CACHE_STATS.with(|s| s.get())
+}
+
+fn place_context_labels(
+    painter: &egui::Painter,
+    scene: &SceneInfo,
+    state: &ViewState,
+    size: [u32; 2],
+) -> Vec<crate::context::PlacedLabel> {
     use crate::context as cx;
     let (cands, markers) = cx::label_candidates(scene, state, &state.camera, size);
     if cands.is_empty() {

@@ -88,4 +88,13 @@ opt-level = 1
 opt-level = 3
 
 [profile.release]
+# WP-L1: no debug info in the shipped binary (it was most of its size).
+debug = 0
+strip = "debuginfo"
+
+# Release code with line tables, for profiling and backtraces with file:line:
+# `cargo build --profile release-debug` (binary in target/release-debug/).
+[profile.release-debug]
+inherits = "release"
 debug = 1
+strip = "none"

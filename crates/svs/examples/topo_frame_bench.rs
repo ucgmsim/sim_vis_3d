@@ -72,18 +72,24 @@ fn main() {
         let p = svs_engine::plan(&scene, &state, size);
         let (drawn, clips) = svs_engine::render_state(&state, &p);
         let view = ViewInputs { state: &drawn, camera: cam, size };
+        // WP-L1: the CPU part (encode and submit) separately from the wait for the GPU.
+        let cpu = std::cell::Cell::new(0.0f64);
         let draw = || {
+            let t = Instant::now();
             renderer.draw_clipped(&gpu, &target, &view, &resident, &clips);
+            cpu.set(cpu.get() + t.elapsed().as_secs_f64() * 1000.0);
             gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         };
         for _ in 0..10 {
             draw();
         }
+        cpu.set(0.0);
         let t0 = Instant::now();
         for _ in 0..n {
             draw();
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        let cpu_ms = cpu.get() / n as f64;
         let step = renderer.relief_mesh_step(cam, size);
         // The overlay's label work (candidates, occlusion), CPU.
         let t1 = Instant::now();
@@ -92,7 +98,7 @@ fn main() {
         }
         let label_ms = t1.elapsed().as_secs_f64() * 1000.0 / 20.0;
         println!(
-            "{name:>18} {mode:>11}: {ms:7.3} ms/frame + labels {label_ms:6.3} ms CPU ({} planes, {n} frames, mesh step {step:?})",
+            "{name:>18} {mode:>11}: {ms:7.3} ms/frame ({cpu_ms:6.3} CPU) + labels {label_ms:6.3} ms CPU ({} planes, {n} frames, mesh step {step:?})",
             p.planes.len()
         );
     }

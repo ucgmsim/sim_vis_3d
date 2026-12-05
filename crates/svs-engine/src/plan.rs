@@ -120,6 +120,9 @@ impl Plan {
         }
         for &s in &self.statics {
             out.push(DataKey { grid: 0, source: Source::Static(s), level: self.coarse, frame: 0 });
+            if s == StaticField::SurfaceVs {
+                continue;
+            }
             for &(grid, level) in &self.lower {
                 out.push(DataKey { grid, source: Source::Static(s), level, frame: 0 });
             }
@@ -416,8 +419,21 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
     lower.sort();
 
     let mut statics = Vec::new();
-    if planes.iter().any(|p| matches!(p.layer, SliceLayer::Vs | SliceLayer::WaveOverVs { .. })) {
+    let vs_layer =
+        |p: &&PlannedPlane| matches!(p.layer, SliceLayer::Vs | SliceLayer::WaveOverVs { .. });
+    if planes.iter().any(|p| vs_layer(&p)) {
         statics.push(StaticField::Vs);
+    }
+    // WP-L1: a top face showing Vs (the uncut top of grid 0) draws the stored
+    // full-resolution surface Vs.
+    let top = |p: &&PlannedPlane| {
+        p.grid == 0
+            && (p.surface
+                || matches!(p.kind, PlaneKind::Face(Face::Top))
+                    && p.orientation == Orientation::Depth { k: 0 })
+    };
+    if planes.iter().filter(vs_layer).any(|p| top(&p)) {
+        statics.push(StaticField::SurfaceVs);
     }
     if state.display.kind == DisplayKind::PeakMag {
         statics.push(StaticField::PeakMag);

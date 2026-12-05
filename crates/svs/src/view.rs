@@ -121,10 +121,10 @@ impl eframe::App for ViewApp {
 
 /// Runs the window until closed.
 pub fn run(args: ViewArgs) -> ExitCode {
-    let store = match open_store(args.synthetic, args.store.as_deref()) {
-        Ok(s) => s,
-        Err(e) => return fail(e),
-    };
+    // WP-L1: open the store while eframe creates the window and the device; the creation
+    // callback joins it.
+    let (synthetic, path) = (args.synthetic, args.store.clone());
+    let opening = std::thread::spawn(move || open_store(synthetic, path.as_deref()));
     let initial_view = match load_view(args.state.as_deref()) {
         Ok(v) => v,
         Err(e) => return fail(e),
@@ -140,7 +140,6 @@ pub fn run(args: ViewArgs) -> ExitCode {
         let p = args.store.as_deref().unwrap_or(std::path::Path::new("store"));
         format!("svs: {}", p.file_name().unwrap_or(p.as_os_str()).to_string_lossy())
     };
-    let time_aggregate = store.meta().time_aggregate.clone();
 
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     if std::env::var_os("WGPU_BACKEND").is_none() {
@@ -176,6 +175,8 @@ pub fn run(args: ViewArgs) -> ExitCode {
         options,
         Box::new(move |cc| {
             let rs = cc.wgpu_render_state.clone().ok_or("eframe gave no wgpu render state")?;
+            let store = opening.join().map_err(|_| "the store-opening thread panicked")??;
+            let time_aggregate = store.meta().time_aggregate.clone();
             let gpu = svs_render::GpuContext::from_parts(
                 rs.instance.clone(),
                 rs.adapter.clone(),

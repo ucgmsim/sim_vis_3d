@@ -92,20 +92,24 @@ pub(crate) fn load_view(
 
 /// Serves until interrupted.
 pub fn run(args: ServeArgs) -> ExitCode {
-    let store = match open_store(args.synthetic, args.store.as_deref()) {
-        Ok(s) => s,
-        Err(e) => return fail(e),
-    };
-    let initial_view = match load_view(args.state.as_deref()) {
-        Ok(v) => v,
-        Err(e) => return fail(e),
-    };
+    // WP-L1: open the store while the device is created (each ~0.2 s at production scale).
+    let (synthetic, path) = (args.synthetic, args.store.clone());
+    let opening = std::thread::spawn(move || open_store(synthetic, path.as_deref()));
     let gpu = match svs_engine::headless_gpu() {
         Ok(g) => Some(g),
         Err(e) => {
             eprintln!("svs serve: no GPU adapter ({e}); screenshots will be 503 unavailable");
             None
         }
+    };
+    let store = match opening.join() {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => return fail(e),
+        Err(_) => return fail("the store-opening thread panicked"),
+    };
+    let initial_view = match load_view(args.state.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
     };
     let options = EngineOptions { viewport: args.size, initial_view, ..EngineOptions::default() };
     let engine = match Engine::start(store, gpu, options) {

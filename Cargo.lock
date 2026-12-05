@@ -3510,6 +3510,7 @@ dependencies = [
 name = "svs-store"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "half",
  "hdf5-metno",
  "hdf5-metno-sys",

@@ -530,7 +530,7 @@ impl Inner {
                     match s {
                         StaticField::Vs => r.vs = Some(st.clone()),
                         StaticField::PeakMag => r.peak = Some(st.clone()),
-                        StaticField::Mask => {}
+                        StaticField::Mask | StaticField::SurfaceVs => {}
                     }
                 }
             }
@@ -570,6 +570,7 @@ impl Inner {
                     StaticField::Vs => resident.vs = Some(st.clone()),
                     StaticField::PeakMag => resident.peak = Some(st.clone()),
                     StaticField::Mask => resident.mask = Some(st.clone()),
+                    StaticField::SurfaceVs => resident.surface_vs = Some(st.clone()),
                 }
             }
         }
@@ -582,6 +583,13 @@ impl Inner {
             &resident,
             &clips,
         );
+        // WP-L1: wait for the frame on the device. Without a poll nothing in the headless
+        // engine (serve, benchmarks) ever reclaims finished submissions, so textures
+        // replaced every frame and their staging buffers piled up until wgpu ran out of
+        // memory at production scale; it also makes render_ms GPU time, not encode time.
+        if let Err(e) = gpu.device.poll(wgpu::PollType::wait_indefinitely()) {
+            log::warn!("device poll after draw: {e}");
+        }
         let render_ms = t1.elapsed().as_secs_f64() * 1e3;
         let keep: HashSet<DataKey> =
             keys.iter().chain(&core.pinned).chain(&core.tick_wanted).copied().collect();

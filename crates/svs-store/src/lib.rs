@@ -30,7 +30,7 @@ mod h5;
 #[cfg(feature = "hdf5")]
 mod raw;
 #[cfg(feature = "hdf5")]
-pub use h5::Hdf5Store;
+pub use h5::{Hdf5Store, OpenTimings};
 #[cfg(feature = "hdf5")]
 pub use raw::{ChunkId, IoStats};
 
@@ -168,6 +168,9 @@ pub enum StaticField {
     Vs,
     /// `/topography/above_surface` (curvilinear stores only).
     Mask,
+    /// WP-L1: `/material/surface_vs_code` (§31.2), level-0 Vs on the free surface at full
+    /// resolution, f16 `[ni, nj, 1]` whatever level is asked; grid 0 only.
+    SurfaceVs,
 }
 
 /// Decode cost of one frame of a level (§16.2).
