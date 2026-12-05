@@ -1,5 +1,0 @@
-[hu8_D4_dk] ok=True MB=290.7 prodGB=376.0 vol_hmag_r1_p99=1.08 r100_p99=1.08 
-[hsz3s_1] ok=True MB=105.6 prodGB=136.2 vol_hmag_r1_p99=2.75 r100_p99=2.6 
-[hu8_D4_dk_sl12_222] ok=True MB=128.1 prodGB=163.4 vol_hmag_r1_p99=3.8 r100_p99=9.32 
-[hsz3s_2] ok=True MB=71.6 prodGB=92.3 vol_hmag_r1_p99=4.5 r100_p99=4.23 
-EXIT 0

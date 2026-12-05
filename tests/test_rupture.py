@@ -1,4 +1,4 @@
-"""Tests of `sim_vis_3d.rupture` (DESIGN.md §6, WP5)."""
+"""Tests of `sim_vis_3d.rupture`."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from numpy.typing import NDArray
 
 from sim_vis_3d import rupture as rp
 from sim_vis_3d.geometry import NodeGrid, Sw4Georef
-from sim_vis_3d.store import format as fmt
 from sim_vis_3d.sw4 import filter as sw4_filter
 from sim_vis_3d.sw4.case import PrefilterSpec
 
@@ -79,7 +78,7 @@ def rupture(fields: fake.FakeFields) -> rp.Rupture:
 
 
 def expected_world_km(points_km: NDArray, crs_wkt: str, georef: Sw4Georef) -> NDArray:
-    """DESIGN.md §3's chain, written out independently of the module under test.
+    """'s chain, written out independently of the module under test.
 
     File CRS -> SW4 projection (pyproj), de-rotated about the grid origin by
     x = de sin(az) + dn cos(az), y = de cos(az) - dn sin(az), then world
@@ -160,7 +159,6 @@ def test_read_matches_what_was_written(
     assert rupture.hypocentre == fields.hypocentre
     assert pyproj.CRS.from_wkt(rupture.crs_wkt) == pyproj.CRS.from_epsg(2193)
     assert rupture.format_version == 1
-    assert rupture.recorded_magnitude() == fake.MAGNITUDE
     for seg, written in zip(rupture.segments, fields.segments, strict=True):
         np.testing.assert_array_equal(seg.nodes_km, written.nodes_km)
         np.testing.assert_array_equal(seg.occupied, written.occupied)
@@ -251,7 +249,7 @@ def test_refuses_a_file_without_segments(tmp_path: Path) -> None:
 def test_quads_sit_on_the_true_nodes(
     fields: fake.FakeFields, rupture: rp.Rupture
 ) -> None:
-    """4 vertices per occupied cell at its nodes, via the §3 chain; none for holes."""
+    """4 vertices per occupied cell at its nodes, via the world-frame chain; none for holes."""
     for seg, written in zip(rupture.segments, fields.segments, strict=True):
         vertices, triangles, cell_ij = rp.segment_quads(
             seg, FAKE_GEOREF, rupture.crs_wkt
@@ -451,11 +449,6 @@ def test_moment_rate_without_pulses(rupture: rp.Rupture) -> None:
     np.testing.assert_array_equal(rp.slip_times(quiet, 0.1), [0.0])
 
 
-def test_moment_magnitude() -> None:
-    """Mw from M0 as rupture_generator converts it."""
-    assert rp.moment_magnitude(10 ** (1.5 * 6.0 + 16.05) / 1e7) == pytest.approx(6.0)
-
-
 def test_sw4_rigidity_is_the_nearest_node(
     fields: fake.FakeFields, rupture: rp.Rupture
 ) -> None:
@@ -556,15 +549,6 @@ def smooth_rate() -> tuple[NDArray, NDArray]:
     return time_s, rate
 
 
-def test_prefilter_precursor_matches_sw4() -> None:
-    """SW4 logged ``Filter precursor = 8.934418e+00`` for this case's filter."""
-    assert rp.prefilter_precursor_s(0.558235, 4, 0.025) == pytest.approx(
-        8.934418, rel=1e-6
-    )
-    # Odd orders include the real pole, which decays fastest.
-    assert rp.prefilter_precursor_s(1.0, 3, 0.01) > 0
-
-
 @pytest.mark.parametrize("order", [3, 4])
 @pytest.mark.parametrize("passes", [1, 2])
 def test_prefilter_is_sw4s_filter(
@@ -580,11 +564,7 @@ def test_prefilter_is_sw4s_filter(
     expected_time, expected = sw4_filter.prefilter_moment_rate(time_s, rate, spec)
     np.testing.assert_array_equal(filtered, expected)
     np.testing.assert_array_equal(filtered_time, expected_time)
-    pad = (
-        math.ceil(rp.prefilter_precursor_s(0.558235, order, 0.005) / 0.005)
-        if passes == 2
-        else 0
-    )
+    pad = math.ceil(sw4_filter.precursor_s(spec, 0.005) / 0.005) if passes == 2 else 0
     assert filtered.size == rate.size + 2 * pad
     np.testing.assert_allclose(filtered_time[pad : pad + time_s.size], time_s)
     np.testing.assert_allclose(np.diff(filtered_time), 0.005)
@@ -603,20 +583,6 @@ def test_prefilter_is_not_sosfiltfilts_default(
     sos = scipy.signal.butter(4, 0.558235, fs=200.0, output="sos")
     default = scipy.signal.sosfiltfilt(sos, rate)
     assert np.abs(filtered[pad : pad + rate.size] - default).max() > 1e-3 * rate.max()
-
-
-def test_prefilter_at_the_solver_step(smooth_rate: tuple[NDArray, NDArray]) -> None:
-    """Filtering at the solver's 25 ms keeps the moment and agrees with 5 ms."""
-    time_s, rate = smooth_rate
-    fine_time, fine = rp.prefilter_moment_rate(time_s, rate, fc_hz=0.558235, order=4)
-    coarse_time, coarse = rp.prefilter_moment_rate(
-        time_s, rate, fc_hz=0.558235, order=4, filter_dt_s=0.025
-    )
-    np.testing.assert_allclose(np.diff(coarse_time), 0.005)
-    assert coarse_time[0] / 0.005 == pytest.approx(round(coarse_time[0] / 0.005))
-    assert coarse.sum() == pytest.approx(rate.sum(), rel=1e-3)
-    on_fine = np.interp(fine_time, coarse_time, coarse, left=0.0, right=0.0)
-    assert np.abs(on_fine - fine).max() < 2e-3 * fine.max()
 
 
 def test_prefilter_refuses_bad_input() -> None:
@@ -787,28 +753,25 @@ def test_rupture_products(fields: fake.FakeFields, rupture: rp.Rupture) -> None:
         prefilter=CASE_PREFILTER,
     )
     assert list(products.segments) == ["alpha", "beta"]
-    assert set(products.moment_rate) == set(fmt.MOMENT_RATE_CURVES)
     assert set(products.m0_nm) == {"generator", "sw4"}
     assert products.m0_nm["sw4"] == pytest.approx(1.1 * products.m0_nm["generator"])
     assert products.m0_nm["generator"] == pytest.approx(slip_moment(fields), rel=1e-12)
-    nm = products.moment_time_s.size
-    assert all(curve.shape == (nm,) for curve in products.moment_rate.values())
+    assert products.moment_rate.shape == products.moment_time_s.shape
     np.testing.assert_allclose(np.diff(products.moment_time_s), rupture.dt_s)
-    dt = rupture.dt_s
-    for key, m0 in (
-        ("generator", pulse_moment(fields)),
-        ("sw4_mu", 1.1 * pulse_moment(fields)),
-    ):
-        assert products.moment_rate[key].sum() * dt == pytest.approx(m0, rel=1e-9)
-    assert products.moment_rate["sw4_mu_prefiltered"].sum() * dt == pytest.approx(
+    # SW4's rigidity, then SW4's prefilter, which keeps the moment.
+    assert products.moment_rate.sum() * rupture.dt_s == pytest.approx(
         products.m0_nm["sw4"], rel=1e-3
     )
-    # The unfiltered curves sit where moment_rate put them, zero-padded.
-    time_s, rate = rp.moment_rate(rupture, generator_rigidity(rupture))
-    start = round((time_s[0] - products.moment_time_s[0]) / dt)
-    np.testing.assert_array_equal(
-        products.moment_rate["generator"][start : start + rate.size], rate
+    time_s, rate = rp.moment_rate(rupture, sw4_mu)
+    expected_time, expected = rp.prefilter_moment_rate(
+        time_s,
+        rate,
+        fc_hz=CASE_PREFILTER.fc2_hz,
+        order=CASE_PREFILTER.order,
+        passes=CASE_PREFILTER.passes,
     )
+    np.testing.assert_array_equal(products.moment_rate, expected)
+    np.testing.assert_array_equal(products.moment_time_s, expected_time)
     assert products.moment_time_s[0] < -8.0  # the prefilter's precursor
     np.testing.assert_allclose(products.slip_time_s, rp.slip_times(rupture, 0.1))
     slip_max = max(float(np.nanmax(seg.slip_m)) for seg in fields.segments)
@@ -835,17 +798,17 @@ def test_rupture_products(fields: fake.FakeFields, rupture: rp.Rupture) -> None:
 
 
 def test_rupture_products_without_sw4(rupture: rp.Rupture) -> None:
-    """Without SW4's material there is only the generator curve and moment."""
-    products = rp.rupture_products(
-        rupture, FAKE_GEOREF, frame_dt_s=0.1, prefilter=CASE_PREFILTER
-    )
-    assert set(products.moment_rate) == {"generator"}
+    """Without SW4's material the moment rate uses the generator's rigidity."""
+    products = rp.rupture_products(rupture, FAKE_GEOREF, frame_dt_s=0.1)
     assert set(products.m0_nm) == {"generator"}
+    time_s, rate = rp.moment_rate(rupture, generator_rigidity(rupture))
+    np.testing.assert_array_equal(products.moment_rate, rate)
+    np.testing.assert_array_equal(products.moment_time_s, time_s)
 
 
 def test_rupture_products_with_a_bandpass(rupture: rp.Rupture) -> None:
-    """A bandpass prefilter is SW4's, on the shared grid; it removes the DC
-    part, so the prefiltered curve carries next to no net moment."""
+    """A bandpass prefilter is SW4's; it removes the DC part, so the curve
+    carries next to no net moment."""
     bandpass = Prefilter(fc2_hz=1.0, order=2, passes=2, kind="bandpass", fc1_hz=0.1)
     rigidity = generator_rigidity(rupture)
     products = rp.rupture_products(
@@ -858,11 +821,9 @@ def test_rupture_products_with_a_bandpass(rupture: rp.Rupture) -> None:
     time_s, rate = rp.moment_rate(rupture, rigidity)
     spec = PrefilterSpec(0.1, 1.0, 2, 2, "bandpass")
     expected_time, expected = sw4_filter.prefilter_moment_rate(time_s, rate, spec)
-    dt = rupture.dt_s
-    start = round((expected_time[0] - products.moment_time_s[0]) / dt)
-    curve = products.moment_rate["sw4_mu_prefiltered"]
-    np.testing.assert_array_equal(curve[start : start + expected.size], expected)
-    assert abs(curve.sum()) < 1e-3 * rate.sum()
+    np.testing.assert_array_equal(products.moment_time_s, expected_time)
+    np.testing.assert_array_equal(products.moment_rate, expected)
+    assert abs(products.moment_rate.sum()) < 1e-3 * rate.sum()
 
 
 def test_rupture_products_refuse_an_unknown_prefilter(rupture: rp.Rupture) -> None:
@@ -876,17 +837,6 @@ def test_rupture_products_refuse_an_unknown_prefilter(rupture: rp.Rupture) -> No
             sw4_rigidity=generator_rigidity(rupture),
             prefilter=highpass,
         )
-
-
-def test_recorded_magnitude_absent(rupture: rp.Rupture) -> None:
-    """No record, or no single magnitude, reads as None."""
-    assert (
-        rp.Rupture(rupture.segments, rupture.crs_wkt, None).recorded_magnitude() is None
-    )
-    per_fault = rp.Rupture(
-        rupture.segments, rupture.crs_wkt, None, run_record="[source]\n"
-    )
-    assert per_fault.recorded_magnitude() is None
 
 
 # --------------------------------------------------------------------------
@@ -935,7 +885,7 @@ def real() -> rp.Rupture:
 
 @needs_case
 def test_real_file(real: rp.Rupture) -> None:
-    """Cells, onset range, moment and magnitude of the case's rupture."""
+    """Cells, onset range and moment of the case's rupture."""
     (seg,) = real.segments
     assert seg.shape == (77, 100) and int(seg.occupied.sum()) == 7700
     onset = seg.onset_s[seg.occupied]
@@ -943,9 +893,6 @@ def test_real_file(real: rp.Rupture) -> None:
     assert float(onset.max()) == pytest.approx(6.933, abs=1e-3)
     rigidity = generator_rigidity(real)
     m0 = rp.seismic_moment(real, rigidity)
-    recorded = real.recorded_magnitude()
-    assert recorded is not None
-    assert rp.moment_magnitude(m0) == pytest.approx(recorded, abs=0.005)
     _, rate = rp.moment_rate(real, rigidity)
     pulses = sum(
         float(
@@ -1012,9 +959,8 @@ def test_real_sw4_moment_against_the_log(real: rp.Rupture) -> None:
     products = rp.rupture_products(
         real, georef, frame_dt_s=0.1, sw4_rigidity=sw4, prefilter=CASE_PREFILTER
     )
-    for key in ("sw4_mu", "sw4_mu_prefiltered"):
-        integral = products.moment_rate[key].sum() * real.dt_s
-        assert integral == pytest.approx(products.m0_nm["sw4"], rel=1e-3)
+    integral = products.moment_rate.sum() * real.dt_s
+    assert integral == pytest.approx(products.m0_nm["sw4"], rel=1e-3)
 
 
 # --------------------------------------------------------------------------

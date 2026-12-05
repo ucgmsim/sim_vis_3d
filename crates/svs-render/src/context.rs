@@ -1,4 +1,4 @@
-//! WP-CTX2: geographic context on the block (towns, stations, coast, lakes, rivers, roads,
+//! Geographic context on the block (towns, stations, coast, lakes, rivers, roads,
 //! basin outlines). CPU only and wasm-safe: draping polylines on the relief, clipping
 //! them to the block's horizontal cut extents, the place markers' positions, terrain
 //! occlusion of a point, and greedy label placement. The renderer draws the lines and
@@ -19,27 +19,27 @@ use svs_session::{CONTEXT_LABEL_CAP, Layers, ViewState};
 /// Lift of draped lines and markers above the ground (km, true scale).
 pub const LIFT_KM: f64 = 0.004;
 /// Town dot size (px).
-pub const TOWN_PX: f32 = 7.0;
+pub(crate) const TOWN_PX: f32 = 7.0;
 /// Station triangle size (px).
-pub const STATION_PX: f32 = 10.0;
+pub(crate) const STATION_PX: f32 = 10.0;
 /// Town marker colour.
 pub const TOWN_RGB: [u8; 3] = [250, 250, 250];
 /// Station marker colour (violet: distinct from every LUT end and the basin orange).
-pub const STATION_RGB: [u8; 3] = [178, 102, 255];
+pub(crate) const STATION_RGB: [u8; 3] = [178, 102, 255];
 /// Basin outline and label colour.
-pub const BASIN_RGB: [u8; 3] = [255, 136, 20];
+pub(crate) const BASIN_RGB: [u8; 3] = [255, 136, 20];
 /// Town label font size (px).
-pub const TOWN_FONT_PX: f32 = 14.0;
+pub(crate) const TOWN_FONT_PX: f32 = 14.0;
 /// Station label font size (px).
-pub const STATION_FONT_PX: f32 = 11.0;
+pub(crate) const STATION_FONT_PX: f32 = 11.0;
 /// Basin label font size (px).
-pub const BASIN_FONT_PX: f32 = 15.0;
+pub(crate) const BASIN_FONT_PX: f32 = 15.0;
 /// Attribution font size (px).
-pub const ATTRIBUTION_FONT_PX: f32 = 11.0;
+pub(crate) const ATTRIBUTION_FONT_PX: f32 = 11.0;
 
 /// How one line kind is drawn: an optional dark casing under a coloured core.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LineStyle {
+pub(crate) struct LineStyle {
     /// Core colour (RGBA).
     pub rgba: [u8; 4],
     /// Core width (px).
@@ -49,7 +49,7 @@ pub struct LineStyle {
 }
 
 /// The style of each line kind.
-pub fn line_style(kind: LineKind) -> LineStyle {
+pub(crate) fn line_style(kind: LineKind) -> LineStyle {
     match kind {
         LineKind::Coast => LineStyle {
             rgba: [235, 235, 225, 255],
@@ -72,7 +72,7 @@ pub fn line_style(kind: LineKind) -> LineStyle {
 }
 
 /// Whether a line kind's layer is on.
-pub fn line_on(layers: &Layers, kind: LineKind) -> bool {
+pub(crate) fn line_on(layers: &Layers, kind: LineKind) -> bool {
     match kind {
         LineKind::Coast => layers.coast,
         LineKind::Lake => layers.lakes,
@@ -83,7 +83,7 @@ pub fn line_on(layers: &Layers, kind: LineKind) -> bool {
 }
 
 /// Whether a place kind's layer is on.
-pub fn place_on(layers: &Layers, kind: PlaceKind) -> bool {
+pub(crate) fn place_on(layers: &Layers, kind: PlaceKind) -> bool {
     match kind {
         PlaceKind::Town => layers.towns,
         PlaceKind::Station => layers.stations,
@@ -157,7 +157,7 @@ impl<'a> Ground<'a> {
     }
 
     /// Ground z (true km) at world (x, y).
-    pub fn z_at(&self, x: f64, y: f64) -> f64 {
+    pub(crate) fn z_at(&self, x: f64, y: f64) -> f64 {
         let Some(l) = self.lattice.filter(|_| self.topo.is_some()) else {
             return self.exact(x, y);
         };
@@ -222,7 +222,7 @@ fn clip_segment(r: &[[f64; 2]; 2], a: [f64; 2], b: [f64; 2]) -> Option<(f64, f64
 /// A polyline (world x, y; closed rings closed) clipped to `clip` and split into the
 /// pieces inside, each resampled so no segment is longer than `max_seg_km` (≤ 0: no
 /// resampling) and draped on `ground`.
-pub fn drape(
+pub(crate) fn drape(
     ground: &Ground,
     pts: &[[f64; 2]],
     closed: bool,
@@ -281,7 +281,7 @@ pub fn drape(
 
 /// The draped, clipped polylines of every visible line kind, in draw order (rivers and
 /// roads under lakes and coast, basins on top).
-pub fn draped_lines(
+pub(crate) fn draped_lines(
     ctx: &Context,
     layers: &Layers,
     ground: &Ground,
@@ -303,7 +303,7 @@ pub fn draped_lines(
 }
 
 /// The visible places (layer on, inside the cut extents) with their marker positions.
-pub fn visible_places<'c>(
+pub(crate) fn visible_places<'c>(
     ctx: &'c Context,
     layers: &Layers,
     ground: &Ground,
@@ -418,7 +418,7 @@ pub enum LabelKind {
 
 /// A label to place: its text, what it marks and where (marker pixel).
 #[derive(Debug, Clone, PartialEq)]
-pub struct LabelCandidate {
+pub(crate) struct LabelCandidate {
     /// Text.
     pub text: String,
     /// Kind.
@@ -447,7 +447,7 @@ pub struct PlacedLabel {
 }
 
 /// Font size (px) of a label kind.
-pub fn font_px(kind: LabelKind) -> f32 {
+pub(crate) fn font_px(kind: LabelKind) -> f32 {
     match kind {
         LabelKind::Town => TOWN_FONT_PX,
         LabelKind::Station => STATION_FONT_PX,
@@ -465,7 +465,7 @@ fn overlaps(a: &[f32; 4], b: &[f32; 4]) -> bool {
 /// (grown by `pad` px) is inside the view and clear of every placed label and every
 /// other marker wins, else the label is dropped (its marker stays). At most `cap` labels.
 /// `measure(text, font_px)` gives the text size (px).
-pub fn layout_labels(
+pub(crate) fn layout_labels(
     candidates: &[LabelCandidate],
     markers_px: &[[f32; 2]],
     size: [f32; 2],
@@ -541,14 +541,14 @@ pub fn layout_labels(
 }
 
 /// The label cap at a label density (0..=2; 1 = [`CONTEXT_LABEL_CAP`]).
-pub fn label_cap(density: f32) -> usize {
+pub(crate) fn label_cap(density: f32) -> usize {
     (CONTEXT_LABEL_CAP as f32 * density.clamp(0.0, 2.0)).round() as usize
 }
 
 /// The label candidates of a view and the visible markers' pixels: visible places that
 /// are in front, inside the view and not hidden by the ground; one name per basin, at the
 /// unhidden sample nearest the middle of its longest on-screen outline piece.
-pub fn label_candidates(
+pub(crate) fn label_candidates(
     scene: &SceneInfo,
     state: &ViewState,
     camera: &Camera,

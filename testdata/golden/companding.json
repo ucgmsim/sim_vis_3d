@@ -2583,7 +2583,7 @@
   "description": {
     "constants": "format.DECADES, format.BITS, format.COMPANDING_FORMULA.",
     "conventions": "Float encoding (see colour.json).",
-    "decades_sets[]": "As sets[], with a non-integer decades (the store's noise-aware floor, DESIGN.md §30.3): each set has its own decades (with decades_bits; binary64 log10(vref / tolerance) from format.effective_decades) and input_tolerance, used in place of constants.decades for lo, span, the floor, compand and expand.",
+    "decades_sets[]": "As sets[], with a non-integer decades (the store's noise-aware floor): each set has its own decades (with decades_bits; binary64 log10(vref / tolerance) from format.effective_decades) and input_tolerance, used in place of constants.decades for lo, span, the floor, compand and expand.",
     "description": "This table.",
     "generator": "The module and command that wrote this file.",
     "golden_version": "Version of these files' structure.",

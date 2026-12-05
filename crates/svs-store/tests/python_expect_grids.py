@@ -1,7 +1,7 @@
 """Multi-grid expectations for svs-store's `Hdf5Store` tests (DESIGN.md §32).
 
 Run by `tests/multigrid.rs` as ``uv run python python_expect_grids.py STORE OUT.json FRAME``.
-Writes, for every grid of a format-3 store: its level shapes (``[0, 0, 0]`` where a level
+Writes, for every grid of a store: its level shapes (``[0, 0, 0]`` where a level
 is not stored; a slab's level 0 has ``level0_nk`` layers), the first, middle and last plane
 of every stored level on every axis at FRAME as predictor-undone codes in ``[i][j][k]``
 order (`ViewStore.codes`), the peak codes at the grid's finest level, its layer depths
@@ -23,7 +23,6 @@ def main() -> None:
     """Write the expectations of the store named on the command line."""
     store, out, frame = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
     vs = ViewStore(store)
-    assert vs.grids, f"{store} is single-grid"
     result: dict = {"frame": frame, "grids": [], "locate": []}
     for meta in vs.grids:
         n = meta.position
@@ -64,7 +63,9 @@ def main() -> None:
                         }
                     )
         peak = fmt.GRIDS_PEAK.format(grid=n, field="mag")
-        grid["peak_codes"] = np.asarray(vs.codes(peak, (slice(None),) * 3)).ravel().tolist()
+        grid["peak_codes"] = (
+            np.asarray(vs.codes(peak, (slice(None),) * 3)).ravel().tolist()
+        )
         result["grids"].append(grid)
     bottom = vs.grids[-1].depth_bottom_m
     for z in np.linspace(-200.0, bottom + 200.0, 97).tolist() + [

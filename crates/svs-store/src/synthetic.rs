@@ -2,8 +2,6 @@
 //! positions (§18.2: equal to Python to 1e-6 relative). wasm-safe; the store every
 //! engine, server and render test can use without a file.
 //!
-//! Owner: WP-R1; adapted to the format-2 model by WP-R9 (§23, §26, §27).
-//!
 //! What it holds, and how it differs from a store `prepare` writes from `fake_sw4`:
 //! - **Wavefield**: the one stored scalar `mag = √(x² + y² + z²)` (§26.1) of
 //!   `analytic.velocity` at every node and frame time (frame n at (n + 1)·0.1 s), from the
@@ -15,7 +13,7 @@
 //! - **Companding** as §23.2: `vref` = NumPy p99.9 of the per-node peaks, `vclip` = 1.05 ×
 //!   the run maximum, D = 4, b = 8; one descriptor for the volume pyramid and the peak map
 //!   (from the volume peaks) and one for the surface pyramid (from the k = 0 peaks).
-//!   R9: `prepare` may derive one per dataset; block means never exceed the level-0
+//!   `prepare` may derive one per dataset; block means never exceed the level-0
 //!   maximum, so sharing the level-0 descriptor never clips.
 //! - **Statistics and display defaults** from the per-node peaks of `mag` (NumPy's linear
 //!   percentiles; display vmax = p99.9, floored at 1e-30).
@@ -24,7 +22,7 @@
 //! - **Rupture**: one small planar segment invented here (not `fake_rupture.py`, which
 //!   needs PROJ): 6 × 4 cells of 0.5 km, strike 59°, dip 60°, a circular rupture front
 //!   at 2.7 km/s and a Hann slip-rate pulse of 1 s per cell (constants in [`rupture`]).
-//! - No topography (`read_static(Mask)` is `Absent`), no receivers or series (§26.2).
+//! - No receivers or series (§26.2).
 
 use crate::{
     Companding, CostEstimate, Result, SceneStore, StaticField, StoreError, StoreMeta, TexBuf,
@@ -40,43 +38,44 @@ use svs_core::{Axis, DisplayDefaults, DisplayKind, LevelInfo, NodeGrid, RuptureD
 /// time (s). Constants are `analytic.py`'s.
 pub mod analytic {
     /// Grid spacing (m).
-    pub const H_M: f64 = 200.0;
+    pub(crate) const H_M: f64 = 200.0;
     /// SW4 (x, y, z) of node (0, 0, 0) (m).
-    pub const ORIGIN_M: [f64; 3] = [6000.0, 6000.0, 0.0];
+    pub(crate) const ORIGIN_M: [f64; 3] = [6000.0, 6000.0, 0.0];
     /// Grid azimuth (degrees).
-    pub const AZIMUTH_DEG: f64 = 30.0;
+    pub(crate) const AZIMUTH_DEG: f64 = 30.0;
     /// (lon, lat) of the SW4 origin.
-    pub const LON_LAT: [f64; 2] = [172.0, -43.5];
+    pub(crate) const LON_LAT: [f64; 2] = [172.0, -43.5];
     /// SW4's `grid proj=` string of the fake case.
-    pub const PROJECTION: &str = "+proj=tmerc +ellps=GRS80 +lon_0=173 +lat_0=0 +scale=0.9996";
+    pub(crate) const PROJECTION: &str =
+        "+proj=tmerc +ellps=GRS80 +lon_0=173 +lat_0=0 +scale=0.9996";
     /// Default node counts (ni, nj, nk).
-    pub const SHAPE: [usize; 3] = [40, 36, 20];
+    pub(crate) const SHAPE: [usize; 3] = [40, 36, 20];
     /// Default number of frames.
     pub const NT: usize = 60;
     /// SW4's time step (s).
-    pub const SOLVER_DT_S: f64 = 0.025;
+    pub(crate) const SOLVER_DT_S: f64 = 0.025;
     /// Solver steps between frames.
-    pub const DUMP_INTERVAL: usize = 4;
+    pub(crate) const DUMP_INTERVAL: usize = 4;
     /// Time between frames (s).
-    pub const FRAME_DT_S: f64 = DUMP_INTERVAL as f64 * SOLVER_DT_S;
+    pub(crate) const FRAME_DT_S: f64 = DUMP_INTERVAL as f64 * SOLVER_DT_S;
     /// Plane-wave amplitude of the x, y, z components (m/s).
-    pub const AMPLITUDE_M_S: [f64; 3] = [0.01, 0.005, 0.0025];
+    pub(crate) const AMPLITUDE_M_S: [f64; 3] = [0.01, 0.005, 0.0025];
     /// Plane-wave frequency (Hz).
-    pub const FREQUENCY_HZ: f64 = 0.3;
+    pub(crate) const FREQUENCY_HZ: f64 = 0.3;
     /// Plane-wave phase speed (m/s).
-    pub const SPEED_M_S: f64 = 2000.0;
+    pub(crate) const SPEED_M_S: f64 = 2000.0;
     /// e-folding depth of the amplitude (m).
-    pub const DECAY_M: f64 = 4000.0;
+    pub(crate) const DECAY_M: f64 = 4000.0;
     /// Propagation direction from SW4 x towards y (degrees).
-    pub const PROPAGATION_DEG: f64 = 40.0;
+    pub(crate) const PROPAGATION_DEG: f64 = 40.0;
 
     /// Time of frame `n`: (n + 1)·dump interval·dt.
-    pub fn frame_time_s(n: usize) -> f64 {
+    pub(crate) fn frame_time_s(n: usize) -> f64 {
         (n as f64 + 1.0) * (DUMP_INTERVAL as f64 * SOLVER_DT_S)
     }
 
     /// `analytic.taper` with the record ending at `t_end_s`.
-    pub fn taper(t: f64, t_end_s: f64) -> f64 {
+    pub(crate) fn taper(t: f64, t_end_s: f64) -> f64 {
         0.5 * (1.0 + (core::f64::consts::PI * t / t_end_s).cos())
     }
 
@@ -104,7 +103,7 @@ pub mod analytic {
     }
 
     /// `analytic.rho` (kg/m³).
-    pub fn rho(xyz_m: [f64; 3]) -> f64 {
+    pub(crate) fn rho(xyz_m: [f64; 3]) -> f64 {
         1800.0 + 0.1 * vs(xyz_m)
     }
 }
@@ -112,47 +111,47 @@ pub mod analytic {
 /// The synthetic rupture's constants (invented for the synthetic store).
 pub mod rupture {
     /// Segment name.
-    pub const SEGMENT: &str = "synthetic";
+    pub(crate) const SEGMENT: &str = "synthetic";
     /// Strike, degrees clockwise from world +Y.
-    pub const STRIKE_DEG: f64 = 59.0;
+    pub(crate) const STRIKE_DEG: f64 = 59.0;
     /// Dip (degrees).
-    pub const DIP_DEG: f64 = 60.0;
+    pub(crate) const DIP_DEG: f64 = 60.0;
     /// Middle of the top edge, world km.
-    pub const TOP_CENTRE_KM: [f64; 3] = [9.5, 9.9, -0.5];
+    pub(crate) const TOP_CENTRE_KM: [f64; 3] = [9.5, 9.9, -0.5];
     /// Cells along strike and down dip.
-    pub const N_STRIKE: usize = 6;
+    pub(crate) const N_STRIKE: usize = 6;
     /// Cells down dip.
-    pub const N_DIP: usize = 4;
+    pub(crate) const N_DIP: usize = 4;
     /// Cell side (km).
-    pub const CELL_KM: f64 = 0.5;
+    pub(crate) const CELL_KM: f64 = 0.5;
     /// Hypocentre in the plane: (along strike, down dip) from the top-left corner, km.
-    pub const HYPOCENTRE_PQ_KM: [f64; 2] = [1.25, 1.25];
+    pub(crate) const HYPOCENTRE_PQ_KM: [f64; 2] = [1.25, 1.25];
     /// Rupture-front speed (km/s).
-    pub const RUPTURE_SPEED_KM_S: f64 = 2.7;
+    pub(crate) const RUPTURE_SPEED_KM_S: f64 = 2.7;
     /// Time the rupture starts at the hypocentre (s, SW4 time).
-    pub const START_S: f64 = 0.2;
+    pub(crate) const START_S: f64 = 0.2;
     /// Slip-rate pulse duration (s): rate (1 − cos 2πτ/T)/T on [0, T].
-    pub const RISE_S: f64 = 1.0;
+    pub(crate) const RISE_S: f64 = 1.0;
     /// Peak final slip (m) of the sin × sin slip distribution.
-    pub const SLIP_PEAK_M: f64 = 1.0;
+    pub(crate) const SLIP_PEAK_M: f64 = 1.0;
     /// The generator's rigidity (Pa).
-    pub const MU_GENERATOR_PA: f64 = 3.0e10;
+    pub(crate) const MU_GENERATOR_PA: f64 = 3.0e10;
     /// Pulse / moment-rate sample interval (s).
-    pub const PULSE_DT_S: f64 = 0.005;
+    pub(crate) const PULSE_DT_S: f64 = 0.005;
     /// First moment-rate sample (s): before 0, as a prefiltered real case.
-    pub const MOMENT_START_S: f64 = -0.25;
+    pub(crate) const MOMENT_START_S: f64 = -0.25;
     /// Isochrone spacing (s).
-    pub const ISOCHRONE_STEP_S: f64 = 0.25;
+    pub(crate) const ISOCHRONE_STEP_S: f64 = 0.25;
 }
 
 /// `prepare.MIN_VALUE`: floor of a vmax of an all-zero field.
 const MIN_VALUE: f64 = 1e-30;
 /// The fixture's coarsest-level size (values), in place of §27.1's 2 M.
 ///
-/// R9: with 2 M the 40 × 36 × 20 fixture would have level 0 only; 10 000 gives it the
+/// With 2 M the 40 × 36 × 20 fixture would have level 0 only; 10 000 gives it the
 /// anisotropic level 1 `[2, 2, 1]` (20 × 18 × 20; nk = 20 would halve to 10 < 16) so every
 /// consumer exercises a coarse level and per-axis factors.
-pub const SYNTHETIC_MAX_COARSE_VALUES: usize = 10_000;
+pub(crate) const SYNTHETIC_MAX_COARSE_VALUES: usize = 10_000;
 
 /// Parameters of the analytic fixture (§18.1: ni 40, nj 36, nk 20, nt 60, az 30°).
 #[derive(Debug, Clone, PartialEq)]
@@ -191,13 +190,13 @@ pub struct SyntheticStore {
     /// Companding of the surface pyramid.
     surface_companding: Companding,
     rupture: RuptureData,
-    /// WP-TOPO: the analytic hill of [`SyntheticStore::with_hill`]; `None` (flat) by default.
+    /// The analytic hill of [`SyntheticStore::with_hill`]; `None` (flat) by default.
     topography: Option<std::sync::Arc<svs_core::Topography>>,
-    /// WP-CTX2: the built-in context of [`SyntheticStore::with_context`]; `None` by default.
+    /// The built-in context of [`SyntheticStore::with_context`]; `None` by default.
     context: Option<std::sync::Arc<svs_core::Context>>,
-    /// WP-MG2: level-0 layers stored (k < this); nk without a slab.
+    /// Level-0 layers stored (k < this); nk without a slab.
     level0_nk: usize,
-    /// WP-MG2: the grids below this one ([`SyntheticStore::stacked`]); empty by default.
+    /// The grids below this one ([`SyntheticStore::stacked`]); empty by default.
     lower: Vec<SyntheticStore>,
 }
 
@@ -340,7 +339,7 @@ impl SyntheticStore {
                 grid,
                 georef,
                 frame_times_s,
-                levels,
+                levels: levels.clone(),
                 volume_finest_level: 0,
                 curvilinear: false,
                 // The field is a 0.3 Hz carrier under a slow taper; prepare would estimate
@@ -351,10 +350,17 @@ impl SyntheticStore {
                 luts: Luts::reference(),
                 vs_range_m_s: None,
                 vp_max_m_s: None,
-                layout_json: None,
+                layout_json: String::new(),
                 time_stride: 1,
                 time_aggregate: "none".into(),
-                grids: Vec::new(),
+                grids: vec![svs_core::GridInfo::single(
+                    grid,
+                    levels.clone(),
+                    0,
+                    params.shape[2],
+                    None,
+                    false,
+                )],
             },
             t_end_s,
             peak_mag: Vec::new(),
@@ -373,12 +379,13 @@ impl SyntheticStore {
         store
     }
 
-    /// WP-TOPO: the same store made curvilinear with a smooth analytic hill
+    /// The same store made curvilinear with a smooth analytic hill
     /// ([`svs_core::Topography::synthetic_hill`]: a Gaussian of `peak_m` over a `base_m`
     /// plain, centred in (i, j)). The field and every dataset stay as they are (index
     /// space), as for a real curvilinear store.
     pub fn with_hill(mut self, base_m: f64, peak_m: f64) -> Self {
         self.meta.curvilinear = true;
+        self.meta.grids[0].curvilinear = true;
         self.topography = Some(std::sync::Arc::new(svs_core::Topography::synthetic_hill(
             self.meta.grid,
             base_m,
@@ -387,16 +394,16 @@ impl SyntheticStore {
         self
     }
 
-    /// WP-CTX2: the same store with [`SyntheticStore::builtin_context`] (towns, a station,
+    /// The same store with [`SyntheticStore::builtin_context`] (towns, a station,
     /// a lake ring, a coast, a river, a road and a basin outline inside the domain).
     pub fn with_context(mut self) -> Self {
         self.context = Some(std::sync::Arc::new(Self::builtin_context()));
         self
     }
 
-    /// WP-MG2: the same store with its volume from `finest` (§31) and level 0 kept for the
+    /// The same store with its volume from `finest` (§31) and level 0 kept for the
     /// leading `level0_nk` layers only (the §32.3 slab).
-    pub fn with_slab(mut self, finest: u8, level0_nk: usize) -> Self {
+    pub(crate) fn with_slab(mut self, finest: u8, level0_nk: usize) -> Self {
         let nk = self.meta.grid.shape[2];
         assert!(usize::from(finest) < self.meta.levels.len() && level0_nk <= nk);
         self.meta.volume_finest_level = finest;
@@ -414,7 +421,7 @@ impl SyntheticStore {
         self
     }
 
-    /// WP-MG2: a two-grid synthetic store (DESIGN.md §32): the analytic 200 m grid with a
+    /// A two-grid synthetic store (DESIGN.md §32): the analytic 200 m grid with a
     /// slab (volume from level 1, level 0 for k < 12 of 20) over a Cartesian 400 m grid of
     /// 8 layers starting one 400 m step below the interface (its copy of the interface
     /// layer dropped), on a lateral window shifted by −200 m in x (so its lattice does not
@@ -441,7 +448,6 @@ impl SyntheticStore {
         g1.depth_top_m = interface;
         g1.depth_bottom_m = interface + shape1[2] as f64 * h1;
         top.meta.grids.push(g1);
-        top.meta.format_version = 3;
         top.meta.path = "synthetic:stacked".to_owned();
         top.lower = vec![lower];
         top
@@ -480,10 +486,10 @@ impl SyntheticStore {
         (out, [shape[0], shape[1], nk])
     }
 
-    /// WP-CTX2: the small built-in context (world km; the analytic domain spans X 6–13,
+    /// The small built-in context (world km; the analytic domain spans X 6–13,
     /// Y 6–13.8). Towns by rank: Wānaka (9.5, 9.9), Glenorchy (7.75, 11.85), Albert Town
     /// (9.9, 10.1, crowding Wānaka), Luggate (11.2, 9.0); station WKZ (11.6, 7.56).
-    pub fn builtin_context() -> svs_core::Context {
+    pub(crate) fn builtin_context() -> svs_core::Context {
         use svs_core::context::{ContextLine, LineKind, Place, PlaceKind};
         let place = |x: f64, y: f64, kind, rank, name: &str| Place {
             xy_km: [x, y],
@@ -554,16 +560,6 @@ impl SyntheticStore {
     /// `colour.display_scalar("mag")` before its f32 cast).
     pub fn mag(&self, node: [usize; 3], frame: usize) -> f64 {
         svs_core::colour::magnitude(self.components(node, frame).map(f64::from))
-    }
-
-    /// Companding of the volume pyramid and the peak map.
-    pub fn volume_companding(&self) -> Companding {
-        self.volume_companding
-    }
-
-    /// Companding of the surface pyramid.
-    pub fn surface_companding(&self) -> Companding {
-        self.surface_companding
     }
 
     /// Level-0 physical `mag` of a frame, `[i][j][k]`.
@@ -653,26 +649,25 @@ impl SyntheticStore {
     /// World km of in-plane point (p along strike, q down dip) of the rupture plane.
     fn fault_point_km(p: f64, q: f64) -> [f64; 3] {
         use rupture::*;
-        let plane = svs_core::ObliquePlane {
-            point_km: TOP_CENTRE_KM,
-            strike_deg: STRIKE_DEG,
-            dip_deg: DIP_DEG,
-        };
-        let [s, up, _] = plane.axes();
+        // Strike s = (sin φ, cos φ, 0); up-dip = (−cos δ cos φ, cos δ sin φ, sin δ).
+        let (sp, cp) = STRIKE_DEG.to_radians().sin_cos();
+        let (sd, cd) = DIP_DEG.to_radians().sin_cos();
+        let s = [sp, cp, 0.0];
+        let up = [-(cd * cp), cd * sp, sd];
         let length = N_STRIKE as f64 * CELL_KM;
         let o = TOP_CENTRE_KM;
         // Top-left corner = top centre − s·L/2; down dip = −up.
         let along = p - length / 2.0;
         [
-            o[0] + along * s.x - q * up.x,
-            o[1] + along * s.y - q * up.y,
-            o[2] + along * s.z - q * up.z,
+            o[0] + along * s[0] - q * up[0],
+            o[1] + along * s[1] - q * up[1],
+            o[2] + along * s[2] - q * up[2],
         ]
     }
 
     fn build_rupture(&self) -> RuptureData {
         use rupture::*;
-        use svs_core::{Isochrones, MomentCurve, RuptureSegment};
+        use svs_core::{Isochrones, RuptureSegment};
         let [ph, qh] = HYPOCENTRE_PQ_KM;
         let onset_at = |p: f64, q: f64| {
             START_S + ((p - ph).powi(2) + (q - qh).powi(2)).sqrt() / RUPTURE_SPEED_KM_S
@@ -774,7 +769,6 @@ impl SyntheticStore {
         let n_moment = ((self.t_end_s - MOMENT_START_S) / PULSE_DT_S).round() as usize + 1;
         let moment_time_s: Vec<f64> =
             (0..n_moment).map(|n| MOMENT_START_S + n as f64 * PULSE_DT_S).collect();
-        let mut gen_rate = vec![0.0; n_moment];
         let mut sw4_rate = vec![0.0; n_moment];
         let (mut m0_gen, mut m0_sw4) = (0.0, 0.0);
         for ((&slip, &onset), &mu) in seg.final_slip_m.iter().zip(&seg.onset_s).zip(&mu_sw4) {
@@ -783,15 +777,9 @@ impl SyntheticStore {
             m0_sw4 += mu * area_m2 * slip;
             for (n, &t) in moment_time_s.iter().enumerate() {
                 let r = rate(t - onset);
-                gen_rate[n] += MU_GENERATOR_PA * area_m2 * slip * r;
                 sw4_rate[n] += mu * area_m2 * slip * r;
             }
         }
-        let mut moment_rate = BTreeMap::new();
-        moment_rate.insert(MomentCurve::Generator, gen_rate);
-        // No prefilter in the synthetic store: the prefiltered curve is the unfiltered one.
-        moment_rate.insert(MomentCurve::Sw4MuPrefiltered, sw4_rate.clone());
-        moment_rate.insert(MomentCurve::Sw4Mu, sw4_rate);
 
         let slip_max_m = seg.final_slip_m.iter().copied().fold(0.0f32, f32::max) as f64;
         RuptureData {
@@ -805,16 +793,13 @@ impl SyntheticStore {
             pulse_dt_s: PULSE_DT_S,
             crs_wkt: String::new(),
             moment_time_s,
-            moment_rate,
+            moment_rate: sw4_rate,
         }
     }
 }
 
-impl SceneStore for SyntheticStore {
-    fn meta(&self) -> &StoreMeta {
-        &self.meta
-    }
-
+/// Grid 0's (this store's own) reads; the trait's grid-indexed reads dispatch here.
+impl SyntheticStore {
     /// Panics for a level the store does not have (`meta().levels`).
     fn level_shape(&self, level: u8) -> [usize; 3] {
         let mut shape = self.meta.levels[usize::from(level)].shape;
@@ -866,21 +851,10 @@ impl SceneStore for SyntheticStore {
         Ok(TexFrame { dims, buf: to_codes(&out, self.volume_companding) })
     }
 
-    fn read_surface(&self, frame: usize, level: u8) -> Result<TexFrame> {
-        // Flat top grid: the free surface is the k = 0 plane, with its own pyramid and
-        // companding.
-        self.check_frame(frame)?;
-        let [fi, fj, _] = self.check_level(level)?.factors;
-        let l0 = self.l0_shape();
-        let top = surface_of(&self.l0_frame(frame), l0);
-        let (v, dims) = block_mean(top, [l0[0], l0[1], 1], [fi, fj, 1]);
-        Ok(TexFrame { dims, buf: to_codes(&v, self.surface_companding) })
-    }
-
     fn read_static(&self, what: StaticField, level: u8) -> Result<TexFrame> {
         let info = self.check_level(level)?;
         if what == StaticField::SurfaceVs {
-            // WP-L1: level-0 Vs of the top layer, whatever the level.
+            // Level-0 Vs of the top layer, whatever the level.
             let [ni, nj, nk] = self.l0_shape();
             let top: Vec<f64> = (0..ni * nj).map(|n| self.vs[n * nk]).collect();
             return Ok(TexFrame { dims: [ni, nj, 1], buf: to_f16(&top) });
@@ -901,9 +875,6 @@ impl SceneStore for SyntheticStore {
                     .map(|l| f64::from(10f64.powf(l) as f32))
                     .collect();
                 to_f16(&v)
-            }
-            StaticField::Mask => {
-                return Err(StoreError::Absent("topography mask (flat synthetic store)".into()));
             }
             StaticField::SurfaceVs => unreachable!("returned above"),
         };
@@ -935,10 +906,6 @@ impl SceneStore for SyntheticStore {
         Ok(TexFrame { dims: info.shape, buf })
     }
 
-    fn rupture(&self) -> Option<&RuptureData> {
-        Some(&self.rupture)
-    }
-
     fn decode_cost(&self, level: u8) -> CostEstimate {
         let values =
             self.meta.levels.get(usize::from(level)).map_or(0, |l| l.shape.iter().product());
@@ -947,6 +914,27 @@ impl SceneStore for SyntheticStore {
             chunks_per_frame: 1,
             seconds_per_frame: None,
         }
+    }
+}
+
+impl SceneStore for SyntheticStore {
+    fn meta(&self) -> &StoreMeta {
+        &self.meta
+    }
+
+    fn read_surface(&self, frame: usize, level: u8) -> Result<TexFrame> {
+        // Flat top grid: the free surface is the k = 0 plane, with its own pyramid and
+        // companding.
+        self.check_frame(frame)?;
+        let [fi, fj, _] = self.check_level(level)?.factors;
+        let l0 = self.l0_shape();
+        let top = surface_of(&self.l0_frame(frame), l0);
+        let (v, dims) = block_mean(top, [l0[0], l0[1], 1], [fi, fj, 1]);
+        Ok(TexFrame { dims, buf: to_codes(&v, self.surface_companding) })
+    }
+
+    fn rupture(&self) -> Option<&RuptureData> {
+        Some(&self.rupture)
     }
 
     fn topography(&self) -> Option<std::sync::Arc<svs_core::Topography>> {
@@ -1067,11 +1055,11 @@ mod tests {
         assert!(m.stats["mag_max"] >= m.stats["mag_p99.9"]);
         assert!(m.stats["surface_mag_p50"] > 0.0);
         // §23.2: vref = p99.9 of the per-node peaks, vclip = 1.05 × the maximum.
-        let c = s.volume_companding();
+        let c = s.volume_companding;
         assert_eq!(c.vref, m.stats["mag_p99.9"]);
         assert_eq!(c.vclip, 1.05 * m.stats["mag_max"]);
         assert_eq!((c.decades, c.bits), (4.0, 8));
-        assert_eq!(s.surface_companding().vref, m.stats["surface_mag_p99.9"]);
+        assert_eq!(s.surface_companding.vref, m.stats["surface_mag_p99.9"]);
         let [p1, p99] = m.vs_range_m_s.unwrap();
         assert!(400.0 < p1 && p1 < p99 && p99 < 3300.0, "{p1} {p99}");
         assert!(m.vp_max_m_s.unwrap() > 1.9 * p99);
@@ -1096,7 +1084,7 @@ mod tests {
         let full = s.read_frame(0, f).unwrap();
         assert_eq!(full.dims, [40, 36, 20]);
         let (data, c) = codes(&full);
-        assert_eq!(c, s.volume_companding());
+        assert_eq!(c, s.volume_companding);
         // [i][j][k], k fastest; the code of the physical mag.
         let node = [7, 30, 4];
         assert_eq!(data[idx([40, 36, 20], 7, 30, 4)], c.encode(s.mag(node, f) as f32));
@@ -1140,7 +1128,7 @@ mod tests {
             let t = s.read_surface(f, level).unwrap();
             assert_eq!(t.dims, [ni, nj, 1]);
             let (ds, cs) = codes(&t);
-            assert_eq!(cs, s.surface_companding());
+            assert_eq!(cs, s.surface_companding);
             let fac = s.meta().levels[usize::from(level)].factors;
             let mut sum = 0.0;
             for di in 0..fac[0] as usize {
@@ -1163,7 +1151,6 @@ mod tests {
         assert!(matches!(s.read_plane(Axis::Y, 0, 0, 2), Err(StoreError::OutOfRange(_))));
         assert!(matches!(s.read_surface(60, 0), Err(StoreError::OutOfRange(_))));
         assert!(matches!(s.read_surface(0, 2), Err(StoreError::OutOfRange(_))));
-        assert!(matches!(s.read_static(StaticField::Mask, 0), Err(StoreError::Absent(_))));
         assert!(matches!(s.read_static(StaticField::Vs, 2), Err(StoreError::OutOfRange(_))));
     }
 
@@ -1225,15 +1212,10 @@ mod tests {
         // Moment: the curves integrate to M0, and the axis starts before 0.
         assert!(r.moment_time_s[0] < 0.0);
         assert_eq!(r.slip_max_m, seg.final_slip_m.iter().copied().fold(0.0, f32::max) as f64);
-        for (curve, m0) in [
-            (svs_core::MomentCurve::Generator, r.m0_generator_nm),
-            (svs_core::MomentCurve::Sw4Mu, r.m0_sw4_nm),
-        ] {
-            let rate = &r.moment_rate[&curve];
-            assert_eq!(rate.len(), r.moment_time_s.len());
-            let integral: f64 = rate.iter().sum::<f64>() * r.pulse_dt_s;
-            assert!((integral - m0).abs() < 1e-3 * m0, "{curve:?} {integral} {m0}");
-        }
+        let rate = &r.moment_rate;
+        assert_eq!(rate.len(), r.moment_time_s.len());
+        let integral: f64 = rate.iter().sum::<f64>() * r.pulse_dt_s;
+        assert!((integral - r.m0_sw4_nm).abs() < 1e-3 * r.m0_sw4_nm, "{integral} {}", r.m0_sw4_nm);
         let iso = &seg.isochrones;
         assert!(!iso.level_s.is_empty());
         assert_eq!(iso.offsets.len(), iso.level_s.len() + 1);

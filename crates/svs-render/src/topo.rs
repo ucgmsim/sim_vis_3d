@@ -1,4 +1,4 @@
-//! WP-TOPO: drawing a curvilinear store's relief.
+//! Drawing a curvilinear store's relief.
 //!
 //! Every slice, face and the free surface becomes a height-field mesh (`slices.wgsl`
 //! generates the vertices from `vertex_index` and displaces them by
@@ -7,16 +7,16 @@
 //! the wavefield and Vs drape unchanged. Lines, markers and the rupture are displaced on
 //! the CPU with the same model.
 //!
-//! TOPO: one mesh lattice per draw, not per face. Every axis-aligned quad is cut into
+//! One mesh lattice per draw, not per face. Every axis-aligned quad is cut into
 //! `ceil(extent / (h·step))` cells per world axis, where `step` (a power of two, level-0
 //! cells) is the smallest that keeps the larger horizontal side ≤ [`MAX_SEGMENTS`]; the
 //! lattice coordinates are exact at the ends and run min → max on every face, so faces
 //! that share an edge (the top face and a side face) compute bit-identical vertices
-//! there and meet with no cracks. This replaces the brief's "face's selected level of
-//! detail": the elevation grid is small (401 × 451 on RCH), so level-0 resolution capped at
+//! there and meet with no cracks. The relief does not follow a face's level of
+//! detail: the elevation grid is small (401 × 451 on RCH), so level-0 resolution capped at
 //! 512 per side costs < 2 M vertices a frame, and per-face resolutions would crack.
 //!
-//! WP-TOPO2: the step is also chosen per frame from the screen ([`TopoGpu::step_for_view`]:
+//! The step is also chosen per frame from the screen ([`TopoGpu::step_for_view`]:
 //! cells of 2–4 px at the nearest point of the displaced domain box), still one lattice
 //! for every face of the frame.
 
@@ -28,18 +28,17 @@ use svs_core::{Axis, Camera, NodeGrid, Projection, Sw4Georef, Topography};
 use wgpu::util::DeviceExt;
 
 /// Mesh cap per side (segments).
-pub const MAX_SEGMENTS: u32 = 512;
-/// WP-TOPO2: target screen size of a horizontal mesh cell (pixels): cells are kept at
+pub(crate) const MAX_SEGMENTS: u32 = 512;
+/// Target screen size of a horizontal mesh cell (pixels): cells are kept at
 /// most this big, so the mesh is never finer than one vertex per two pixels by more than
 /// a factor of two.
-pub const MESH_PX_PER_CELL: f64 = 4.0;
+pub(crate) const MESH_PX_PER_CELL: f64 = 4.0;
 /// Vertical segments cap (vertical faces follow the layer profile).
-pub const MAX_VERTICAL_SEGMENTS: u32 = 256;
+pub(crate) const MAX_VERTICAL_SEGMENTS: u32 = 256;
 
 /// Shader flags (`slices.wgsl` `TOPO_*`).
 pub(crate) const FLAG_ON: u32 = 1;
 pub(crate) const FLAG_SHADE: u32 = 2;
-pub(crate) const FLAG_LATTICE: u32 = 4;
 pub(crate) const FLAG_FLIP_U: u32 = 8;
 pub(crate) const FLAG_FLIP_V: u32 = 16;
 
@@ -55,7 +54,7 @@ pub(crate) struct TopoGpu {
     /// Mesh step (level-0 cells, power of two) and the elevation level it samples.
     pub step: u32,
     pub level: usize,
-    /// WP-TOPO2: the horizontal mesh step of the frame being drawn (a power of two ≥
+    /// The horizontal mesh step of the frame being drawn (a power of two ≥
     /// `step`), from the screen: see [`TopoGpu::set_frame_step`].
     pub frame_step: AtomicU32,
     /// The displaced node grid's bounding box (true km).
@@ -98,7 +97,7 @@ pub(crate) fn dummy_r32(gpu: &GpuContext) -> wgpu::TextureView {
 }
 
 impl TopoGpu {
-    pub fn new(gpu: &GpuContext, topo: Arc<Topography>, georef: &Sw4Georef) -> TopoGpu {
+    pub(crate) fn new(gpu: &GpuContext, topo: Arc<Topography>, georef: &Sw4Georef) -> TopoGpu {
         let nk = topo.layer_depth_m.len();
         let mut prof = topo.layer_depth_m.clone();
         prof.extend_from_slice(&topo.layer_weight);
@@ -112,7 +111,7 @@ impl TopoGpu {
             step *= 2;
             level += 1;
         }
-        // WP-L1: only the level the mesh samples is uploaded (the level-0 grid alone is
+        // Only the level the mesh samples is uploaded (the level-0 grid alone is
         // 20 MB of R32 at production scale).
         let l = &topo.levels[level];
         let elevation = r32_texture(gpu, "svs elevation", l.shape[1], l.shape[0], &l.elevation_m);
@@ -129,13 +128,13 @@ impl TopoGpu {
         }
     }
 
-    /// WP-TOPO2: the horizontal mesh step for a view (level-0 cells, a power of two ≥
+    /// The horizontal mesh step for a view (level-0 cells, a power of two ≥
     /// `step`): the coarsest whose cells still span at most [`MESH_PX_PER_CELL`] pixels at
     /// the nearest point of the displaced domain box, i.e. never finer than one vertex per
     /// two pixels where it matters. One step per frame for every face, so faces sharing an
     /// edge still share its vertices (no cracks). The nearest point of a box is one of its
     /// corners (view depth is linear); a box reaching the eye keeps `step`.
-    pub fn step_for_view(&self, camera: &Camera, size: [u32; 2]) -> u32 {
+    pub(crate) fn step_for_view(&self, camera: &Camera, size: [u32; 2]) -> u32 {
         let h = f64::from(size[1].max(1));
         let px_km = match camera.projection {
             Projection::Orthographic { height_km } => height_km / h,
@@ -170,7 +169,7 @@ impl TopoGpu {
     }
 
     /// Sets the frame's mesh step ([`Self::step_for_view`]).
-    pub fn set_frame_step(&self, camera: &Camera, size: [u32; 2]) {
+    pub(crate) fn set_frame_step(&self, camera: &Camera, size: [u32; 2]) {
         self.frame_step.store(self.step_for_view(camera, size), Ordering::Relaxed);
     }
 
@@ -188,8 +187,8 @@ impl TopoGpu {
     }
 
     /// Mesh uniforms of a quad: (segments, flags, lattice axes, lattice ends, fixed value).
-    /// `axis` is the quad's normal axis (None: oblique); `shade` hill-shades it.
-    pub fn mesh(&self, quad: &geom::Quad, axis: Option<Axis>, shade: f32) -> MeshParams {
+    /// `axis` is the quad's normal axis; `shade` hill-shades it.
+    pub(crate) fn mesh(&self, quad: &geom::Quad, axis: Axis, shade: f32) -> MeshParams {
         let comp = |v: DVec3| {
             let a = v.abs();
             if a.x >= a.y && a.x >= a.z {
@@ -200,57 +199,39 @@ impl TopoGpu {
                 2
             }
         };
-        // WP-TOPO2: no hill shade on ground without relief (an all-flat elevation grid draws
+        // No hill shade on ground without relief (an all-flat elevation grid draws
         // exactly the unshaded colours, like a flat store).
         let [emin, emax] = self.topo.elevation_range_m();
         let shade_flag =
-            if axis == Some(Axis::Z) && shade > 0.0 && emax - emin > 1e-3 { FLAG_SHADE } else { 0 };
-        match axis {
-            Some(_) => {
-                let (cu, cv) = (comp(quad.edge_x), comp(quad.edge_y));
-                let fixed = 3 - cu - cv;
-                let a = quad.corner;
-                let (bu, bv) = (quad.corner + quad.edge_x, quad.corner + quad.edge_y);
-                let (nu, nv) =
-                    (self.segments(cu, quad.edge_x[cu]), self.segments(cv, quad.edge_y[cv]));
-                let mut flags = FLAG_ON | FLAG_LATTICE | shade_flag;
-                if bu[cu] < a[cu] {
-                    flags |= FLAG_FLIP_U;
-                }
-                if bv[cv] < a[cv] {
-                    flags |= FLAG_FLIP_V;
-                }
-                MeshParams {
-                    segments: [nu, nv],
-                    flags,
-                    axes: [cu as u32, cv as u32, fixed as u32, 0],
-                    ab: [
-                        a[cu].min(bu[cu]) as f32,
-                        a[cu].max(bu[cu]) as f32,
-                        a[cv].min(bv[cv]) as f32,
-                        a[cv].max(bv[cv]) as f32,
-                    ],
-                    fixed: a[fixed] as f32,
-                }
-            }
-            None => {
-                let n = self
-                    .segments(0, quad.edge_x.length())
-                    .max(self.segments(0, quad.edge_y.length()))
-                    .max(self.segments(2, quad.edge_x.z.abs().max(quad.edge_y.z.abs())));
-                MeshParams {
-                    segments: [n, n],
-                    flags: FLAG_ON,
-                    axes: [0; 4],
-                    ab: [0.0; 4],
-                    fixed: 0.0,
-                }
-            }
+            if axis == Axis::Z && shade > 0.0 && emax - emin > 1e-3 { FLAG_SHADE } else { 0 };
+        let (cu, cv) = (comp(quad.edge_x), comp(quad.edge_y));
+        let fixed = 3 - cu - cv;
+        let a = quad.corner;
+        let (bu, bv) = (quad.corner + quad.edge_x, quad.corner + quad.edge_y);
+        let (nu, nv) = (self.segments(cu, quad.edge_x[cu]), self.segments(cv, quad.edge_y[cv]));
+        let mut flags = FLAG_ON | shade_flag;
+        if bu[cu] < a[cu] {
+            flags |= FLAG_FLIP_U;
+        }
+        if bv[cv] < a[cv] {
+            flags |= FLAG_FLIP_V;
+        }
+        MeshParams {
+            segments: [nu, nv],
+            flags,
+            axes: [cu as u32, cv as u32, fixed as u32, 0],
+            ab: [
+                a[cu].min(bu[cu]) as f32,
+                a[cu].max(bu[cu]) as f32,
+                a[cv].min(bv[cv]) as f32,
+                a[cv].max(bv[cv]) as f32,
+            ],
+            fixed: a[fixed] as f32,
         }
     }
 
     /// The topo uniform rows: origin + mean elevation, spacing + nk, elevation level.
-    pub fn rows(&self, shade: f32) -> [[f32; 4]; 4] {
+    pub(crate) fn rows(&self, shade: f32) -> [[f32; 4]; 4] {
         let t = &self.topo;
         let g = &t.grid;
         let l = &t.levels[self.level];
@@ -268,7 +249,7 @@ impl TopoGpu {
     }
 
     /// A polyline (world km, flat) subdivided on the mesh lattice and displaced.
-    pub fn displace_segment(&self, a: DVec3, b: DVec3) -> Vec<DVec3> {
+    pub(crate) fn displace_segment(&self, a: DVec3, b: DVec3) -> Vec<DVec3> {
         let d = b - a;
         let n = [0, 1, 2].map(|c| if d[c].abs() > 1e-12 { self.segments(c, d[c]) } else { 1 });
         let n = n.into_iter().max().unwrap_or(1).max(1);
@@ -304,7 +285,7 @@ pub(crate) fn lift_points(topo: &Topography, pts: &[[f32; 3]]) -> Vec<[f32; 3]> 
 
 /// The displaced node grid's world bounding box (km, true scale), for ray marching: the
 /// cell box with the top raised by the highest ground and the bottom by the model.
-pub fn displaced_bounds(topo: &Topography, grid: &NodeGrid) -> (DVec3, DVec3) {
+pub(crate) fn displaced_bounds(topo: &Topography, grid: &NodeGrid) -> (DVec3, DVec3) {
     let (lo, hi) = geom::cell_box_km(grid);
     let [emin, emax] = topo.elevation_range_m();
     let mut zlo = f64::MAX;

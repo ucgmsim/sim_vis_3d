@@ -1,5 +1,9 @@
 # SW4 test dataset for sim_vis_3d
 
+> **Removed from the tree (2026-12-06):** the study scripts, check outputs, gate scripts,
+> overhead inputs and large run logs this README cites are in git history (commit
+> `c2bc3d6`); the inputs and job scripts needed to rerun the case are kept.
+
 A small, realistic SW4 run for the viewer:
 - a Mw 5.9 kinematic rupture from `rupture_generator`;
 - the NZCVM 3D model of the Canterbury basin under Christchurch;
@@ -352,26 +356,6 @@ SW4 reads `rupture_sw4.h5`. `rupture file=inputs/rupture/rupture.srf` would also
 ```sh
 mpirun -np 8 -x OMP_NUM_THREADS=1 build/sw4/bin/sw4 sw4_case.in > logs/sw4_run.log 2>&1
 scripts/make_material_ssigrid.py output/vol_ref.ssi output          # -> output/material_ssigrid.h5
-scripts/check_receivers.py output results/receiver_check.json       # verification (D.7)
-scripts/zfp_study.py output results/zfp_study.json                  # ZFP study, D.1-D.2 (~1 h, 1 core, resumable)
-scripts/zfp_loose.py output results/zfp_loose.json                  # looser settings, D.1 (~10 min)
-scripts/basin_note.py output inputs/rupture/rupture.toml results/basin_note.json   # B, "what this case can demonstrate"
-scripts/read_example.py                                             # the minimal reader
-
-# Overhead A/B runs (5 s, no prefilter, 200 steps, 50 frames); run one at a time
-cd overhead
-for t in none ref zfp; do
-  /usr/bin/time -v mpirun -np 8 -x OMP_NUM_THREADS=1 ../build/sw4/bin/sw4 $t.in > ../logs/overhead_$t.log 2>&1
-done
-for s in 32 16; do
-  SSI_CHUNK_X=$s SSI_CHUNK_Y=$s SSI_CHUNK_Z=$s /usr/bin/time -v mpirun -np 8 -x OMP_NUM_THREADS=1 \
-    -x SSI_CHUNK_X -x SSI_CHUNK_Y -x SSI_CHUNK_Z ../build/sw4/bin/sw4 zfpchunk$s.in > ../logs/overhead_zfpchunk$s.log 2>&1
-done
-# (zfp_acc5e-3.in, zfp_acc1.5e-2.in, zfp_rate4.in, zfp_prec12.in exist but were not completed; see D.4)
-cd ..
-scripts/collect_overhead.py results/overhead.json
-scripts/storage_projection.py results/zfp_study.json results/zfp_loose.json results/overhead.json \
-  results/storage_projection.md
 ```
 
 On a shared workstation, systemd-oomd kills jobs in the agent slice under memory pressure. The analysis scripts therefore stream 10-frame slabs and drop the page cache, and `zfp_study.py` checkpoints to `results/zfp_study.state.pkl` and resumes when rerun.

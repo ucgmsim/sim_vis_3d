@@ -1,4 +1,4 @@
-//! CLI tests (WP-R8a): spawn `svs serve --synthetic` on an ephemeral port and drive it
+//! CLI tests: spawn `svs serve --synthetic` on an ephemeral port and drive it
 //! with `svs ctl` (through the discovery file and through `--url`/`--token`).
 
 use serde_json::Value;
@@ -150,11 +150,7 @@ fn sigterm_shuts_down_cleanly() {
 }
 
 #[test]
-fn check_store_and_api_schema() {
-    let o = Command::new(SVS).arg("api-schema").output().unwrap();
-    assert!(o.status.success());
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert!(v.to_string().contains("CommandsRequest"));
+fn check_store_refuses_a_missing_file() {
     let o = Command::new(SVS).args(["check-store", "/nonexistent.svs.h5"]).output().unwrap();
     assert!(!o.status.success());
 }

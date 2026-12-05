@@ -55,7 +55,7 @@ pub struct GpuContext {
 }
 
 impl GpuContext {
-    /// Wraps an existing device (e.g. eframe's, PROVISIONAL R1 fallback).
+    /// Wraps an existing device (e.g. eframe's).
     pub fn from_parts(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
@@ -72,7 +72,6 @@ impl GpuContext {
     }
 
     /// A headless device (no surface): the engine's screenshot path, `svs serve`, tests.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn headless(opts: &GpuOptions) -> Result<Self, GpuError> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         if std::env::var_os("WGPU_BACKEND").is_none() {
@@ -97,7 +96,7 @@ impl GpuContext {
         Ok(Self::from_parts(instance, adapter, device, queue))
     }
 
-    /// WP-MG3: the process's one headless device with the default options, created on
+    /// The process's one headless device with the default options, created on
     /// first use and never destroyed (every call returns a clone of it).
     ///
     /// Creating and destroying several Vulkan devices concurrently in one process
@@ -110,7 +109,6 @@ impl GpuContext {
     /// removes device destruction from the process's life entirely; `Device` and `Queue`
     /// are `Send + Sync` and each user creates its own resources. A failed creation is
     /// not cached.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn shared_headless() -> Result<Self, GpuError> {
         static SHARED: std::sync::Mutex<Option<GpuContext>> = std::sync::Mutex::new(None);
         let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());

@@ -1,8 +1,8 @@
 //! Scene geometry shared by drawing and picking (f64, world km): the domain box, axis
-//! slice quads (§3 plane poses) and oblique planes clipped to the box.
+//! slice quads (§3 plane poses).
 
 use glam::DVec3;
-use svs_core::{Axis, NodeGrid, ObliquePlane};
+use svs_core::{Axis, NodeGrid};
 use svs_session::Orientation;
 
 /// A parallelogram: `corner + a·edge_x + b·edge_y` for a, b in [0, 1].
@@ -24,9 +24,9 @@ impl Quad {
     }
 }
 
-/// R4: the box drawn and clipped to is the level-0 **cell** box, the node box grown by
+/// The box drawn and clipped to is the level-0 **cell** box, the node box grown by
 /// h/2 on every side, so axis-slice quads (which span whole cells, §3) end exactly on it.
-pub fn cell_box_km(grid: &NodeGrid) -> (DVec3, DVec3) {
+pub(crate) fn cell_box_km(grid: &NodeGrid) -> (DVec3, DVec3) {
     let last = grid.shape.map(|n| n.saturating_sub(1));
     let a = grid.node_world_km([0, 0, 0]);
     let b = grid.node_world_km(last);
@@ -36,7 +36,7 @@ pub fn cell_box_km(grid: &NodeGrid) -> (DVec3, DVec3) {
 }
 
 /// The 12 edges of an axis-aligned box.
-pub fn box_edges(lo: DVec3, hi: DVec3) -> [[DVec3; 2]; 12] {
+pub(crate) fn box_edges(lo: DVec3, hi: DVec3) -> [[DVec3; 2]; 12] {
     let p = |i: u8| {
         DVec3::new(
             if i & 1 == 0 { lo.x } else { hi.x },
@@ -61,23 +61,12 @@ pub fn box_edges(lo: DVec3, hi: DVec3) -> [[DVec3; 2]; 12] {
     pairs.map(|(a, b)| [p(a), p(b)])
 }
 
-/// Axis and level-0 index of an axis orientation; `None` for oblique.
-pub fn axis_of(o: &Orientation) -> Option<(Axis, usize)> {
+/// Axis and level-0 index of an orientation.
+pub fn axis_of(o: &Orientation) -> (Axis, usize) {
     match *o {
-        Orientation::Depth { k } => Some((Axis::Z, k as usize)),
-        Orientation::EastWest { i } => Some((Axis::X, i as usize)),
-        Orientation::NorthSouth { j } => Some((Axis::Y, j as usize)),
-        Orientation::Oblique { .. } => None,
-    }
-}
-
-/// The oblique plane of an orientation; `None` for axis slices.
-pub fn oblique_of(o: &Orientation) -> Option<ObliquePlane> {
-    match *o {
-        Orientation::Oblique { point_km, strike_deg, dip_deg } => {
-            Some(ObliquePlane { point_km, strike_deg, dip_deg })
-        }
-        _ => None,
+        Orientation::Depth { k } => (Axis::Z, k as usize),
+        Orientation::EastWest { i } => (Axis::X, i as usize),
+        Orientation::NorthSouth { j } => (Axis::Y, j as usize),
     }
 }
 
@@ -92,50 +81,6 @@ pub fn axis_quad(grid: &NodeGrid, axis: Axis, index: usize) -> Quad {
         edge_x: pose.axis_x * (w as f64 * pose.cell_km[0]),
         edge_y: pose.axis_y * (h as f64 * pose.cell_km[1]),
     }
-}
-
-/// An oblique plane clipped to the cell box: the polygon (ordered around the plane's
-/// normal, counter-clockwise seen from +n) and its bounding quad along the plane's
-/// (strike, up-dip) axes. `None` if the plane misses the box or the plane is invalid.
-pub fn oblique_polygon(grid: &NodeGrid, plane: &ObliquePlane) -> Option<(Vec<DVec3>, Quad)> {
-    plane.validate().ok()?;
-    let [s, u, n] = plane.axes();
-    let p0 = DVec3::from_array(plane.point_km);
-    let (lo, hi) = cell_box_km(grid);
-    let mut pts: Vec<DVec3> = Vec::new();
-    for [a, b] in box_edges(lo, hi) {
-        let (da, db) = (n.dot(a - p0), n.dot(b - p0));
-        if (da > 0.0 && db > 0.0) || (da < 0.0 && db < 0.0) || da == db {
-            continue;
-        }
-        let p = a + (b - a) * (da / (da - db));
-        if !pts.iter().any(|q| (*q - p).length() < 1e-9) {
-            pts.push(p);
-        }
-    }
-    if pts.len() < 3 {
-        return None;
-    }
-    let centre = pts.iter().copied().sum::<DVec3>() / pts.len() as f64;
-    let angle = |p: &DVec3| {
-        let d = *p - centre;
-        d.dot(u).atan2(d.dot(s))
-    };
-    pts.sort_by(|a, b| angle(a).total_cmp(&angle(b)));
-    let (mut smin, mut smax, mut umin, mut umax) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for p in &pts {
-        let d = *p - p0;
-        smin = smin.min(d.dot(s));
-        smax = smax.max(d.dot(s));
-        umin = umin.min(d.dot(u));
-        umax = umax.max(d.dot(u));
-    }
-    let quad = Quad {
-        corner: p0 + s * smin + u * umin,
-        edge_x: s * (smax - smin),
-        edge_y: u * (umax - umin),
-    };
-    Some((pts, quad))
 }
 
 #[cfg(test)]
@@ -162,26 +107,5 @@ mod tests {
         }
         assert!((q.edge_x - DVec3::new(7.2, 0.0, 0.0)).length() < 1e-12);
         assert!((q.edge_y - DVec3::new(0.0, 0.0, 4.0)).length() < 1e-12);
-    }
-
-    #[test]
-    fn oblique_vertical_plane_is_a_rectangle() {
-        let g = grid();
-        // N–S vertical plane through world X = 9.5.
-        let p = ObliquePlane { point_km: [9.5, 10.0, -2.0], strike_deg: 0.0, dip_deg: 90.0 };
-        let (poly, quad) = oblique_polygon(&g, &p).unwrap();
-        assert_eq!(poly.len(), 4);
-        for v in &poly {
-            assert!((v.x - 9.5).abs() < 1e-9);
-        }
-        assert!((quad.edge_x.length() - 8.0).abs() < 1e-9);
-        assert!((quad.edge_y.length() - 4.0).abs() < 1e-9);
-        // A plane missing the box.
-        let miss = ObliquePlane { point_km: [50.0, 10.0, -2.0], ..p };
-        assert!(oblique_polygon(&g, &miss).is_none());
-        // A corner cut gives a triangle.
-        let cut = ObliquePlane { point_km: [13.0, 13.8, -0.1], strike_deg: 315.0, dip_deg: 45.0 };
-        let (poly, _) = oblique_polygon(&g, &cut).unwrap();
-        assert_eq!(poly.len(), 3);
     }
 }

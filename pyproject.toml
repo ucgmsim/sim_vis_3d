@@ -43,8 +43,9 @@ dev = [
 
 [tool.deptry]
 optional_dependencies_dev_groups = ["test"]
-known_first_party = ["sim_vis_3d"]
-extend_exclude = ["sw4_case", "\\.scratch"]
+known_first_party = ["sim_vis_3d", "fake_rupture", "fake_sw4"]
+# build_context_data.py is a uv script with its own inline dependencies.
+extend_exclude = ["sw4_case", "\\.scratch", "scripts/build_context_data.py"]
 
 [tool.deptry.package_module_name_map]
 pytest-timeout = "pytest_timeout"
@@ -81,8 +82,7 @@ python-version = "3.13"
 include = ["src", "tests"]
 
 [tool.ruff]
-# One-off case scripts and prototypes are not held to the package's lint rules,
-# and DESIGN.md's code blocks are signatures, not formatted code.
+# One-off case scripts and prototypes are not held to the package's lint rules.
 extend-exclude = ["sw4_case", ".scratch", "*.md"]
 
 [tool.ruff.lint]

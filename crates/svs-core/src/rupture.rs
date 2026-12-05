@@ -1,11 +1,8 @@
 //! The rupture products of a store as plain arrays (DESIGN.md §4.2 `/rupture`, §6).
 //!
-//! R0: §10.4 names `RuptureData` (returned by `SceneStore::rupture`) without defining it.
+//! §10.4 names `RuptureData` (returned by `SceneStore::rupture`) without defining it.
 //! It lives here so svs-store fills it and svs-render draws and picks it without svs-render
 //! depending on the store crate. Field names follow the store's dataset names.
-
-use std::collections::BTreeMap;
-use svs_schema::MomentCurve;
 
 /// Everything under `/rupture`, loaded eagerly at open.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -30,8 +27,8 @@ pub struct RuptureData {
     pub crs_wkt: String,
     /// `/rupture/moment_rate/time_s` (nm,) (s); may start before 0.
     pub moment_time_s: Vec<f64>,
-    /// Moment-rate curves (N m/s), each (nm,).
-    pub moment_rate: BTreeMap<MomentCurve, Vec<f64>>,
+    /// Moment rate with SW4's rigidity (N m/s), (nm,).
+    pub moment_rate: Vec<f64>,
 }
 
 /// One segment (`/rupture/segments/{seg}` and `/rupture/isochrones/{seg}`).
@@ -64,7 +61,7 @@ impl RuptureSegment {
     /// Slip so far of `cell` at time `t_s`, interpolated linearly between slip frames
     /// and held at the history's last frame (§6, §15.5).
     ///
-    /// R4: before the first slip time (and for NaN `t_s`) the first row is returned (0 m
+    /// Before the first slip time (and for NaN `t_s`) the first row is returned (0 m
     /// in a store, whose history starts at t = 0); with no slip frames, 0. The shader
     /// computes the same with a uniform frame interval, f = clamp((t − t₀)/Δt, 0, nr − 1);
     /// here the interval is located by search, so non-uniform times also work.

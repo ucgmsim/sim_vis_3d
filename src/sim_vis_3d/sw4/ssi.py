@@ -1,7 +1,7 @@
 """SW4 ``ssioutput`` files (``*.ssi``): the 3D wavefield of SW4's grids.
 
 The layout, from ``ESSI3D.C`` and ``ESSI3DHDF5.C`` and checked against the
-test case's files (``sw4_case/README.md`` A.1):
+test case's files:
 
 - All datasets are at the root, with no groups or attributes, little-endian.
 - Header, float64: ``ESSI xyz grid spacing`` (1,) h; ``ESSI xyz origin`` (3,)
@@ -12,7 +12,7 @@ test case's files (``sw4_case/README.md`` A.1):
   components x (along the azimuth), y (azimuth + 90 degrees) and z (down), shape
   ``(nt, ni, nj, nk)`` with k fastest, float32 or float64. The names say
   velocity, but they hold SW4's solution u, whose meaning depends on the source
-  (DESIGN.md §5.1; `sim_vis_3d.sw4.case`).
+  (`sim_vis_3d.sw4.case`).
 - ``z coordinates`` (ni, nj, nk): only with topography, the z of each node of
   the curvilinear top grid.
 - Uncompressed datasets are contiguous. Compressed ones are chunked
@@ -20,7 +20,7 @@ test case's files (``sw4_case/README.md`` A.1):
   and filtered, usually with H5Z-ZFP (filter 32013).
 
 Frame n (0-based) is SW4 step (n + 1) x dumpInterval, which the file does not
-record (`frame_times`).
+record: frame n is at ``time_start - dt + (n + 1) dumpInterval dt``.
 
 **All grids** (``ssioutput grids=all``, ucgmsim/sw4 PR 49, SW4 user guide
 "ssioutput"): the root datasets still hold the top grid, and every other grid
@@ -134,31 +134,6 @@ class SsiHeader:
     """Whether the file has curvilinear node depths (topography)."""
     mode: str = "vel"
     """``vel`` (three components) or ``mag`` (|u| only, ``ssioutput mode=mag``)."""
-
-
-def frame_times(header: SsiHeader, dump_interval: int) -> NDArray[np.float64]:
-    """Return the time of every frame of an ``.ssi`` file.
-
-    SW4 writes frame n at step (n + 1) x dumpInterval (``ESSI3D::update_image``),
-    and step s is at time ``time_start - dt + s dt``, which is s dt when the run
-    starts at t = 0.
-
-    Parameters
-    ----------
-    header : SsiHeader
-        The file's header.
-    dump_interval : int
-        Solver steps between frames, from the input file's ``ssioutput``.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(nt,)`` frame times (s).
-    """
-    dt = header.solver_dt_s
-    start = header.time_start_s - dt
-    steps = (np.arange(header.shape[0], dtype=np.float64) + 1) * dump_interval
-    return start + steps * dt
 
 
 def _four(values: Sequence[int]) -> tuple[int, int, int, int]:
@@ -306,11 +281,6 @@ class SsiFile:
     def mode(self) -> str:
         """``vel`` (three components) or ``mag`` (|u| only)."""
         return self.header.mode
-
-    @property
-    def all_grids(self) -> bool:
-        """Whether the file was written with ``grids=all``."""
-        return "number of grids" in self._handle.attrs
 
     def data_paths(self, grid: int = 0) -> list[str]:
         """The wavefield datasets of a grid: three components, or ``mag``.
@@ -474,48 +444,6 @@ class SsiFile:
                     " hdf5plugin's does."
                 ) from error
 
-    def read(
-        self,
-        component: int,
-        frames: slice,
-        i: slice = slice(None),
-        j: slice = slice(None),
-        k: slice = slice(None),
-        *,
-        grid: int = 0,
-    ) -> NDArray[np.float32]:
-        """Read a box of one component over a range of frames.
-
-        Parameters
-        ----------
-        component : int
-            0, 1 or 2 for SW4's x, y or z (down).
-        frames : slice
-            Frames to read.
-        i, j, k : slice, optional
-            Node ranges along SW4 x, y and z; all by default.
-        grid : int, optional
-            Position in `grids` (0, the top grid, by default).
-
-        Returns
-        -------
-        NDArray[np.float32]
-            ``(nf, ni', nj', nk')`` samples, as float32.
-
-        Raises
-        ------
-        IndexError
-            If `component` is not 0, 1 or 2.
-        ValueError
-            If the file holds only the magnitude (``mode=mag``).
-        """
-        if self.mode == "mag":
-            raise ValueError(f"{self.path} holds |u| only (mode=mag), no components.")
-        if component not in (0, 1, 2):
-            raise IndexError(f"An SW4 component is 0, 1 or 2, not {component}.")
-        values = self._datasets[grid][component][frames, i, j, k]
-        return np.asarray(values, dtype=np.float32)
-
     def read_data(
         self,
         frames: slice,
@@ -546,39 +474,6 @@ class SsiFile:
             np.asarray(dataset[frames, i, j, k], dtype=np.float32)
             for dataset in self._datasets[grid]
         ]
-
-    def read_magnitude(
-        self,
-        frames: slice,
-        i: slice = slice(None),
-        j: slice = slice(None),
-        k: slice = slice(None),
-        *,
-        grid: int = 0,
-    ) -> NDArray[np.float32]:
-        """Read |u| over a box: stored (``mag``) or computed from the components.
-
-        Parameters
-        ----------
-        frames : slice
-            Frames to read.
-        i, j, k : slice, optional
-            Node ranges along SW4 x, y and z; all by default.
-        grid : int, optional
-            Position in `grids`.
-
-        Returns
-        -------
-        NDArray[np.float32]
-            ``(nf, ni', nj', nk')`` magnitudes, float32.
-        """
-        data = self.read_data(frames, i, j, k, grid=grid)
-        if len(data) == 1:
-            return data[0]
-        out = np.square(data[0])
-        out += np.square(data[1])
-        out += np.square(data[2])
-        return np.sqrt(out, out=out)
 
     def input_tolerance(self, grid: int | None = None) -> float:
         """The absolute error bound of the wavefield data (m/s for velocity).

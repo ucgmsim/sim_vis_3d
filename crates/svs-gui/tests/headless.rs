@@ -1,4 +1,4 @@
-//! The GUI without a window (WP-R6 item 7): synthetic pointer and key events are fed into
+//! The GUI without a window: synthetic pointer and key events are fed into
 //! `Gui::ui` inside a bare `egui::Context`, against an engine on the headless GPU over the
 //! analytic `SyntheticStore`; the assertions are on the session the engine holds.
 
@@ -365,7 +365,7 @@ fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
     let (_, up, _) = c.basis();
     let (sa, ca) = h.engine.scene().georef.sin_cos_az();
     assert!((up - DVec3::new(-sa, ca, 0.0)).length() < 1e-9, "screen up {up} is not map north");
-    // WP-TOPO2: orthographic, and the compass reads north up, east right.
+    // Orthographic, and the compass reads north up, east right.
     assert!(matches!(c.projection, svs_core::Projection::Orthographic { .. }), "{c:?}");
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
     let [n, e] =
@@ -413,23 +413,11 @@ fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
 }
 
 #[test]
-fn picks_slices_double_click_and_delete() {
+fn slices_double_click_and_delete() {
     let mut h = Harness::new();
     h.api(vec![Command::SetCamera { camera: look_from(&h, DVec3::new(0.6, 0.5, 1.0), 30.0) }]);
     h.frame(vec![]);
-    // Click on the top face drops a pick (the surface) and selects it.
-    let c = face_centre(&h, Face::Top);
-    h.click(h.screen(c));
-    h.frame(vec![]);
-    let s = h.state();
-    assert_eq!(s.picks.len(), 1, "{:?}", s.picks);
-    assert!(matches!(s.picks[0].target, svs_session::PickTarget::Surface));
-    assert_eq!(h.gui.selection(), Some(svs_gui::Selection::Pick(s.picks[0].id)));
-    // Delete removes it.
-    h.key(Key::Delete);
-    assert!(h.state().picks.is_empty());
-
-    // Double-click on a cut face resets that cut and takes back its first click's pick.
+    // Double-click on a cut face resets that cut.
     h.api(vec![Command::SetCut {
         axis: CutAxis::Depth,
         side: CutSide::Lo,
@@ -438,7 +426,6 @@ fn picks_slices_double_click_and_delete() {
     h.frame(vec![]);
     let c = face_centre(&h, Face::Top);
     let p = h.screen(c);
-    h.t += 0.5; // not a triple click with the first pick's
     h.click(p);
     h.click(p);
     h.frame(vec![]);
@@ -446,12 +433,10 @@ fn picks_slices_double_click_and_delete() {
     assert_eq!(
         s.block.cuts[2][0],
         0,
-        "top cut not reset: {:?} ({:?}, picks {:?})",
+        "top cut not reset: {:?} ({:?})",
         s.block.cuts,
-        h.gui.message(),
-        s.picks
+        h.gui.message()
     );
-    assert!(s.picks.is_empty(), "{:?}", s.picks);
 
     // Shift+click on a face adds a free slice there; dragging it moves it; Delete removes it.
     h.api(vec![Command::SetCut {
@@ -482,7 +467,7 @@ fn picks_slices_double_click_and_delete() {
     h.drag(PointerButton::Primary, h.screen(c), h.screen(to), 4);
     let o = h.state().slices[0].orientation;
     let g = &h.engine.scene().grid;
-    let pos = g.user_position_km(Axis::X, svs_render::geom::axis_of(&o).unwrap().1);
+    let pos = g.user_position_km(Axis::X, svs_render::geom::axis_of(&o).1);
     assert!((pos - to.y).abs() <= 0.1 + 1e-9, "slice at {pos} km, want {}", to.y);
     h.key(Key::Delete);
     assert!(h.state().slices.is_empty());
@@ -541,11 +526,11 @@ fn ve_two_face_drag_follows_the_pointer() {
     }
 }
 
-/// WP-TOPO: on the analytic hill the faces are drawn displaced by the relief; hovering the
+/// On the analytic hill the faces are drawn displaced by the relief; hovering the
 /// displayed face centre finds the face, and dragging it moves its (index-space) cut by
-/// the dragged distance; a click on the top face picks the surface node under it.
+/// the dragged distance; hovering the top face hits it at the displayed point.
 #[test]
-fn dragging_faces_and_picking_on_the_hill() {
+fn dragging_and_hovering_faces_on_the_hill() {
     let mut h = Harness::with_store(SyntheticStore::analytic().with_hill(100.0, 1000.0));
     let topo = h.engine.scene().topography.clone().expect("hill");
     let g = h.engine.scene().grid;
@@ -562,7 +547,7 @@ fn dragging_faces_and_picking_on_the_hill() {
         let c = topo.displace_km(face_centre(&h, face));
         h.move_to(h.screen(c));
         assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Face(face)), "{face:?} hover");
-        // WP-TOPO2: the highlight follows the displaced edges, not the flat rectangle.
+        // The highlight follows the displaced edges, not the flat rectangle.
         let flat = h.gui.hover().unwrap().outline;
         let shown = h.gui.highlight_outline_km(&h.state()).expect("outline");
         assert_eq!(shown.len(), 4 * interact::OUTLINE_SEGMENTS);
@@ -589,7 +574,7 @@ fn dragging_faces_and_picking_on_the_hill() {
         assert!((after - want).abs() <= half, "{face:?}: {before} -> {after}, want {want}");
         assert!((after - before).abs() > 0.5, "{face:?}: did not move ({before} -> {after})");
     }
-    // A click on the hill's flank drops a surface pick at the node under the pointer.
+    // Hovering the hill's flank hits the top face at the displayed point.
     h.api(vec![
         Command::ResetCuts,
         Command::SetCamera { camera: look_from(&h, DVec3::new(0.3, 0.5, 1.0), 30.0) },
@@ -597,37 +582,13 @@ fn dragging_faces_and_picking_on_the_hill() {
     h.frame(vec![]);
     let node = [14usize, 20, 0];
     let p = topo.displace_km(g.node_world_km(node));
-    h.click(h.screen(p));
-    let s = h.state();
-    assert_eq!(s.picks.len(), 1, "{:?}", s.picks);
-    assert!(matches!(s.picks[0].target, svs_session::PickTarget::Surface));
-    let near = s.picks[0].node.iter().zip(node).all(|(&a, b)| (i64::from(a) - b as i64).abs() <= 1);
-    assert!(near, "{:?}", s.picks[0].node);
+    h.move_to(h.screen(p));
+    let hit = h.gui.hover().expect("hover on the hill");
+    assert_eq!(hit.target, Target::Face(Face::Top));
+    assert!((hit.point_km - p).length() < 0.2, "{} vs {p}", hit.point_km);
 }
 
-/// WP-TOPO2: a relief without `/grid/layer_weight` (linear fallback) is named in the
-/// status line; one with stored weights, and a flat store, are not.
-#[test]
-fn relief_fallback_is_named() {
-    let h = Harness::with_store(SyntheticStore::analytic().with_hill(100.0, 1000.0));
-    let mut scene = h.engine.scene().clone();
-    assert_eq!(svs_gui::relief_note(&scene), None);
-    let t = scene.topography.clone().unwrap();
-    let rebuilt = svs_core::Topography::new(
-        t.grid,
-        t.levels[0].elevation_m.clone(),
-        t.layer_depth_m.clone(),
-        None,
-    )
-    .unwrap();
-    assert!(rebuilt.layer_weight_fallback);
-    scene.topography = Some(Arc::new(rebuilt));
-    assert!(svs_gui::relief_note(&scene).unwrap().contains("fallback"));
-    scene.topography = None;
-    assert_eq!(svs_gui::relief_note(&scene), None);
-}
-
-/// WP-L1: before the first frame is presented the 3D view shows a loading state (the
+/// Before the first frame is presented the 3D view shows a loading state (the
 /// store's name and a spinner), not a blank rectangle.
 #[test]
 fn view_shows_a_loading_state_before_the_first_frame() {

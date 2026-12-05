@@ -1,4 +1,4 @@
-"""The ``sim-vis-3d`` command line: convert, inspect and check scene stores.
+"""The ``sim-vis-3d`` command line: convert, inspect and check display stores.
 
 Commands:
 
@@ -43,11 +43,9 @@ def prepare(
     rupture: Annotated[
         Path | None, typer.Option(help="The rupture_generator fields file.")
     ] = None,
-    material: Annotated[
+    material_dir: Annotated[
         Path | None,
         typer.Option(
-            "--material",
-            "--material-dir",
             help="Directory of the *.s/*.p/*.rho.3Dimg material volimages, when"
             " not where the SW4 input says (default: SW4's output).",
         ),
@@ -58,59 +56,30 @@ def prepare(
             help="default (every frame) or small (per-node max over 0.5 s windows)."
         ),
     ] = "default",
-    floor_decades: Annotated[
-        float | None,
-        typer.Option(
-            help="Force the companding's decades below vref (default: noise-aware,"
-            " max(vref 1e-4, the .ssi's ZFP tolerance))."
-        ),
-    ] = None,
     finest_spacing_m: Annotated[
         float,
-        typer.Option(
-            help="Finest stored spacing (m); a finer input is block-meaned. 0 keeps it."
-        ),
+        typer.Option(help="Finest stored spacing (m); a finer input is decimated."),
     ] = 200.0,
-    volume_finest_level: Annotated[
-        int,
-        typer.Option(
-            help="Finest pyramid level of the stored volume, peak and Vs (the surface"
-            " always starts at level 0); 0 stores the volume at full resolution with"
-            " float material (the format before DESIGN.md §31)."
-        ),
-    ] = 1,
     slab_depth_m: Annotated[
         float,
         typer.Option(
-            help="Keep the volume, peak and Vs at level 0 (full stored resolution) down"
-            " to this depth (m below the free surface) when --volume-finest-level > 0;"
-            " 0: no slab (DESIGN.md §32.3)."
+            help="Keep the volume, peak and Vs at level 0 down to this depth (m below"
+            " the free surface); 0: no slab."
         ),
     ] = 3000.0,
-    grids: Annotated[
-        str,
+    code_step: Annotated[
+        int,
         typer.Option(
-            help="all: every grid of an all-grid .ssi (ssioutput grids=all), as a"
-            " multi-grid store (DESIGN.md §32); top: the top grid only (single-grid"
-            " layout)."
+            help="Code quantisation step of the volume and surface time series: 3"
+            " (at most 1 code of error, code 0 exact) or 1 (lossless codes)."
         ),
-    ] = "all",
-    ssi_quantity: Annotated[
-        str | None,
-        typer.Option(
-            help="What the .ssi holds (velocity); by default inferred from the source."
-        ),
-    ] = None,
+    ] = 3,
     workers: Annotated[
         int, typer.Option(help="Worker processes (default: SLURM_CPUS_PER_TASK or 8).")
     ] = int(os.environ.get("SLURM_CPUS_PER_TASK", "8")),
     memory_gb: Annotated[
         float, typer.Option(help="Memory cap for all processes (GB).")
     ] = 8.0,
-    force: Annotated[
-        bool,
-        typer.Option(help="Convert despite a truncated input or a V1 contradiction."),
-    ] = False,
     overwrite: Annotated[bool, typer.Option(help="Replace an existing store.")] = False,
     context: Annotated[
         bool,
@@ -123,34 +92,8 @@ def prepare(
         Path | None,
         typer.Option(help="Directory of the context tables (default: data/context)."),
     ] = None,
-    code_step: Annotated[
-        int,
-        typer.Option(
-            help="Code quantisation step of the volume and surface time series: 3"
-            " (the default: at most 1 code of error, code 0 exact), 1 (lossless"
-            " codes) or 5 (at most 2 codes of error); DESIGN.md §34, §36."
-        ),
-    ] = 3,
-    volume_codec: Annotated[
-        str | None,
-        typer.Option(
-            help="Codec of the datasets with a k axis, e.g. idiff+jdiff+zstd"
-            " (default: chosen by --code-step)."
-        ),
-    ] = None,
-    surface_codec: Annotated[
-        str | None,
-        typer.Option(help="Codec of the surface datasets (default: lorenzo2+zstd)."),
-    ] = None,
-    exact_range: Annotated[
-        bool,
-        typer.Option(
-            help="Read every frame first for the exact vref and vclip (default:"
-            " estimate them from every 8th time block)."
-        ),
-    ] = False,
 ) -> None:
-    """Convert an SW4 run into a scene store and print the report as JSON."""
+    """Convert an SW4 run into a display store and print the report as JSON."""
     from sim_vis_3d.store.layout import Preset
     from sim_vis_3d.store.prepare import PrepareError, PrepareOptions, report_json
     from sim_vis_3d.store.prepare import prepare as run_prepare
@@ -160,34 +103,21 @@ def prepare(
             f"error: --preset must be one of {[p.value for p in Preset]}.", err=True
         )
         raise typer.Exit(2)
-    if grids not in ("all", "top"):
-        typer.echo("error: --grids must be all or top.", err=True)
-        raise typer.Exit(2)
-    from sim_vis_3d.store.api import Quantity
-
     options = PrepareOptions(
-        grids=grids,
         slab_depth_m=slab_depth_m,
-        ssi_quantity=None if ssi_quantity is None else Quantity(ssi_quantity),
         preset=preset,
-        floor_decades=floor_decades,
         finest_spacing_m=finest_spacing_m,
-        volume_finest_level=volume_finest_level,
         workers=workers,
         memory_gb=memory_gb,
-        force=force,
         overwrite=overwrite,
         code_step=code_step,
-        volume_codec=volume_codec,
-        surface_codec=surface_codec,
-        exact_range=exact_range,
     )
     try:
         report = run_prepare(
             sw4_input,
             ssi,
             out,
-            material=material,
+            material=material_dir,
             rupture_fields=rupture,
             options=options,
         )
@@ -217,31 +147,16 @@ def context_command(
     basins: Annotated[
         bool, typer.Option(help="Include the vendored NZCVM basin outlines.")
     ] = True,
-    place_margin_km: Annotated[
-        float, typer.Option(help="Keep places this far outside the extent (km).")
-    ] = 1.0,
-    remove: Annotated[
-        bool, typer.Option(help="Remove the store's context instead.")
-    ] = False,
 ) -> None:
     """Add or refresh a store's geographic context (the /context group) in place.
 
     The group is built in full under a temporary name, then swapped in, so an
     interrupted run never leaves half a group.
     """
-    import h5py
-
     from sim_vis_3d import context as ctx
 
-    if remove:
-        with h5py.File(store, "r+") as file:
-            had = ctx.remove_context(file)
-        typer.echo(f"{store}: context {'removed' if had else 'absent'}")
-        return
     try:
-        counts = ctx.add_context(
-            store, context_dir or ctx.DEFAULT_CONTEXT_DIR, basins, place_margin_km
-        )
+        counts = ctx.add_context(store, context_dir or ctx.DEFAULT_CONTEXT_DIR, basins)
     except (OSError, KeyError, ValueError) as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(2) from error
@@ -283,7 +198,7 @@ def info(
     store: Annotated[Path, typer.Argument(help="The *.svs.h5 store.")],
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
 ) -> None:
-    """Show a store's grid, frames, levels, companding and sizes per group."""
+    """Show a store's grids, frames, levels, companding and sizes per group."""
     import h5py
 
     from sim_vis_3d.store import format as fmt
@@ -321,14 +236,14 @@ def info(
             "volume_spacing_m": meta.grid.h_m
             * layout.factors[view.volume_finest_level][0],
             "surface_spacing_m": meta.grid.h_m,
-            "level0_nk": view.slab_nk or None,
+            "level0_nk": view.grids[0].level0_nk or None,
             "levels": [
                 {
                     "level": level,
                     "shape": list(layout.volume_shape(level)),
                     "factors": list(layout.factors[level]),
                     "volume": level >= view.volume_finest_level
-                    or (level == 0 and view.slab_nk > 0),
+                    or (level == 0 and view.grids[0].level0_nk > 0),
                 }
                 for level in range(layout.levels)
             ],

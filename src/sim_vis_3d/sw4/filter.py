@@ -1,4 +1,4 @@
-"""SW4's source prefilter, replicated (DESIGN.md §5.3).
+"""SW4's source prefilter, replicated.
 
 SW4's ``prefilter`` command filters every source time function with a
 Butterworth filter (``Filter.C``):

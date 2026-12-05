@@ -1,5 +1,9 @@
 # RCH cut-down SW4 case: Fiordland / Wanaka basin, real topography, real rupture
 
+> **Removed from the tree (2026-12-06):** the study scripts, check outputs, gate scripts,
+> overhead inputs and large run logs this README cites are in git history (commit
+> `c2bc3d6`); the inputs and job scripts needed to rerun the case are kept.
+
 A 90 s, 0.5 Hz-class SW4 run cut out of one of the realtime workflow's production
 simulations. It is the "big, structured" test case for the viewer: NZCVM basins,
 2.5 km of topographic relief and the real kinematic rupture. Everything here was run on
@@ -333,8 +337,6 @@ Locally, from the repo root:
 ```sh
 cd sw4_case/rch/inputs/rupture && uv run --no-project --with h5py --with h5netcdf --with xarray --with numpy \
     --with pyproj python ../../fields_v0_to_v1.py realisation.h5 realisation.srf realisation_v1.h5 && cd -
-uv run python sw4_case/rch/check_local.py sw4_case/rch/run.in sw4_case/rch/output 4 sw4_case/rch/check_local.json
-uv run --with matplotlib python sw4_case/rch/overview.py sw4_case/rch/output sw4_case/rch/overview.png
 ```
 
 `smoke.sbatch` is the first, failed job script; `combined.sbatch` replaced it.

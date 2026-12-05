@@ -1,5 +1,5 @@
 //! The panels around the 3D view (DESIGN.md §17.1 revised by §26, §27, §30): top bar,
-//! side panel (layers, display, cuts, slices, picks, camera, status), the moment-rate plot
+//! side panel (layers, display, cuts, slices, camera, status), the moment-rate plot
 //! with its time cursor and the time bar.
 
 use crate::interact::{self, Face};
@@ -8,8 +8,8 @@ use egui::{Color32, RichText};
 use std::sync::Arc;
 use std::time::Instant;
 use svs_session::{
-    CameraPatch, Command, DisplayPatch, LayersPatch, MomentCurve, MomentRate, Origin, SliceLayer,
-    SlicePosition, Snapshot, Status,
+    CameraPatch, Command, DisplayPatch, LayersPatch, MomentRate, Origin, SliceLayer, SlicePosition,
+    Snapshot, Status,
 };
 
 /// Presented frames per second, from `FrameStats::presented` over the last second.
@@ -43,7 +43,6 @@ impl FpsMeter {
 
 /// The moment-rate curve as plot points.
 pub(crate) struct PlotCache {
-    curve: MomentCurve,
     rate: Arc<MomentRate>,
     points: Vec<[f64; 2]>,
 }
@@ -58,20 +57,6 @@ impl Gui {
             ui.strong(&self.opts.title);
             if let Some(b) = self.opts.extras.envelope_badge() {
                 ui.label(RichText::new(b).color(Color32::from_rgb(255, 191, 0)));
-            }
-            // WP-TOPO2: an older store without `/grid/layer_weight` draws its relief with
-            // the linear fallback; say so.
-            if let Some(t) = self.scene().topography.as_deref()
-                && t.layer_weight_fallback
-            {
-                ui.label(
-                    RichText::new(crate::relief_note(self.scene()).unwrap_or_default())
-                        .color(Color32::from_rgb(255, 191, 0)),
-                )
-                .on_hover_text(
-                    "the store has no /grid/layer_weight (older conversion): the relief's \
-                         layer weights are linear in depth",
-                );
             }
             ui.separator();
             ui.label(format!("revision {}", snap.revision));
@@ -111,7 +96,7 @@ impl Gui {
             });
             if (wave, vs) != (w0, v0) {
                 if !wave && !vs && relief {
-                    // WP-TOPO: nothing ticked on a curvilinear store shows the bare relief.
+                    // Nothing ticked on a curvilinear store shows the bare relief.
                     self.out.push(Command::SetDisplay {
                         display: DisplayPatch {
                             face_layer: Some(SliceLayer::Relief),
@@ -125,7 +110,7 @@ impl Gui {
                 }
             }
             if relief {
-                // WP-TOPO: hill-shading strength (display field `relief_shading`).
+                // Hill-shading strength (display field `relief_shading`).
                 let mut r = state.display.relief_shading;
                 if ui.add(egui::Slider::new(&mut r, 0.0..=1.0).text("relief shading")).changed() {
                     self.out.push(Command::SetDisplay {
@@ -149,7 +134,6 @@ impl Gui {
                 toggle(ui, l.isochrones, "isochrones", &mut patch.isochrones);
                 toggle(ui, l.surface, "surface", &mut patch.surface);
                 toggle(ui, l.domain_box, "box", &mut patch.domain_box);
-                toggle(ui, l.pick_markers, "picks", &mut patch.pick_markers);
                 toggle(ui, l.compass, "compass", &mut patch.compass);
                 toggle(ui, l.colour_bar, "colour bar", &mut patch.colour_bar);
                 toggle(ui, l.labels, "labels", &mut patch.labels);
@@ -159,7 +143,7 @@ impl Gui {
             }
         });
 
-        // WP-CTX2: geographic context layers and the label density.
+        // Geographic context layers and the label density.
         if scene.context.is_some() {
             egui::CollapsingHeader::new("Context").default_open(true).show(ui, |ui| {
                 let l = &state.layers;
@@ -268,7 +252,8 @@ impl Gui {
                         if ui.selectable_label(sel, name).clicked() {
                             self.selection = Some(Selection::Slice(s.id));
                         }
-                        if let Some((axis, index)) = svs_render::geom::axis_of(&s.orientation) {
+                        {
+                            let (axis, index) = svs_render::geom::axis_of(&s.orientation);
                             let mut km = scene.grid.user_position_km(axis, index);
                             let speed = scene.grid.h_m[axis.index()] / 1000.0 / 4.0;
                             if ui
@@ -286,37 +271,11 @@ impl Gui {
                                     to: SlicePosition::PositionKm(km),
                                 });
                             }
-                        } else {
-                            ui.weak("oblique");
                         }
                         if ui.small_button("✕").clicked() {
                             self.out.push(Command::RemoveSlice { id: s.id });
                         }
                     });
-                }
-            });
-
-        egui::CollapsingHeader::new(format!("Picks ({})", state.picks.len()))
-            .default_open(true)
-            .show(ui, |ui| {
-                if state.picks.is_empty() {
-                    ui.weak("click a face or slice to drop one");
-                }
-                for p in &state.picks {
-                    ui.horizontal(|ui| {
-                        let c = Color32::from_rgb(p.colour[0], p.colour[1], p.colour[2]);
-                        ui.label(RichText::new("■").color(c));
-                        let sel = self.selection == Some(Selection::Pick(p.id));
-                        if ui.selectable_label(sel, format!("{}: {}", p.id, p.label)).clicked() {
-                            self.selection = Some(Selection::Pick(p.id));
-                        }
-                        if ui.small_button("✕").clicked() {
-                            self.out.push(Command::RemovePick { id: p.id });
-                        }
-                    });
-                }
-                if !state.picks.is_empty() && ui.button("clear picks").clicked() {
-                    self.out.push(Command::ClearPicks);
                 }
             });
 
@@ -435,10 +394,8 @@ impl Gui {
 
     pub(crate) fn plot(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let state = &snap.state;
-        let curve = state.plot.moment_curve;
-        if self.plot_cache.as_ref().is_none_or(|c| c.curve != curve) {
-            self.plot_cache = self.session.moment_rate(curve).map(|rate| PlotCache {
-                curve,
+        if self.plot_cache.is_none() {
+            self.plot_cache = self.session.moment_rate().map(|rate| PlotCache {
                 points: rate.time_s.iter().zip(&rate.rate_nm_s).map(|(t, r)| [*t, *r]).collect(),
                 rate,
             });
@@ -448,7 +405,7 @@ impl Gui {
             return;
         };
         let points = cache.points.clone();
-        let name = format!("moment rate ({curve}), M0 {:.2e} N m", cache.rate.m0_nm);
+        let name = format!("moment rate, M0 {:.2e} N m", cache.rate.m0_nm);
         let time_s = state.time.time_s;
         let resp = egui_plot::Plot::new("svs_moment_rate")
             .allow_drag(false)

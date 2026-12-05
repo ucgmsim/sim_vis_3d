@@ -10,8 +10,7 @@ import numpy as np
 import pytest
 
 from sim_vis_3d.sw4 import ssi as ssi_module
-from sim_vis_3d.sw4.receivers import read_usgs
-from sim_vis_3d.sw4.ssi import SsiFile, SsiHeader, frame_times
+from sim_vis_3d.sw4.ssi import SsiFile, SsiHeader
 
 FakeFactory = Callable[..., fake_sw4.FakeCase]
 
@@ -42,7 +41,8 @@ def test_header(fake_case: fake_sw4.FakeCase) -> None:
             has_z_coordinates=False,
         )
         np.testing.assert_allclose(
-            frame_times(ssi.header, analytic.DUMP_INTERVAL), analytic.frame_times()
+            fake_sw4.frame_times(ssi.header, analytic.DUMP_INTERVAL),
+            analytic.frame_times(),
         )
         assert ssi.z_coordinates() is None
 
@@ -61,7 +61,7 @@ def test_frame_times_follow_time_start() -> None:
         filters=(),
         has_z_coordinates=False,
     )
-    np.testing.assert_allclose(frame_times(header, 2), [11.0, 12.0, 13.0])
+    np.testing.assert_allclose(fake_sw4.frame_times(header, 2), [11.0, 12.0, 13.0])
 
 
 @pytest.mark.parametrize(
@@ -80,7 +80,7 @@ def test_read_matches_analytic(
             assert ssi.header.chunks == (10, 20, 32, 20)
             assert ssi.header.filters == (32013,)
         for component in range(3):
-            values = ssi.read(component, frames, *box)
+            values = fake_sw4.read_component(ssi, component, frames, *box)
             assert values.dtype == np.float32
             expected = _expected(box, frames, component).astype(np.float32)
             np.testing.assert_allclose(values, expected, rtol=0, atol=atol + 1e-12)
@@ -96,7 +96,9 @@ def test_double_precision_and_topography(make_fake_case: FakeFactory) -> None:
         i, j, k = np.indices(z.shape)
         x, y, _ = analytic.node_xyz(i, j, k)
         np.testing.assert_allclose(z, analytic.curvilinear_z(x, y, k, 21))
-        values = ssi.read(1, slice(None), slice(4, 5), slice(9, 10), slice(None))
+        values = fake_sw4.read_component(
+            ssi, 1, slice(None), slice(4, 5), slice(9, 10), slice(None)
+        )
         assert values.dtype == np.float32
         expected = analytic.velocity(
             analytic.frame_times()[:, None], x[4, 9], y[4, 9], z[4, 9]
@@ -111,12 +113,6 @@ def test_chunk_cache_can_evict(fake_case: fake_sw4.FakeCase) -> None:
         _, _, nbytes, w0 = ssi._handle.id.get_access_plist().get_cache()
     assert nbytes == 8 * 2**20
     assert w0 < 1.0
-
-
-def test_bad_component(fake_case: fake_sw4.FakeCase) -> None:
-    """Components are 0, 1 and 2."""
-    with SsiFile(fake_case.ssi_path) as ssi, pytest.raises(IndexError):
-        ssi.read(3, slice(None))
 
 
 def test_not_an_ssi(tmp_path: Path) -> None:
@@ -205,7 +201,7 @@ def test_real_header(
             filters=filters,
             has_z_coordinates=False,
         )
-        times = frame_times(ssi.header, 4)
+        times = fake_sw4.frame_times(ssi.header, 4)
         assert times[0] == pytest.approx(0.1)
         assert times[-1] == pytest.approx(25.0)
 
@@ -218,7 +214,7 @@ def test_real_zfp_decodes_within_tolerance(
     real_output: Path, name: str, tolerance: float
 ) -> None:
     """hdf5plugin decodes SW4's ZFP streams to within the accuracy SW4 asked for,
-    on mid-rupture frames (DESIGN.md §4.3) across a chunk boundary."""
+    on mid-rupture frames across a chunk boundary."""
     frames = slice(50, 60)
     box = (slice(60, 100), slice(40, 64), slice(None))
     with (
@@ -226,45 +222,9 @@ def test_real_zfp_decodes_within_tolerance(
         SsiFile(real_output / name) as zfp,
     ):
         for component in range(3):
-            exact = ref.read(component, frames, *box)
-            error = np.abs(zfp.read(component, frames, *box) - exact)
+            exact = fake_sw4.read_component(ref, component, frames, *box)
+            error = np.abs(
+                fake_sw4.read_component(zfp, component, frames, *box) - exact
+            )
             assert np.abs(exact).max() > 10 * tolerance
             assert error.max() <= tolerance
-
-
-@pytest.mark.parametrize(
-    ("receiver", "node", "name"),
-    [
-        ("GRIDC_disp.txt", (80, 80, 0), "vol_ref.ssi"),
-        ("GRIDC4km_disp.txt", (80, 80, 20), "vol_ref.ssi"),
-        ("GRIDC_disp.txt", (80, 80, 0), "vol_zfp_acc1e-4.ssi"),
-    ],
-)
-def test_real_t1_frame_timing(
-    real_output: Path, receiver: str, node: tuple[int, int, int], name: str
-) -> None:
-    """T1 (DESIGN.md §5.2): frame n is receiver step (n + 1) x 4, at lag 0.
-
-    The ``displacement`` receiver and the ``.ssi`` record the same solution, so
-    they agree to float32 rounding (plus the ZFP tolerance), and any other lag
-    is far worse.
-    """
-    record = read_usgs(real_output / receiver)
-    with SsiFile(real_output / name) as ssi:
-        series = np.stack(
-            [
-                ssi.read(c, slice(None), *(slice(n, n + 1) for n in node))[:, 0, 0, 0]
-                for c in range(3)
-            ],
-            axis=1,
-        ).astype(np.float64)
-        times = frame_times(ssi.header, 4)
-    steps = (np.arange(series.shape[0]) + 1) * 4
-    np.testing.assert_allclose(record[steps, 0], times, atol=1e-9)
-    tolerance = 1e-6 + (1e-4 if "zfp" in name else 0.0)
-    errors = {
-        lag: np.abs(record[steps[2:-2] + lag, 1:] - series[2:-2]).max()
-        for lag in range(-2, 3)
-    }
-    assert errors[0] <= tolerance
-    assert all(errors[lag] > 10 * errors[0] for lag in (-2, -1, 1, 2))

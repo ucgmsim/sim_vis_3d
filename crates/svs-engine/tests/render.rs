@@ -103,7 +103,7 @@ fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     ((p[0] - a[0] - t * dx).powi(2) + (p[1] - a[1] - t * dy).powi(2)).sqrt()
 }
 
-/// R6 (end-to-end review, defects a and b): at vertical exaggeration 2, with a cut on the
+/// At vertical exaggeration 2, with a cut on the
 /// camera-facing side, the domain box is the cut block's outline (no edge of the uncut
 /// domain in front of the cut face, no disagreement in depth extent) and its hidden edges
 /// are depth-tested away behind the faces: every box pixel lies on a visible block edge.
@@ -127,7 +127,6 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
                 layers: LayersPatch {
                     rupture: Some(false),
                     hypocentre: Some(false),
-                    pick_markers: Some(false),
                     ..Default::default()
                 },
             },
@@ -193,7 +192,7 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
     assert!(n > 200, "the box is drawn ({n} px)");
 }
 
-/// R6: the faces' layer (`face_layer`, the GUI's Vs overlay) reaches the draw; the top face
+/// The faces' layer (`face_layer`, the GUI's Vs overlay) reaches the draw; the top face
 /// then samples the volume instead of the surface dataset.
 #[test]
 fn face_layer_draws_the_faces_with_vs() {
@@ -217,7 +216,7 @@ fn face_layer_draws_the_faces_with_vs() {
     assert_ne!(wave, vs);
 }
 
-/// WP-L1: with the faces showing Vs the uncut top face draws the stored full-resolution
+/// With the faces showing Vs the uncut top face draws the stored full-resolution
 /// surface Vs (`StaticField::SurfaceVs`, grid 0 only), not the coarse volume's top layer;
 /// a cut top face goes back to the volume.
 #[test]

@@ -1,8 +1,8 @@
 """Expectations for svs-store's `Hdf5Store` tests from the Python reference reader.
 
 Run by `tests/hdf5_store.rs` as ``uv run python python_expect.py STORE OUT.json FRAMES``
-(FRAMES comma-separated). Writes, for every pyramid level: whole axis planes of
-``/vol{L}/mag`` on all three axes (first, middle, last index and both sides of every
+(FRAMES comma-separated). Writes, for every pyramid level of grid 0: whole axis planes
+of ``/grids/0/vol{L}/mag`` on all three axes (first, middle, last index and both sides of every
 chunk boundary) as predictor-undone codes in ``[i][j][k]`` slab order (`ViewStore.codes`),
 the surface frames, peak planes, Vs planes (float16 bits) when the store has
 material, and the rupture products (`ViewStore.rupture`). Levels below the store's
@@ -57,7 +57,7 @@ def main() -> None:
         if level < first and not (level == 0 and slab_nk):
             result["levels"].append([0, 0, 0])
             continue
-        path = fmt.VOLUME.format(level=level, field="mag")
+        path = fmt.GRIDS_VOLUME.format(grid=0, level=level, field="mag")
         shape = vs.level_shape(level)
         result["levels"].append(list(shape))
         chunks = vs._dataset(path)[0].chunks[1:]
@@ -89,7 +89,7 @@ def main() -> None:
                 }
             )
 
-    peak = fmt.PEAK.format(field="mag")
+    peak = fmt.GRIDS_PEAK.format(grid=0, field="mag")
     result["peak_planes"] = []
     result["peak_level"] = first
     for axis in range(3):
@@ -111,7 +111,7 @@ def main() -> None:
             surface.astype(np.float16).view(np.uint16).ravel().tolist()
         )
         for level in ([0] if slab_nk else []) + list(range(first, vs.layout.levels)):
-            path = fmt.MATERIAL_VS_CODE.format(level=level)
+            path = fmt.GRIDS_MATERIAL_VS_CODE.format(grid=0, level=level)
             attrs = file[path].attrs
             data = (
                 fmt.vs_decode(
@@ -123,26 +123,6 @@ def main() -> None:
                 .astype(np.float16)
                 .view(np.uint16)
             )
-            for axis in range(3):
-                index = data.shape[axis] // 2
-                plane = data[tuple(slab(index, axis))]
-                result["material"].append(
-                    {
-                        "level": level,
-                        "axis": axis,
-                        "index": index,
-                        "f16_bits": plane.ravel().tolist(),
-                    }
-                )
-    elif fmt.MATERIAL.format(name="vs") in file:
-        result["material"] = []
-        for level in range(vs.layout.levels):
-            path = (
-                fmt.MATERIAL.format(name="vs")
-                if level == 0
-                else fmt.MATERIAL_VS_LEVEL.format(level=level)
-            )
-            data = file[path][()].astype(np.float16).view(np.uint16)
             for axis in range(3):
                 index = data.shape[axis] // 2
                 plane = data[tuple(slab(index, axis))]
@@ -185,9 +165,7 @@ def main() -> None:
             "slip_max_m": rupture.slip_max_m,
             "hypocentre_km": np.asarray(rupture.hypocentre_km).tolist(),
             "moment_time_s": np.asarray(rupture.moment_time_s).tolist(),
-            "moment_rate": {
-                k: np.asarray(v).tolist() for k, v in rupture.moment_rate.items()
-            },
+            "moment_rate": np.asarray(rupture.moment_rate).tolist(),
             "m0_nm": rupture.m0_nm,
         }
     out.write_text(json.dumps(result))

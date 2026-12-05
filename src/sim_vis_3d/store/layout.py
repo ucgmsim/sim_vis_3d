@@ -1,15 +1,15 @@
-"""The physical layout of a format-2 scene store, for its two presets.
+"""The physical layout of one grid of a display store, for its two presets.
 
 `sim_vis_3d.store.format` names what a store holds; this module computes the
 rest: the pyramid's per-axis factors and extents, chunk shapes, the 2x block
-mean between levels, the k-difference predictor and its inverse, the HDF5
-creation arguments, and chunk-offset tables (DESIGN.md §23, §27).
+mean between levels, the codecs' predictor stages and their inverse, the
+HDF5 creation arguments, and chunk-offset tables.
 
 A `Layout` is resolved for one run's grid by `Layout.create` and written as
-JSON to the root attribute `format.ATTR_LAYOUT` (`Layout.to_json`), so a
+JSON to the grid's attribute `format.ATTR_LAYOUT` (`Layout.to_json`), so a
 reader never infers it from the data (`Layout.from_json`).
 
-Presets (`Preset`, DESIGN.md §30): ``default`` keeps every SW4 frame;
+Presets (`Preset`): ``default`` keeps every SW4 frame;
 ``small`` stores one frame per `SMALL_WINDOW_S` holding the per-node maximum
 of the magnitude over that window of SW4 frames (`window_max`). Every level
 covers the full depth in both.
@@ -43,7 +43,7 @@ AGGREGATE_MAX: Final = "max"
 
 
 class Preset(StrEnum):
-    """What a store keeps (DESIGN.md §30)."""
+    """What a store keeps."""
 
     DEFAULT = "default"
     """Every frame, every level at full depth."""
@@ -79,7 +79,7 @@ def pyramid_factors(
     max_values: int = fmt.PYRAMID_MAX_VALUES,
     min_levels: int = 1,
 ) -> list[tuple[int, int, int]]:
-    """Cumulative per-axis factors of every pyramid level (DESIGN.md §27.1).
+    """Cumulative per-axis factors of every pyramid level.
 
     Parameters
     ----------
@@ -89,7 +89,7 @@ def pyramid_factors(
         The coarsest level is the first with at most this many nodes.
     min_levels : int, optional
         At least this many levels, while some axis can still halve (a grid
-        below the top whose volume starts at level N gets N + 1, DESIGN.md §33.3).
+        below the top whose volume starts at level N gets N + 1).
 
     Returns
     -------
@@ -161,14 +161,14 @@ def halve(values: NDArray, step: Sequence[int]) -> NDArray[np.float32]:
 
 
 def source_factor(h_m: float, finest_spacing_m: float) -> int:
-    """The smallest power of two f with ``h_m * f >= finest_spacing_m`` (DESIGN.md §29).
+    """The smallest power of two f with ``h_m * f >= finest_spacing_m``.
 
     Parameters
     ----------
     h_m : float
         The input's node spacing (m).
     finest_spacing_m : float
-        The finest spacing to store (m); 0 keeps the input's.
+        The finest spacing to store (m); at or below `h_m` keeps the input's.
 
     Returns
     -------
@@ -176,7 +176,7 @@ def source_factor(h_m: float, finest_spacing_m: float) -> int:
         The decimation factor, the same on every axis (1 for none).
     """
     factor = 1
-    while finest_spacing_m > 0 and h_m * factor < finest_spacing_m * (1 - 1e-9):
+    while h_m * factor < finest_spacing_m * (1 - 1e-9):
         factor *= 2
     return factor
 
@@ -185,7 +185,7 @@ def halve_centred(values: NDArray, step: Sequence[int]) -> NDArray[np.float32]:
     """Keep every second node of each axis with step 2, low-passed on the kept node.
 
     Node m of the output is ``x[2m-1]/4 + x[2m]/2 + x[2m+1]/4`` (indices clamped to
-    the axis), so it sits exactly on source node 2m (DESIGN.md §33.2), unlike `halve`,
+    the axis), so it sits exactly on source node 2m, unlike `halve`,
     whose mean sits half-way between two nodes.
 
     Parameters
@@ -241,7 +241,7 @@ def decimate(values: NDArray, factor: int, *, k: bool = True) -> NDArray[np.floa
     Stored node m is source node ``m * factor`` (low-passed by the repeated
     ``[1, 2, 1] / 4`` filter, a triangle of half-width `factor`), so a decimated
     grid keeps the source origin and its nodes lie on source nodes
-    (DESIGN.md §33.2; it was a block mean, offset by ``(f - 1) h / 2``).
+    (unlike a block mean, which would offset them by ``(f - 1) h / 2``).
 
     Parameters
     ----------
@@ -280,54 +280,6 @@ def clipped(chunk: Sequence[int], shape: Sequence[int]) -> tuple[int, ...]:
         The clipped chunk shape.
     """
     return tuple(max(1, min(int(c), int(n))) for c, n in zip(chunk, shape, strict=True))
-
-
-def k_difference(codes: NDArray[np.uint8], k_edge: int) -> NDArray[np.uint8]:
-    """The writer-side predictor: wrapping difference along k inside chunks.
-
-    Parameters
-    ----------
-    codes : NDArray[np.uint8]
-        ``(..., nk)`` codes, k last, starting at a chunk boundary.
-    k_edge : int
-        The chunk edge along k.
-
-    Returns
-    -------
-    NDArray[np.uint8]
-        Stored bytes: the code at each chunk's first k, else
-        ``(c[k] - c[k - 1]) mod 256``.
-    """
-    out = codes.copy()
-    out[..., 1:] -= codes[..., :-1]
-    out[..., ::k_edge] = codes[..., ::k_edge]
-    return out
-
-
-def k_cumsum(stored: NDArray[np.uint8], k_edge: int) -> NDArray[np.uint8]:
-    """Undo `k_difference`: wrapping cumulative sum along k inside chunks.
-
-    Parameters
-    ----------
-    stored : NDArray[np.uint8]
-        ``(..., nk)`` stored bytes, k last, starting at a chunk boundary.
-    k_edge : int
-        The chunk edge along k.
-
-    Returns
-    -------
-    NDArray[np.uint8]
-        The codes.
-    """
-    out = np.empty_like(stored)
-    for k0 in range(0, stored.shape[-1], k_edge):
-        np.cumsum(
-            stored[..., k0 : k0 + k_edge],
-            axis=-1,
-            dtype=np.uint8,
-            out=out[..., k0 : k0 + k_edge],
-        )
-    return out
 
 
 _STAGE_AXES: Final = {"idiff": (0,), "jdiff": (1,), "kdiff": (2,), "lorenzo2": (0, 1)}
@@ -471,8 +423,7 @@ class Layout:
         force_levels : bool, optional
             Add levels (halving only the axes that can) until
             `volume_finest_level` exists, instead of clamping it: a grid below
-            the top is never stored finer than the volume above it (DESIGN.md
-            §33.3).
+            the top is never stored finer than the volume above it.
 
         Returns
         -------
@@ -529,22 +480,6 @@ class Layout:
         """
         ni, nj, nk = level_extent(self.shape, self.factors[level])
         return (ni, nj, self.level0_nk if level == 0 else nk)
-
-    def full_shape(self, level: int) -> tuple[int, int, int]:
-        """Full-depth extents of a level (the Vs pyramid's, and level 0 in memory).
-
-        Parameters
-        ----------
-        level : int
-            Pyramid level.
-
-        Returns
-        -------
-        tuple[int, int, int]
-            (ni_L, nj_L, nk_L).
-        """
-        ni, nj, nk = level_extent(self.shape, self.factors[level])
-        return (ni, nj, nk)
 
     def window_starts(self, nt: int) -> NDArray[np.intp]:
         """First SW4 frame of each stored frame's window.
@@ -688,8 +623,7 @@ def coded_attrs(
     vref, vclip : float
         Companding parameters (m/s).
     codec : str
-        The dataset's codec (`format.parse_codec`); its predictor attribute is
-        `format.predictor_of_codec`.
+        The dataset's codec (`format.parse_codec`).
     factors : Sequence[int]
         Cumulative (fi, fj, fk).
     decades : float, optional
@@ -712,7 +646,6 @@ def coded_attrs(
         fmt.ATTR_DECADES: float(decades),
         fmt.ATTR_BITS: int(fmt.BITS),
         fmt.ATTR_FORMULA: fmt.COMPANDING_FORMULA,
-        fmt.ATTR_PREDICTOR: fmt.predictor_of_codec(codec),
         fmt.ATTR_FACTORS: np.asarray(factors, dtype=np.int64),
         fmt.ATTR_CODE_STEP: int(code_step),
     }

@@ -12,7 +12,7 @@ pub(crate) struct OverlayPass {
 }
 
 impl OverlayPass {
-    pub fn new(gpu: &GpuContext) -> Self {
+    pub(crate) fn new(gpu: &GpuContext) -> Self {
         OverlayPass {
             ctx: egui::Context::default(),
             renderer: egui_wgpu::Renderer::new(
@@ -24,7 +24,7 @@ impl OverlayPass {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(
+    pub(crate) fn paint(
         &mut self,
         gpu: &GpuContext,
         target: &RenderTarget,

@@ -1,4 +1,4 @@
-//! WP-MG3: a test-process watchdog. A GPU test binary that is still running
+//! A test-process watchdog. A GPU test binary that is still running
 //! `SVS_TEST_WATCHDOG_S` seconds (default 120) after the first device was requested
 //! prints every thread's name and backtrace to stderr and aborts, so a hang becomes a
 //! failure with evidence instead of a stuck `cargo test` (ptrace is not available here).
@@ -31,7 +31,7 @@ extern "C" fn dump_this_thread(_: libc::c_int) {
 }
 
 /// Starts the watchdog once per process (idempotent).
-pub fn start() {
+pub(crate) fn start() {
     START.call_once(|| {
         let secs = std::env::var("SVS_TEST_WATCHDOG_S")
             .ok()

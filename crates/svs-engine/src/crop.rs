@@ -1,4 +1,4 @@
-//! WP-L2 cropped reads (DESIGN.md §35 Revision 14): each visible plane piece asks the store
+//! Cropped reads (DESIGN.md §35 Revision 14): each visible plane piece asks the store
 //! only for the chunk-aligned lateral rectangle that intersects the view frustum, plus one
 //! chunk of margin, at the piece's level. A crop is kept while the view still needs no more
 //! than it (hysteresis), so camera moves smaller than the margin request nothing. Pure: no
@@ -13,11 +13,11 @@ use svs_store::{Crop, SceneStore};
 
 /// Lateral chunk extents per (grid, level, surface), from the store at engine start.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Chunks(HashMap<(u8, u8, bool), [usize; 2]>);
+pub(crate) struct Chunks(HashMap<(u8, u8, bool), [usize; 2]>);
 
 impl Chunks {
     /// Every grid's volume levels and grid 0's surface levels the store offers crops for.
-    pub fn of(store: &dyn SceneStore, scene: &SceneInfo) -> Chunks {
+    pub(crate) fn of(store: &dyn SceneStore, scene: &SceneInfo) -> Chunks {
         let mut m = HashMap::new();
         for (n, g) in scene.grid_list().iter().enumerate() {
             for l in 0..g.levels.len() as u8 {
@@ -41,12 +41,12 @@ impl Chunks {
 
 /// The identity of a piece's crop across ticks: its draw id, grid, level and source
 /// without the crop.
-pub type CropId = (u32, u8, u8, Source);
+pub(crate) type CropId = (u32, u8, u8, Source);
 
 /// The world (x, y) box (km, flat) of the part of the plane `corners` (flat world km)
 /// inside the view; `None` if none of it is. With relief, the plane's displaced bounding
 /// box is clipped instead (as `lod::select_level_shown`), which errs towards larger crops.
-pub fn visible_xy(
+pub(crate) fn visible_xy(
     camera: &Camera,
     viewport: [u32; 2],
     corners: &[DVec3],
@@ -96,7 +96,10 @@ fn xy_box(corners: &[DVec3]) -> [[f64; 2]; 2] {
 }
 
 /// The union of two visible boxes (`None` = the whole plane).
-pub fn union_xy(a: Option<[[f64; 2]; 2]>, b: Option<[[f64; 2]; 2]>) -> Option<[[f64; 2]; 2]> {
+pub(crate) fn union_xy(
+    a: Option<[[f64; 2]; 2]>,
+    b: Option<[[f64; 2]; 2]>,
+) -> Option<[[f64; 2]; 2]> {
     let ([[a0, a1], [a2, a3]], [[b0, b1], [b2, b3]]) = (a?, b?);
     Some([[a0.min(b0), a1.max(b1)], [a2.min(b2), a3.max(b3)]])
 }
@@ -124,7 +127,7 @@ fn box_faces(lo: DVec3, hi: DVec3) -> [[DVec3; 4]; 6] {
 /// A piece's chunk-aligned crop: the chunks its visible box touches (`margin` chunks more
 /// on each side), at its level. `None` when the piece has no plane source, the store
 /// offers no crops, nothing is known of the view, or the crop is the whole plane.
-pub fn crop_of(
+pub(crate) fn crop_of(
     scene: &SceneInfo,
     chunks: &Chunks,
     pl: &PlannedPlane,
@@ -194,7 +197,7 @@ fn uncropped(s: Source) -> Source {
 /// Sets every piece's crop. A piece keeps its previous crop (`prev`, by [`CropId`]) while
 /// the chunks its view needs (no margin) lie inside it; otherwise it takes the needed
 /// chunks plus one chunk of margin. `prev` is replaced by the crops of this plan.
-pub fn apply(
+pub(crate) fn apply(
     plan: &mut Plan,
     scene: &SceneInfo,
     chunks: &Chunks,

@@ -1,4 +1,4 @@
-//! WP-CTX2: geographic context on the synthetic store's built-in context
+//! Geographic context on the synthetic store's built-in context
 //! (`SyntheticStore::with_context`), flat and on the analytic hill: draped vertices on the
 //! relief, the town marker's pixel and label, crowding, layer toggles, cuts, attribution.
 
@@ -322,7 +322,7 @@ fn attribution_is_painted_iff_a_context_layer_is_on() {
     assert!(painted_texts(&fx.scene, &state).is_empty());
 }
 
-/// WP-L1: label placement is cached per thread while nothing it depends on changes: the
+/// Label placement is cached per thread while nothing it depends on changes: the
 /// time never invalidates it; the camera, the layers, the viewport and the scene do.
 #[test]
 fn label_cache_invalidation() {

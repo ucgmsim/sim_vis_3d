@@ -123,12 +123,9 @@ fn free_slices_inside_the_block_are_hidden() {
     // Cut the side: the depth slice now pokes out of the block.
     let side = BlockState { cuts: [[0, 20], [0, 35], [0, 19]] };
     assert!(!slice_hidden_by_block(&g, &side, &c, &depth));
-    // An E–W section inside an i cut is still hidden; oblique slices never are.
+    // An E–W section inside an i cut is still hidden.
     assert!(slice_hidden_by_block(&g, &side, &c, &Orientation::EastWest { i: 10 }));
     assert!(!slice_hidden_by_block(&g, &side, &c, &Orientation::EastWest { i: 30 }));
-    let obl =
-        Orientation::Oblique { point_km: centre(&g).to_array(), strike_deg: 30.0, dip_deg: 60.0 };
-    assert!(!slice_hidden_by_block(&g, &full(&g), &c, &obl));
 }
 
 /// Levels with factors that stop halving k at 16 nodes (§27.1): 200 m grid of 400 × 400 × 32.
@@ -142,22 +139,22 @@ fn levels() -> (NodeGrid, Vec<LevelInfo>) {
 fn level_selection_table() {
     let (_, lv) = levels();
     // (pixel km, normal axis, exaggeration) → level.
-    let table: [(f64, Option<Axis>, f64, u8); 12] = [
-        (0.1, Some(Axis::Z), 1.0, 0), // finer than L0: L0 (never finer than stored)
-        (0.2, Some(Axis::Z), 1.0, 0), // exactly one L0 texel per pixel
-        (0.39, Some(Axis::Z), 1.0, 0),
-        (0.4, Some(Axis::Z), 1.0, 1),
-        (0.8, Some(Axis::Z), 1.0, 2),
-        (1.6, Some(Axis::Z), 1.0, 3),
-        (50.0, Some(Axis::Z), 1.0, 3), // coarsest
+    let table: [(f64, Axis, f64, u8); 12] = [
+        (0.1, Axis::Z, 1.0, 0), // finer than L0: L0 (never finer than stored)
+        (0.2, Axis::Z, 1.0, 0), // exactly one L0 texel per pixel
+        (0.39, Axis::Z, 1.0, 0),
+        (0.4, Axis::Z, 1.0, 1),
+        (0.8, Axis::Z, 1.0, 2),
+        (1.6, Axis::Z, 1.0, 3),
+        (50.0, Axis::Z, 1.0, 3), // coarsest
         // Vertical planes include k, which stops at h_k = 400 m from L1 on.
-        (0.8, Some(Axis::X), 1.0, 2),
-        (0.8, Some(Axis::Y), 1.0, 2),
+        (0.8, Axis::X, 1.0, 2),
+        (0.8, Axis::Y, 1.0, 2),
         // Exaggeration 4: k texels look 4× taller, so k (400 m · 4) needs 1.6 km pixels.
-        (0.8, Some(Axis::X), 4.0, 0),
-        (1.6, Some(Axis::X), 4.0, 3),
+        (0.8, Axis::X, 4.0, 0),
+        (1.6, Axis::X, 4.0, 3),
         // A depth plane ignores exaggeration.
-        (0.8, Some(Axis::Z), 4.0, 2),
+        (0.8, Axis::Z, 4.0, 2),
     ];
     for (px, axis, e, want) in table {
         assert_eq!(level_for_pixel(px, e, axis, &lv), want, "px {px} axis {axis:?} e {e}");
@@ -182,24 +179,24 @@ fn select_level_uses_the_nearest_visible_point_and_culls() {
         projection: Projection::Orthographic { height_km: 0.8 * 500.0 },
         vertical_exaggeration: 1.0,
     };
-    assert_eq!(select_level(&ortho, [500, 500], &quad(0), Some(Axis::Z), &lv), Some(2));
+    assert_eq!(select_level(&ortho, [500, 500], &quad(0), Axis::Z, &lv), Some(2));
     // Perspective from 100 km above the centre, fov 90°: a pixel at depth w spans
     // 2 w / 500 km; the plane is nearest straight below (w = 100) → 0.4 km → L1.
     let mut persp = ortho.clone();
     persp.projection = Projection::Perspective { fov_y_deg: 90.0 };
-    assert_eq!(select_level(&persp, [500, 500], &quad(0), Some(Axis::Z), &lv), Some(1));
+    assert_eq!(select_level(&persp, [500, 500], &quad(0), Axis::Z, &lv), Some(1));
     // Tilted: the nearest visible point is still found on the clipped polygon.
     persp.pitch_deg = 30.0;
     persp.distance_km = 20.0;
-    let l = select_level(&persp, [500, 500], &quad(0), Some(Axis::Z), &lv).unwrap();
+    let l = select_level(&persp, [500, 500], &quad(0), Axis::Z, &lv).unwrap();
     assert_eq!(l, 0, "close tilted view needs L0 at its nearest point");
     // Behind the camera or off-screen: culled.
     let mut away = ortho.clone();
     away.target_km = [c0.x + 1000.0, c0.y, 0.0];
-    assert_eq!(select_level(&away, [500, 500], &quad(0), Some(Axis::Z), &lv), None);
+    assert_eq!(select_level(&away, [500, 500], &quad(0), Axis::Z, &lv), None);
 }
 
-/// WP-TOPO2: culling and level selection use the displaced geometry. A low, narrow
+/// Culling and level selection use the displaced geometry. A low, narrow
 /// camera at VE 5 sees only the hill's upper flank: the flat top face is below the view
 /// (culled by the flat test), the displaced one is in it; without relief the shown
 /// selection equals the flat one.
@@ -232,34 +229,28 @@ fn level_selection_uses_the_displaced_top_face_at_ve_5() {
         .into_iter()
         .find(|f| f.face == Face::Top)
         .expect("top face faces the camera");
-    assert_eq!(select_level(&cam, vp, &top.corners, Some(Axis::Z), &levels), None);
+    assert_eq!(select_level(&cam, vp, &top.corners, Axis::Z, &levels), None);
     let shown =
-        svs_engine::select_level_shown(&cam, vp, &top.corners, Some(Axis::Z), &levels, Some(&topo));
+        svs_engine::select_level_shown(&cam, vp, &top.corners, Axis::Z, &levels, Some(&topo));
     assert!(shown.is_some(), "displaced top face culled");
     // Without relief: identical to the flat selection, for a visible face too.
     let mut seen = cam.clone();
     seen.target_km = [c.x, c.y, 0.0];
     seen.pitch_deg = 20.0;
     seen.projection = PERSPECTIVE;
-    let flat = select_level(&seen, vp, &top.corners, Some(Axis::Z), &levels);
+    let flat = select_level(&seen, vp, &top.corners, Axis::Z, &levels);
     assert!(flat.is_some());
     assert_eq!(
-        svs_engine::select_level_shown(&seen, vp, &top.corners, Some(Axis::Z), &levels, None),
+        svs_engine::select_level_shown(&seen, vp, &top.corners, Axis::Z, &levels, None),
         flat
     );
     // With relief the level is never coarser than the flat one.
-    let rel = svs_engine::select_level_shown(
-        &seen,
-        vp,
-        &top.corners,
-        Some(Axis::Z),
-        &levels,
-        Some(&topo),
-    );
+    let rel =
+        svs_engine::select_level_shown(&seen, vp, &top.corners, Axis::Z, &levels, Some(&topo));
     assert!(rel.unwrap() <= flat.unwrap(), "{rel:?} vs {flat:?}");
 }
 
-/// WP-L1: level selection at production dimensions (the 1 Hz top grid stored at 200 m,
+/// Level selection at production dimensions (the 1 Hz top grid stored at 200 m,
 /// 3261 × 1541 × 18, pyramid factors 1, 2, 4, 8 in i and j): the whole-domain default view
 /// at 1080p never asks for level 0 of the surface or the faces, every chosen plane fits a
 /// 2048-texel texture side, and a close view refines to level 0.
@@ -288,7 +279,6 @@ fn level_selection_at_production_dimensions() {
             Orientation::Depth { .. } => shape[0].max(shape[1]),
             Orientation::EastWest { .. } => shape[1].max(shape[2]),
             Orientation::NorthSouth { .. } => shape[0].max(shape[2]),
-            _ => 0,
         };
         assert!(side <= 2048, "{}: level {} is {side} texels wide", pl.label(), pl.level);
     }

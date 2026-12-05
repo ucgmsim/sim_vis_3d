@@ -1,4 +1,4 @@
-//! Camera maths (WP-R4): basis, matrices, project/unproject round trips, exaggeration.
+//! Camera maths: basis, matrices, project/unproject round trips, exaggeration.
 
 use glam::DVec3;
 use svs_core::{Camera, Projection};

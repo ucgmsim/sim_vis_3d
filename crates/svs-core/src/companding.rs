@@ -17,13 +17,13 @@ use crate::CoreError;
 use serde::{Deserialize, Serialize};
 
 /// Decades below `vref` that the codes resolve (§23.2: D = 4).
-pub const DEFAULT_COMPANDING_DECADES: f64 = 4.0;
+pub(crate) const DEFAULT_COMPANDING_DECADES: f64 = 4.0;
 /// Bits per code (§23.2: b = 8).
-pub const DEFAULT_COMPANDING_BITS: u32 = 8;
+pub(crate) const DEFAULT_COMPANDING_BITS: u32 = 8;
 
 /// A log companding descriptor, one per stored dataset (the attributes `vref`, `vclip`,
 /// `decades`, `bits`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Companding {
     /// Reference value (m/s): p99.9 over nodes of the per-node peak.
     pub vref: f64,
@@ -49,7 +49,7 @@ impl Companding {
     }
 
     /// The checks of [`Self::new`].
-    pub fn validate(&self) -> Result<(), CoreError> {
+    pub(crate) fn validate(&self) -> Result<(), CoreError> {
         let ok = self.vref.is_finite()
             && self.vclip.is_finite()
             && self.vref > 0.0

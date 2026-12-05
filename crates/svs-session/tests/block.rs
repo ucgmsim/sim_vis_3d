@@ -56,21 +56,18 @@ fn cuts_move_faces_clamp_and_reset() {
 }
 
 #[test]
-fn cuts_survive_saved_views_and_default_clamps() {
+fn cuts_survive_load_view_and_default_clamps() {
     let scene = scene();
     let (s, _) =
         ok(&scene, &snap(&scene), vec![cut(CutAxis::Depth, CutSide::Hi, SlicePosition::Index(10))]);
-    let view = SavedView::capture(&scene, &s.state);
-    let (s2, _) = ok(
-        &scene,
-        &snap(&scene),
-        vec![Command::LoadView { view: Box::new(view.clone()), strict: false }],
-    );
+    let view = s.state.clone();
+    let (s2, _) =
+        ok(&scene, &snap(&scene), vec![Command::LoadView { view: Box::new(view.clone()) }]);
     assert_eq!(s2.state.block.cuts[2], [0, 10]);
-    // A view without the field (older build) loads as the uncut block.
+    // A state without the field loads as the uncut block.
     let mut v = serde_json::to_value(&view).unwrap();
-    v["state"].as_object_mut().unwrap().remove("block");
-    let old: SavedView = serde_json::from_value(v).unwrap();
-    let (s3, _) = ok(&scene, &s2, vec![Command::LoadView { view: Box::new(old), strict: false }]);
+    v.as_object_mut().unwrap().remove("block");
+    let old: ViewState = serde_json::from_value(v).unwrap();
+    let (s3, _) = ok(&scene, &s2, vec![Command::LoadView { view: Box::new(old) }]);
     assert_eq!(s3.state.block, BlockState::full(&scene));
 }

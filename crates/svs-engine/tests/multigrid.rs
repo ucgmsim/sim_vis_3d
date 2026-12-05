@@ -1,4 +1,4 @@
-//! WP-MG2: the engine on a multi-grid store with a slab (`SyntheticStore::stacked`: a
+//! The engine on a multi-grid store with a slab (`SyntheticStore::stacked`: a
 //! 200 m grid, level 0 for k < 12 of 20, over a 400 m grid of 8 layers on a shifted
 //! lateral window): planes split into one piece per part meeting at the part boundaries;
 //! a depth cut just above / below the interface samples the grid that owns that depth; no
@@ -220,7 +220,6 @@ fn west_face(
                 layers: LayersPatch {
                     rupture: Some(false),
                     hypocentre: Some(false),
-                    pick_markers: Some(false),
                     domain_box: Some(false),
                     grid_outlines: Some(false),
                     ..Default::default()
@@ -299,7 +298,7 @@ fn pieces_leave_no_gap_at_the_slab_and_grid_interfaces_with_relief() {
     assert_eq!(gaps, 0, "{gaps} background pixels of {n}");
 }
 
-/// WP-MG3: no colour step where the level-0 slab meets the level-1 rest. Both pieces draw
+/// No colour step where the level-0 slab meets the level-1 rest. Both pieces draw
 /// level 1 with the slab's lateral detail faded out over one coarse cell, so no single
 /// pixel row across the boundary changes colour more than rows a little away from it (a
 /// step concentrates the whole difference in one row; the fade spreads it over ~9 rows

@@ -21,22 +21,22 @@ pub enum Source {
         axis: Axis,
         /// Index at the key's level.
         index: u32,
-        /// WP-L2: the chunk-aligned lateral part read (`None`: the whole plane).
+        /// The chunk-aligned lateral part read (`None`: the whole plane).
         crop: Option<Crop>,
     },
     /// The free surface (`read_surface`).
     Surface {
-        /// WP-L2: the chunk-aligned part read (`None`: the whole surface).
+        /// The chunk-aligned part read (`None`: the whole surface).
         crop: Option<Crop>,
     },
     /// A static field (`read_static`; frame is 0).
     Static(StaticField),
 }
 
-/// A store request: (plane, level, frame) (§27.5), of one grid (WP-MG2).
+/// A store request: (plane, level, frame) (§27.5), of one grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DataKey {
-    /// WP-MG2: the grid (0 for the top grid and single-grid stores).
+    /// The grid (0 for the top grid and single-grid stores).
     pub grid: u8,
     /// What.
     pub source: Source,
@@ -55,7 +55,7 @@ pub enum PlaneKind {
     Slice(u32),
 }
 
-/// A visible plane (or, WP-MG2, one piece of it: the part of a face or slice inside one
+/// A visible plane (or one piece of it: the part of a face or slice inside one
 /// part of the scene, `svs_core::stack`) at its selected level.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannedPlane {
@@ -76,11 +76,11 @@ pub struct PlannedPlane {
     /// The texture it needs; `None` = sampled from the coarsest volume, which is resident
     /// anyway (oblique slices, and axis planes whose level is the coarsest).
     pub source: Option<Source>,
-    /// WP-MG2: the grid the piece samples.
+    /// The grid the piece samples.
     pub grid: u8,
-    /// WP-MG2: the piece's scene-k range (`None`: the whole plane, a single-part scene).
+    /// The piece's scene-k range (`None`: the whole plane, a single-part scene).
     pub k_range: Option<[f64; 2]>,
-    /// WP-L2: the world (x, y) box (km, flat) of the piece's part inside the view frustum
+    /// The world (x, y) box (km, flat) of the piece's part inside the view frustum
     /// (`None`: unknown, read whole), from which [`crate::crop`] derives its crop.
     pub view_xy: Option<[[f64; 2]; 2]>,
 }
@@ -104,7 +104,7 @@ pub struct Plan {
     pub coarse: u8,
     /// Static fields a layer needs (at the coarsest level).
     pub statics: Vec<StaticField>,
-    /// WP-MG2: the grids below the top that a piece samples, with their coarsest level
+    /// The grids below the top that a piece samples, with their coarsest level
     /// (their whole coarsest volume is resident while they are shown).
     pub lower: Vec<(u8, u8)>,
 }
@@ -139,7 +139,7 @@ impl Plan {
     }
 
     /// Each plane one level coarser (§27.4 decode budget), within what its part allows.
-    pub fn coarsened(&self, scene: &SceneInfo) -> Plan {
+    pub(crate) fn coarsened(&self, scene: &SceneInfo) -> Plan {
         let mut p = self.clone();
         let grids = scene.grid_list();
         let parts = scene.parts();
@@ -183,7 +183,7 @@ pub fn values_of(scene: &SceneInfo, key: &DataKey) -> u64 {
     let Some(g) = grids.get(usize::from(key.grid)) else { return 0 };
     let Some(l) = g.levels.get(usize::from(key.level)) else { return 0 };
     let [ni, nj, nk] = l.shape.map(|n| n as u64);
-    // WP-L2: a crop's lateral extents.
+    // A crop's lateral extents.
     let lateral = |crop: &Option<Crop>, n: u64, a: usize| {
         crop.map_or(n, |c| u64::from(c[a][1].saturating_sub(c[a][0])).min(n))
     };
@@ -198,14 +198,14 @@ pub fn values_of(scene: &SceneInfo, key: &DataKey) -> u64 {
     }
 }
 
-/// The plane request of a piece: its axis plane in its grid at its level (WP-MG2: the
+/// The plane request of a piece: its axis plane in its grid at its level (the
 /// grid's plane nearest the scene plane, in the flat scene space); `None` at the grid's
-/// coarsest level (sampled from the resident volume) and for oblique slices.
+/// coarsest level (sampled from the resident volume).
 fn source_for(scene: &SceneInfo, p: &PlannedPlane, coarse: u8) -> Option<Source> {
     if p.surface {
         return Some(Source::Surface { crop: None });
     }
-    let (axis, index0) = geom::axis_of(&p.orientation)?;
+    let (axis, index0) = geom::axis_of(&p.orientation);
     if p.level >= coarse {
         return None;
     }
@@ -224,7 +224,7 @@ fn axis_orientation(axis: Axis, index: u32) -> Orientation {
     }
 }
 
-/// A plane split into the scene's parts (WP-MG2): one piece per part its scene-k extent
+/// A plane split into the scene's parts: one piece per part its scene-k extent
 /// `[k_lo, k_hi]` crosses, each with its level chosen on the piece's own corners and
 /// clamped to what the part stores; adjacent pieces of one grid at the same level merge. A
 /// single-part scene gives one piece with `k_range: None` and exactly the old choice.
@@ -234,7 +234,7 @@ fn pieces(
     camera: &svs_core::Camera,
     viewport: [u32; 2],
     corners: &[DVec3],
-    axis: Option<Axis>,
+    axis: Axis,
     k_lo: f64,
     k_hi: f64,
     template: &PlannedPlane,
@@ -320,14 +320,14 @@ fn pieces(
 
 /// The plan of a view at a viewport (physical px): visible faces of the cut block (§27.8)
 /// and visible free slices, culled to the frustum (§27.6) and not hidden inside the block,
-/// each at the §27.4 level. Hidden slices (`visible: false`) are skipped. WP-MG2: every
+/// each at the §27.4 level. Hidden slices (`visible: false`) are skipped. Every
 /// plane is split into one piece per part of the scene it crosses.
 pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
     let grid = &scene.grid;
     let levels = &scene.levels;
     let coarse = levels.len().saturating_sub(1) as u8;
     // §31: volume planes never go finer than the finest stored volume level; only the
-    // top face's surface dataset starts at level 0. WP-MG2: a slab part allows level 0.
+    // top face's surface dataset starts at level 0. A slab part allows level 0.
     let finest = scene.volume_finest_level.min(coarse);
     let multi_part = scene.parts().len() > 1;
     let camera = &state.camera;
@@ -338,7 +338,7 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
     for f in faces::visible_faces(grid, &state.block, camera) {
         let axis = f.face.axis();
         let layer = state.display.face_layer;
-        // R6: a face showing Vs (or the wave over Vs) samples the volume at k = 0, since the
+        // A face showing Vs (or the wave over Vs) samples the volume at k = 0, since the
         // surface dataset has no Vs.
         let surface =
             f.face == Face::Top && cuts[2][0] == 0 && state.layers.surface && layer.is_wave();
@@ -358,9 +358,7 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
         let (a, b) =
             if axis == Axis::Z { (f64::from(f.index0), f64::from(f.index0)) } else { (k_lo, k_hi) };
         let min_level = if surface || multi_part { 0 } else { finest };
-        for mut p in
-            pieces(scene, camera, viewport, &f.corners, Some(axis), a, b, &template, min_level)
-        {
+        for mut p in pieces(scene, camera, viewport, &f.corners, axis, a, b, &template, min_level) {
             if !multi_part {
                 p.level = if surface { p.level } else { p.level.max(finest) };
             }
@@ -383,16 +381,8 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
         if faces::slice_hidden_by_block(grid, &state.block, camera, &s.orientation) {
             continue;
         }
-        let (corners, axis): (Vec<DVec3>, Option<Axis>) = match geom::axis_of(&s.orientation) {
-            Some((axis, index)) => {
-                (geom::axis_quad(grid, axis, index).corners().to_vec(), Some(axis))
-            }
-            None => {
-                let Some(plane) = geom::oblique_of(&s.orientation) else { continue };
-                let Some((poly, _)) = geom::oblique_polygon(grid, &plane) else { continue };
-                (poly, None)
-            }
-        };
+        let (axis, index) = geom::axis_of(&s.orientation);
+        let corners = geom::axis_quad(grid, axis, index).corners().to_vec();
         let template = PlannedPlane {
             kind: PlaneKind::Slice(s.id),
             render_id: s.id,
@@ -407,18 +397,9 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
             view_xy: None,
         };
         let nk = grid.shape[2].saturating_sub(1) as f64;
-        let (a, b) = match geom::axis_of(&s.orientation) {
-            Some((Axis::Z, k)) => (k as f64, k as f64),
-            _ => (0.0, nk),
-        };
+        let (a, b) = if axis == Axis::Z { (index as f64, index as f64) } else { (0.0, nk) };
         for mut p in pieces(scene, camera, viewport, &corners, axis, a, b, &template, 0) {
-            let g = &scene.grid_list()[usize::from(p.grid)];
-            let gc = g.levels.len().saturating_sub(1) as u8;
-            if axis.is_none() {
-                // Oblique slices sample each grid's coarsest volume (§15.2).
-                p.level = gc;
-                p.source = None;
-            } else if !multi_part {
+            if !multi_part {
                 p.level = p.level.max(finest);
                 p.source = source_for(scene, &p, coarse);
             }
@@ -441,7 +422,7 @@ pub fn plan(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Plan {
     if planes.iter().any(|p| vs_layer(&p)) {
         statics.push(StaticField::Vs);
     }
-    // WP-L1: a top face showing Vs (the uncut top of grid 0) draws the stored
+    // A top face showing Vs (the uncut top of grid 0) draws the stored
     // full-resolution surface Vs.
     let top = |p: &&PlannedPlane| {
         p.grid == 0

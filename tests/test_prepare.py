@@ -1,4 +1,4 @@
-"""``prepare`` writes format-2 stores from the fake SW4 case; the layout's pieces.
+"""``prepare`` writes stores from the fake SW4 case; the layout's pieces.
 
 The fake ``.ssi`` holds `analytic`'s velocity, so the stored codes are checked
 exactly against `format.compand` of the magnitude computed here (float32, in
@@ -35,14 +35,17 @@ from sim_vis_3d.sw4.case import read_case
 FakeFactory = Callable[..., fake_sw4.FakeCase]
 
 QUICK = pp.PrepareOptions(
-    workers=1,
-    quantity_check_tail_s=0.0,
-    pyramid_max_values=8000,
-    volume_finest_level=0,
-    code_step=1,
+    workers=1, pyramid_max_values=8000, slab_depth_m=1e9, code_step=1
 )
-"""Options for the fake case: in-process, V1 run despite its 6 s record, and a
-pyramid bound that gives the 40 x 36 x 20 grid two levels."""
+"""Options for the fake case: in-process, a pyramid bound that gives the
+40 x 36 x 20 grid two levels, level 0 over the whole depth (a slab of every
+layer) and lossless codes."""
+
+VOL0 = fmt.GRIDS_VOLUME.format(grid=0, level=0, field="mag")
+VOL1 = fmt.GRIDS_VOLUME.format(grid=0, level=1, field="mag")
+PEAK = fmt.GRIDS_PEAK.format(grid=0, field="mag")
+PEAK0 = fmt.GRIDS_PEAK_LEVEL0.format(grid=0, field="mag")
+SURFACE_PEAK = fmt.SURFACE_PEAK.format(field="mag")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -111,7 +114,7 @@ def magnitude() -> np.ndarray:
 
 
 def _centred2(a: np.ndarray, axis: int) -> np.ndarray:
-    """Every second node along one axis, ``[1, 2, 1] / 4`` around it, clamped (§33.2)."""
+    """Every second node along one axis, ``[1, 2, 1] / 4`` around it, clamped."""
     n = a.shape[axis]
     c = np.arange(0, n, 2)
     lo = np.take(a, np.maximum(c - 1, 0), axis=axis)
@@ -142,7 +145,7 @@ def test_report(store: Prepared) -> None:
     assert report.raw_input_bytes == 60 * 3 * 40 * 36 * 20 * 4
     assert report.peak_rss_bytes > 0 and report.mb_raw_per_cpu_s > 0
     assert set(report.cpu_seconds) == {"range_workers", "main_pass_workers", "main"}
-    assert {"/vol0", "/vol1", "/surface0", "/surface1", "/peak", "/index"} <= set(
+    assert {"/grids", "/surface0", "/surface1", "/peak", "/index"} <= set(
         report.bytes_by_group
     )
     assert 0 < report.vref <= report.vclip
@@ -154,7 +157,8 @@ def test_root_attributes_and_layout(store: Prepared) -> None:
     """Root attributes describe the run, the layout JSON round-trips."""
     with h5py.File(store.path) as handle:
         attrs = handle.attrs
-        assert attrs[fmt.ATTR_FORMAT_VERSION] == 2
+        assert attrs[fmt.ATTR_FORMAT_VERSION] == fmt.FORMAT_VERSION
+        assert attrs[fmt.ATTR_GRID_COUNT] == 1
         assert tuple(attrs[fmt.ATTR_SHAPE]) == (analytic.NI, analytic.NJ, analytic.NK)
         assert attrs[fmt.ATTR_LEVELS] == 2
         assert attrs[fmt.ATTR_TIME_STRIDE] == 1
@@ -166,16 +170,14 @@ def test_root_attributes_and_layout(store: Prepared) -> None:
         assert "codec" in json.loads(attrs[fmt.ATTR_LAYOUT])
         for name in fmt.ROOT_ATTRS:
             assert name in attrs
-        assert handle["/vol1/mag"].shape == (60, 20, 18, 20)
+        assert handle[VOL1].shape == (60, 20, 18, 20)
         assert handle["/surface1/mag"].shape == (60, 20, 18)
-        assert "/receivers" not in handle
         assert attrs[fmt.ATTR_SOURCE_H_M] == attrs[fmt.ATTR_H_M] == analytic.H_M
         assert list(attrs[fmt.ATTR_SOURCE_FACTORS]) == [1, 1, 1]
-        vol0 = handle["/vol0/mag"].attrs
+        vol0 = handle[VOL0].attrs
         assert vol0[fmt.ATTR_CODEC] == fmt.CODEC_IDIFF_JDIFF_ZSTD
-        assert vol0[fmt.ATTR_PREDICTOR] == fmt.PREDICTOR_CODEC
         assert vol0[fmt.ATTR_CODE_STEP] == 1
-        assert handle["/peak/mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_IDIFF_JDIFF_ZSTD
+        assert handle[PEAK].attrs[fmt.ATTR_CODEC] == fmt.CODEC_IDIFF_JDIFF_ZSTD
         assert handle["/surface0/mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_LORENZO2_ZSTD
         assert (
             handle["/peak/surface_mag"].attrs[fmt.ATTR_CODEC] == fmt.CODEC_LORENZO2_ZSTD
@@ -221,13 +223,7 @@ def test_pool_writes_the_same_codes(
         fake_case, tmp_path / "pool.svs.h5", workers=2, frames_per_block=7
     )
     with h5py.File(store.path) as a, h5py.File(pooled.path) as b:
-        for path in (
-            "/vol0/mag",
-            "/vol1/mag",
-            "/surface0/mag",
-            "/surface1/mag",
-            "/peak/mag",
-        ):
+        for path in (VOL0, VOL1, "/surface0/mag", "/surface1/mag", PEAK, PEAK0):
             np.testing.assert_array_equal(a[path][()], b[path][()])
 
 
@@ -243,18 +239,15 @@ def test_statistics_and_companding(store: Prepared, magnitude: np.ndarray) -> No
         assert view.vref == pytest.approx(p999, rel=1e-12)
         assert view.vclip == pytest.approx(fmt.VCLIP_FACTOR * peak.max(), rel=1e-7)
         np.testing.assert_array_equal(
-            view.codes("/peak/mag", (slice(None),) * 3),
+            view.codes(PEAK0, (slice(None),) * 3),
             fmt.compand(peak, view.vref, view.vclip),
         )
-        np.testing.assert_allclose(
-            view.surface_peak(),
-            fmt.expand(
-                fmt.compand(peak[..., 0], view.vref, view.vclip), view.vref, view.vclip
-            ),
-            rtol=1e-6,
+        np.testing.assert_array_equal(
+            view.codes(SURFACE_PEAK, (slice(None),) * 2),
+            fmt.compand(peak[..., 0], view.vref, view.vclip),
         )
         plane = view.peak_plane(Axis.Z, 3)
-        assert plane.shape == (analytic.NI, analytic.NJ)
+        assert plane.shape == (20, 18)
     expected = {"p50": p50, "p99": p99, "p99.9": p999, "max": peak.max()}
     for statistic, value in expected.items():
         assert stats[f"mag_{statistic}"] == pytest.approx(value, rel=1e-6)
@@ -272,35 +265,33 @@ def test_display_attributes(store: Prepared) -> None:
 
 
 def test_material(store: Prepared) -> None:
-    """Material equals the analytic model at the nodes; the Vs pyramid is log-mean."""
+    """Vs codes decode to the analytic model within half a code; the Vs pyramid
+    is the log-mean; Vp is kept as its maximum."""
     i, j, k = np.indices((analytic.NI, analytic.NJ, analytic.NK))
     x, y, z = analytic.node_xyz(i, j, k)
+    vs = analytic.vs(x, y, z)
     with ViewStore(store.path) as view:
-        for name, function in (
-            ("vs", analytic.vs),
-            ("vp", analytic.vp),
-            ("rho", analytic.rho),
-        ):
-            plane = view.material_plane(name, Axis.Z, 5)  # type: ignore[arg-type]
-            assert plane is not None
-            np.testing.assert_allclose(plane, function(x, y, z)[..., 5], rtol=1e-6)
-            attrs = view.material_attrs(name)
-            assert (
-                attrs is not None
-                and attrs["min"] < attrs["p1"] < attrs["p99"] < attrs["max"]
-            )
-        vs1 = view.material_plane("vs", Axis.Z, 2, level=1)
-        log_vs = np.log10(analytic.vs(x, y, z).astype(np.float32)).astype(np.float32)
+        attrs = view.vs_attrs()
+        assert attrs is not None
+        assert attrs["min"] < attrs["p1"] < attrs["p99"] < attrs["max"]
+        assert attrs["min"] == pytest.approx(vs.min(), rel=1e-6)
+        assert attrs["vp_max"] == pytest.approx(analytic.vp(x, y, z).max(), rel=1e-6)
+        half = 0.5 * math.log10(attrs["max"] / attrs["min"]) / 255 * (1 + 1e-6)
+        plane = view.vs_plane(Axis.Z, 5)
+        assert plane is not None
+        assert np.abs(np.log10(plane / vs[..., 5])).max() <= half
+        surface = view.surface_vs()
+        assert surface is not None
+        assert np.abs(np.log10(surface / vs[..., 0])).max() <= half
+        vs1 = view.vs_plane(Axis.Z, 2, level=1)
+        log_vs = np.log10(vs.astype(np.float32)).astype(np.float32)
         assert vs1 is not None
-        np.testing.assert_allclose(
-            vs1, 10 ** _mean2(_mean2(log_vs, 0), 1)[..., 2], rtol=1e-5
-        )
-        assert view.material_plane("rho", Axis.Z, 2, level=1) is None
-        assert view.material_attrs("qs") is None
+        expected = 10 ** _mean2(_mean2(log_vs, 0), 1)[..., 2]
+        assert np.abs(np.log10(vs1 / expected)).max() <= half + 1e-6
 
 
 def test_rupture_round_trips(store: Prepared) -> None:
-    """The rupture products read back as `rupture_products` computes them, all curves present."""
+    """The rupture products read back as `rupture_products` computes them."""
     assert store.fields is not None
     with ViewStore(store.path) as view:
         got = view.rupture()
@@ -318,8 +309,10 @@ def test_rupture_round_trips(store: Prepared) -> None:
             np.testing.assert_array_equal(
                 getattr(got.segments[name], field.name), getattr(seg, field.name)
             )
-    assert set(got.moment_rate) == set(fmt.MOMENT_RATE_CURVES)
-    # With SW4 rigidity the curves share a finer time grid; compare moments.
+    assert got.moment_rate.shape == got.moment_time_s.shape
+    assert got.moment_rate.sum() * rp.read_rupture(
+        store.fields.path
+    ).dt_s == pytest.approx(got.m0_nm["sw4"], rel=1e-3)
     assert got.m0_nm["generator"] == pytest.approx(expected.m0_nm["generator"])
     assert "sw4" in got.m0_nm
 
@@ -353,7 +346,7 @@ def test_small_preset(
             view.frame_max(), envelope.reshape(len(envelope), -1).max(axis=1), rtol=1e-6
         )
         peak = fmt.compand(magnitude.max(axis=0), view.vref, view.vclip, view.decades)
-        got = view.codes(fmt.PEAK.format(field="mag"), (slice(None),) * 3)
+        got = view.codes(PEAK0, (slice(None),) * 3)
         np.testing.assert_array_equal(got, peak)
     with h5py.File(prepared.path) as file:
         assert file.attrs[fmt.ATTR_TIME_STRIDE] == stride
@@ -378,7 +371,7 @@ def test_small_layout_partial_window() -> None:
 
 
 def test_noise_aware_floor(make_fake_case: FakeFactory, tmp_path: Path) -> None:
-    """The floor is max(vref 10^-4, the ZFP tolerance); floor_decades forces it."""
+    """The floor is max(vref 10^-4, the ZFP tolerance)."""
     case = make_fake_case(zfp="accuracy")
     prepared = run_prepare(case, tmp_path / "z.svs.h5")
     tolerance = 2.0 ** math.floor(math.log2(fake_sw4.ZFP_ACCURACY_M_S))
@@ -388,22 +381,18 @@ def test_noise_aware_floor(make_fake_case: FakeFactory, tmp_path: Path) -> None:
     assert report.floor == pytest.approx(max(report.vref * 1e-4, tolerance), rel=1e-12)
     with h5py.File(prepared.path) as file:
         assert file.attrs[fmt.ATTR_INPUT_TOLERANCE] == tolerance
-        assert file["/vol0/mag"].attrs[fmt.ATTR_DECADES] == report.decades
-    forced = run_prepare(case, tmp_path / "f.svs.h5", floor_decades=2.5)
-    assert forced.report.decades == 2.5
-    with ViewStore(forced.path) as view:
-        assert view.decades == 2.5 and view.input_tolerance == tolerance
-        expanded = view.read(fmt.PEAK.format(field="mag"), (slice(None),) * 3)
-        assert expanded[expanded > 0].min() >= view.vref * 10**-2.5 * (1 - 1e-6)
-    assert validate_store(forced.path) == []
-    with pytest.raises(pp.PrepareError, match="floor_decades"):
-        run_prepare(case, tmp_path / "bad.svs.h5", floor_decades=0.0)
+        assert file[VOL0].attrs[fmt.ATTR_DECADES] == report.decades
+    with ViewStore(prepared.path) as view:
+        assert view.input_tolerance == tolerance
+        expanded = view.read(PEAK0, (slice(None),) * 3)
+        floor = view.vref * 10**-report.decades
+        assert expanded[expanded > 0].min() >= floor * (1 - 1e-6)
 
 
 def test_finer_input_is_decimated(
     make_fake_case: FakeFactory, magnitude: np.ndarray, tmp_path: Path
 ) -> None:
-    """An input finer than finest_spacing_m is decimated to level 0 (§29, §33.2).
+    """An input finer than finest_spacing_m is decimated to level 0.
 
     The fake grid is at 200 m, so asking for 400 m makes it the finer input:
     level 0 keeps every second node of the magnitude low-passed by
@@ -419,7 +408,8 @@ def test_finer_input_is_decimated(
         assert attrs[fmt.ATTR_H_M] == 400.0 and attrs[fmt.ATTR_SOURCE_H_M] == 200.0
         assert list(attrs[fmt.ATTR_SOURCE_FACTORS]) == [2, 2, 2]
         assert tuple(attrs[fmt.ATTR_SHAPE]) == (20, 18, 10)
-        assert handle["/material/vp"].shape == (20, 18, 10)
+        vs0 = fmt.GRIDS_MATERIAL_VS_CODE.format(grid=0, level=0)
+        assert handle[vs0].shape == (20, 18, 10)
         assert handle["/peak/surface_mag"].shape == (20, 18)
     with ViewStore(prepared.path) as view:
         assert view.source_factors == (2, 2, 2)
@@ -434,10 +424,7 @@ def test_finer_input_is_decimated(
                 view.surface_codes(slice(frame, frame + 1))[0],
                 fmt.compand(top, vref, vclip),
             )
-    # 0 keeps the input's spacing, as does a coarser input.
-    kept = run_prepare(case, tmp_path / "k.svs.h5", finest_spacing_m=0.0)
-    with h5py.File(kept.path) as handle:
-        assert list(handle.attrs[fmt.ATTR_SOURCE_FACTORS]) == [1, 1, 1]
+    # A coarser input keeps its spacing.
     assert lay.source_factor(200.0, 200.0) == 1
     assert lay.source_factor(50.0, 200.0) == 4
     assert lay.source_factor(60.0, 200.0) == 4
@@ -456,15 +443,18 @@ def test_curvilinear_input_in_index_space(
     z = analytic.curvilinear_z(x, y, k, nk_top)
     with ViewStore(prepared.path) as view:
         assert view.meta.curvilinear
-        grid = view.grid_surface()
-        assert grid is not None
-        np.testing.assert_allclose(grid[0], -z[..., 0], rtol=1e-6)
         np.testing.assert_allclose(
-            grid[1], z.reshape(-1, analytic.NK).mean(axis=0), rtol=1e-5
+            view.layer_depths(), z.reshape(-1, analytic.NK).mean(axis=0), rtol=1e-5
         )
         assert view.meta.grid.h_m == analytic.H_M
-        assert view.material_plane("vs", Axis.Z, 3) is not None
+        assert view.vs_plane(Axis.Z, 3) is not None
     with h5py.File(prepared.path, "r") as file:
+        np.testing.assert_allclose(
+            file[fmt.GRID_SURFACE_ELEVATION_M][()], -z[..., 0], rtol=1e-6
+        )
+        assert file["/grids/0"].attrs[fmt.ATTR_SURFACE_ELEVATION] == (
+            fmt.GRID_SURFACE_ELEVATION_M
+        )
         weight = file[fmt.GRID_LAYER_WEIGHT][()]
         depth = file[fmt.GRID_LAYER_DEPTH_M][()]
     # The fake grid is linear in k, so z = depth - (e - mean e) w rebuilds it.
@@ -473,27 +463,6 @@ def test_curvilinear_input_in_index_space(
     rebuilt = depth - (e - e.mean())[..., None] * weight
     np.testing.assert_allclose(rebuilt, z, atol=0.05)
     assert validate_store(prepared.path) == []
-
-
-def test_v1_refuses_a_step_declared_as_velocity(
-    make_fake_case: FakeFactory, tmp_path: Path
-) -> None:
-    """V1: a step-like field from a rupture source contradicts velocity."""
-    case = make_fake_case(field="step")
-    with pytest.raises(pp.QuantityCheckError, match="displacement"):
-        run_prepare(case, tmp_path / "bad.svs.h5")
-    assert list(tmp_path.iterdir()) == []
-    forced = run_prepare(case, tmp_path / "forced.svs.h5", force=True)
-    assert any(w.startswith("V1:") for w in forced.report.warnings)
-
-
-def test_v1_is_skipped_on_a_short_record(
-    fake_case: fake_sw4.FakeCase, tmp_path: Path
-) -> None:
-    """Without enough record after the source, V1 is skipped with a warning."""
-    prepared = run_prepare(fake_case, tmp_path / "s.svs.h5", quantity_check_tail_s=10.0)
-    assert prepared.report.quantity_check == {}
-    assert any(w.startswith("V1 skipped") for w in prepared.report.warnings)
 
 
 def test_truncated_inputs_fail_cleanly(
@@ -532,9 +501,6 @@ def test_truncated_inputs_fail_cleanly(
             )
     with pytest.raises(pp.PrepareError, match="50 frames"):
         run_prepare(copy, out)
-    forced = run_prepare(copy, out, force=True)
-    assert any("truncated" in w for w in forced.report.warnings)
-    out.unlink()
     ssi.write_bytes(case.ssi_path.read_bytes()[:5000])
     with pytest.raises(pp.PrepareError, match="Cannot read"):
         run_prepare(copy, out)
@@ -659,16 +625,6 @@ def test_halve_and_clipped() -> None:
     assert lay.clipped((1, 64, 64, 32), (9, 40, 100, 20)) == (1, 40, 64, 20)
 
 
-def test_k_difference_inverts_per_chunk() -> None:
-    """The predictor wraps mod 256, restarts at each chunk along k, and inverts."""
-    rng = np.random.default_rng(1)
-    codes = rng.integers(0, 256, (3, 4, 70), dtype=np.uint8)
-    stored = lay.k_difference(codes, 32)
-    np.testing.assert_array_equal(stored[..., [0, 32, 64]], codes[..., [0, 32, 64]])
-    assert stored[0, 0, 1] == (int(codes[0, 0, 1]) - int(codes[0, 0, 0])) % 256
-    np.testing.assert_array_equal(lay.k_cumsum(stored, 32), codes)
-
-
 def test_layout_json_round_trips() -> None:
     """Layout.to_json and from_json agree; small windows 0.5 s at full depth."""
     layout = lay.Layout.create("small", (401, 451, 77), 0.05)
@@ -678,7 +634,7 @@ def test_layout_json_round_trips() -> None:
         lay.Layout.create("nope", (1, 1, 1), 1.0)
 
 
-# --- DESIGN.md §31: the volume from level 1, Vs as codes ---------------------------
+# --- The volume from level 1, without a slab ------------------------------------
 
 
 @pytest.fixture(scope="session")
@@ -687,44 +643,41 @@ def coded_store(
     fields: fake_rupture.FakeFields,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Prepared:
-    """The default fake case in the §31 form (volume and Vs from level 1, no slab)."""
+    """The default fake case without a slab (volume and Vs from level 1)."""
     out = tmp_path_factory.mktemp("coded") / "case.svs.h5"
-    return run_prepare(
-        fake_case, out, fields=fields, volume_finest_level=1, slab_depth_m=0.0
-    )
+    return run_prepare(fake_case, out, fields=fields, slab_depth_m=0.0)
 
 
 def test_volume_finest_level_layout(coded_store: Prepared, store: Prepared) -> None:
-    """/vol0 and float material are gone; the surface keeps level 0; the store validates."""
-    assert pp.PrepareOptions().volume_finest_level == 1
+    """Level 0 is gone but for the surface; the store validates."""
+    assert pp.VOLUME_FINEST_LEVEL == 1
     report = coded_store.report
     assert report.levels == 2 and report.volume_finest_level == 1
     assert validate_store(coded_store.path) == []
     with h5py.File(coded_store.path, "r") as file:
         assert int(file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 1
-        assert fmt.VOLUME.format(level=0, field="mag") not in file
-        assert file[fmt.VOLUME.format(level=1, field="mag")].shape[1:] == (20, 18, 20)
+        assert VOL0 not in file and PEAK0 not in file
+        assert fmt.ATTR_LEVEL0_NK not in file["/grids/0"].attrs
+        assert file[VOL1].shape[1:] == (20, 18, 20)
         assert file[fmt.SURFACE.format(level=0, field="mag")].shape[1:] == (40, 36)
-        peak = file[fmt.PEAK.format(field="mag")]
+        peak = file[PEAK]
         assert peak.shape == (20, 18, 20)
         assert list(peak.attrs[fmt.ATTR_FACTORS]) == [2, 2, 1]
-        assert file[fmt.SURFACE_PEAK.format(field="mag")].shape == (40, 36)
-        for name in fmt.MATERIAL_NAMES:
-            assert fmt.MATERIAL.format(name=name) not in file
-        assert fmt.MATERIAL_VS_CODE.format(level=0) not in file
-        codes = file[fmt.MATERIAL_VS_CODE.format(level=1)]
+        assert file[SURFACE_PEAK].shape == (40, 36)
+        assert fmt.GRIDS_MATERIAL_VS_CODE.format(grid=0, level=0) not in file
+        codes = file[fmt.GRIDS_MATERIAL_VS_CODE.format(grid=0, level=1)]
         assert codes.dtype == np.uint8 and codes.shape == (20, 18, 20)
         assert file[fmt.MATERIAL_VS_SURFACE_CODE].shape == (40, 36)
-    # The rigidity moment is computed from the volimages, unchanged by the form.
+    # The rigidity moment is computed from the volimages, unchanged by the slab.
     assert report.m0_sw4_nm == store.report.m0_sw4_nm
-    assert report.bytes_by_group["/material"] < store.report.bytes_by_group["/material"]
+    assert report.bytes_by_group["/grids"] < store.report.bytes_by_group["/grids"]
     with ViewStore(coded_store.path) as view:
-        assert view.volume_finest_level == 1
-        assert fmt.VOLUME.format(level=0, field="mag") not in view.coded_paths()
+        assert view.volume_finest_level == 1 and view.level0_layers() == 0
+        assert VOL0 not in view.coded_paths()
 
 
 def test_volume_codes_match_full_store(coded_store: Prepared, store: Prepared) -> None:
-    """Level 1 and every surface level are the same codes as the full store's."""
+    """Level 1 and every surface level are the same codes as the slab store's."""
     with ViewStore(coded_store.path) as new, ViewStore(store.path) as old:
         np.testing.assert_array_equal(new.volume_codes(7, 1), old.volume_codes(7, 1))
         for level in range(2):
@@ -733,36 +686,26 @@ def test_volume_codes_match_full_store(coded_store: Prepared, store: Prepared) -
                 old.surface_codes(slice(0, 5), level),
             )
         # The level-1 peak is the block mean of the level-0 peaks.
-        full = old.read(fmt.PEAK.format(field="mag"), [slice(None)] * 3)
+        full = old.read(PEAK0, [slice(None)] * 3)
         expected = _mean2(_mean2(full, 0), 1)
-        got = new.read(fmt.PEAK.format(field="mag"), [slice(None)] * 3)
+        got = new.read(PEAK, [slice(None)] * 3)
         np.testing.assert_allclose(got, expected, rtol=0.05)
 
 
 def test_vs_codes_round_trip(coded_store: Prepared, store: Prepared) -> None:
-    """Vs codes decode to the float form's Vs within one code, at level 1 and the surface."""
+    """Vs codes are the same with or without a slab, which only adds level 0."""
     with ViewStore(coded_store.path) as new, ViewStore(store.path) as old:
-        attrs, old_attrs = new.material_attrs("vs"), old.material_attrs("vs")
-        assert attrs is not None and old_attrs is not None
-        for key in fmt.MATERIAL_ATTRS:
-            assert attrs[key] == pytest.approx(old_attrs[key], rel=0.02), key
-        step = math.log10(attrs["max"] / attrs["min"]) / 255
+        assert new.vs_attrs() == old.vs_attrs()
         for axis, index in ((Axis.Z, 2), (Axis.X, 7)):
-            got = new.material_plane("vs", axis, index, level=1)
-            want = old.material_plane("vs", axis, index, level=1)
+            got = new.vs_plane(axis, index, level=1)
+            want = old.vs_plane(axis, index, level=1)
             assert got is not None and want is not None
-            assert np.abs(np.log10(got / want)).max() <= 0.51 * step
+            np.testing.assert_array_equal(got, want)
         surface, want = new.surface_vs(), old.surface_vs()
         assert surface is not None and want is not None and surface.shape == (40, 36)
-        assert np.abs(np.log10(surface / want)).max() <= 0.51 * step
-        assert new.material_plane("vs", Axis.Z, 2, level=0) is None
-        assert new.material_plane("vp", Axis.Z, 2) is None
-        assert new.material_plane("rho", Axis.Z, 2) is None
-        vp = new.material_attrs("vp")
-        old_vp = old.material_attrs("vp")
-        assert vp is not None and old_vp is not None
-        assert vp["max"] == pytest.approx(old_vp["max"])
-        assert new.material_attrs("rho") is None
+        np.testing.assert_array_equal(surface, want)
+        assert new.vs_plane(Axis.Z, 2, level=0) is None
+        assert old.vs_plane(Axis.Z, 2, level=0) is not None
 
 
 def test_volume_finest_level_falls_back_on_one_level(
@@ -770,19 +713,15 @@ def test_volume_finest_level_falls_back_on_one_level(
 ) -> None:
     """A single-level grid stores the volume at level 0, with a warning, and Vs codes."""
     got = run_prepare(
-        fake_case,
-        tmp_path / "one.svs.h5",
-        pyramid_max_values=fmt.PYRAMID_MAX_VALUES,
-        volume_finest_level=1,
+        fake_case, tmp_path / "one.svs.h5", pyramid_max_values=fmt.PYRAMID_MAX_VALUES
     )
     assert got.report.levels == 1 and got.report.volume_finest_level == 0
     assert any("volume starts at level 0" in w for w in got.report.warnings)
     assert validate_store(got.path) == []
     with h5py.File(got.path, "r") as file:
         assert int(file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 0
-        assert fmt.VOLUME.format(level=0, field="mag") in file
-        assert fmt.MATERIAL_VS_CODE.format(level=0) in file
-        assert fmt.MATERIAL.format(name="vs") not in file
+        assert file[VOL0].shape[1:] == (analytic.NI, analytic.NJ, analytic.NK)
+        assert fmt.GRIDS_MATERIAL_VS_CODE.format(grid=0, level=0) in file
 
 
 def test_volume_finest_level_rejects_negative() -> None:
@@ -796,8 +735,8 @@ def test_validator_volume_finest_level(coded_store: Prepared, tmp_path: Path) ->
     path = tmp_path / "bad.svs.h5"
     path.write_bytes(coded_store.path.read_bytes())
     with h5py.File(path, "r+") as file:
-        file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL] = 0
-    assert any("/vol0/mag is missing" in p for p in validate_store(path))
+        file["/grids/0"].attrs[fmt.ATTR_VOLUME_FINEST_LEVEL] = 0
+    assert any(f"{VOL0} is missing" in p for p in validate_store(path))
     with h5py.File(path, "r+") as file:
         file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL] = 2
     assert any("volume_finest_level" in p for p in validate_store(path))

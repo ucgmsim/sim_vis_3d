@@ -44,7 +44,7 @@ fn overlays_paint_shapes_deterministically() {
     );
 }
 
-/// R6 (end-to-end review): compass labels sit beyond their arrowheads and inside the
+/// Compass labels sit beyond their arrowheads and inside the
 /// image, whichever way the camera looks.
 #[test]
 fn compass_labels_clear_the_arrowheads_and_stay_inside() {
@@ -75,7 +75,7 @@ fn compass_labels_clear_the_arrowheads_and_stay_inside() {
     }
 }
 
-/// R6: the colour bar says which range each visible thing uses, and a Vs bar appears when
+/// The colour bar says which range each visible thing uses, and a Vs bar appears when
 /// Vs is shown.
 #[test]
 fn colour_bars_name_their_ranges_and_add_vs() {
@@ -114,7 +114,7 @@ fn colour_bars_name_their_ranges_and_add_vs() {
     assert_eq!(colour_bars(&scene, &s).len(), 2);
 }
 
-/// R6: an envelope store (`time_aggregate = "max"`) is labelled with its window.
+/// An envelope store (`time_aggregate = "max"`) is labelled with its window.
 #[test]
 fn envelope_stores_are_labelled() {
     use svs_render::overlay::OverlayExtras;

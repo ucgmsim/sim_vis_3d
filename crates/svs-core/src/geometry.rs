@@ -17,11 +17,11 @@ use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
 /// Metres per kilometre (`geometry.M_PER_KM`).
-pub const M_PER_KM: f64 = 1000.0;
+pub(crate) const M_PER_KM: f64 = 1000.0;
 
 /// A plane's normal axis, in SW4 axes (`geometry.Axis`): `Z` = depth slice (index k),
 /// `X` = east–west section (index i), `Y` = north–south section (index j).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Axis {
     /// SW4 x: an east–west section, fixed i.
@@ -63,7 +63,7 @@ impl Axis {
 
     /// Unit quaternion (x, y, z, w) rotating the plane's local axes to world
     /// (`geometry._PLANE_QUATERNION`): identity; 90° about +X; 120° about (1, 1, 1).
-    pub fn plane_quaternion_xyzw(self) -> [f64; 4] {
+    pub(crate) fn plane_quaternion_xyzw(self) -> [f64; 4] {
         match self {
             Axis::Z => [0.0, 0.0, 0.0, 1.0],
             Axis::X => {
@@ -76,7 +76,7 @@ impl Axis {
 }
 
 /// A slice's user-facing name (`geometry.SliceKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SliceKind {
     /// Depth slice, [`Axis::Z`].
@@ -96,11 +96,6 @@ impl SliceKind {
             SliceKind::Ns => Axis::Y,
         }
     }
-}
-
-/// SW4 positions (m, z down) to world positions (km, Z up): `(y, x, −z) / 1000`.
-pub fn sw4_to_world_km(xyz_m: [f64; 3]) -> [f64; 3] {
-    [xyz_m[1] / M_PER_KM, xyz_m[0] / M_PER_KM, -xyz_m[2] / M_PER_KM]
 }
 
 /// World positions (km, Z up) to SW4 positions (m, z down): `(1000 Y, 1000 X, −1000 Z)`.
@@ -141,7 +136,7 @@ fn check_index(value: usize, extent: usize, what: &str) -> Result<(), CoreError>
 pub const PYRAMID_MIN_NODES: usize = 16;
 /// The coarsest level is the first whose whole volume has at most this many values
 /// (§27.1).
-pub const PYRAMID_MAX_COARSE_VALUES: usize = 2_000_000;
+pub(crate) const PYRAMID_MAX_COARSE_VALUES: usize = 2_000_000;
 
 /// Cumulative per-axis factors of every level of the §27.1 pyramid, level 0 (`[1, 1, 1]`)
 /// first: each level halves every axis whose halved count `ceil(n/2)` stays at least
@@ -181,10 +176,10 @@ pub fn pyramid_factors_with(
 
 /// A node grid (`geometry.NodeGrid`): spacing, origin and shape in SW4 metres.
 ///
-/// R9: the spacing is per axis, because the §27.1 pyramid stops halving an axis below
+/// The spacing is per axis, because the §27.1 pyramid stops halving an axis below
 /// [`PYRAMID_MIN_NODES`] nodes, so a level's factors may differ per axis. Level 0 has
 /// equal entries.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NodeGrid {
     /// Node spacing along (i, j, k) (m).
     pub h_m: [f64; 3],
@@ -236,9 +231,7 @@ impl NodeGrid {
 
     /// Image shape (rows, cols) of an axis plane of this grid (§3 table): `(ni, nj)` for
     /// `Z`, `(nk, nj)` for `X`, `(nk, ni)` for `Y`.
-    ///
-    /// R9: the plane methods act on `self`; for a coarser level, call them on
-    /// [`Self::level_grid`] (Python's `level=L` argument is `level_grid([2^L; 3])`).
+    /// For a coarser level, call it on [`Self::level_grid`].
     pub fn plane_shape(&self, axis: Axis) -> (usize, usize) {
         let [ni, nj, nk] = self.shape;
         match axis {
@@ -336,13 +329,6 @@ impl NodeGrid {
         Ok(self.user_position_km(axis, index))
     }
 
-    /// [`Self::plane_pose`], checked like Python: [`CoreError::OutOfRange`] unless
-    /// `index < n` along `axis`.
-    pub fn try_plane_pose(&self, axis: Axis, index: usize) -> Result<PlanePose, CoreError> {
-        check_index(index, self.shape[axis.index()], "plane index")?;
-        Ok(self.plane_pose(axis, index))
-    }
-
     /// Inverse of [`Self::user_position_km`], with [`Self::plane_index`]'s rounding and
     /// clamp: c = position_km·1000 along the kind's axis.
     pub fn index_from_user(&self, kind: SliceKind, position_km: f64) -> Result<usize, CoreError> {
@@ -392,10 +378,8 @@ impl NodeGrid {
 }
 
 /// SW4's georeference (`geometry.Sw4Georef`), without the CRS conversions.
-///
-/// R0: `crs_to_sw4`/`sw4_to_crs` need PROJ and are used only by Python's `prepare`; the
-/// Rust port has the map and ENU conversions only.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sw4Georef {
     /// Grid azimuth (degrees clockwise from north of SW4 x).
     pub azimuth_deg: f64,
@@ -412,40 +396,12 @@ impl Sw4Georef {
         sin_cos_deg(self.azimuth_deg)
     }
 
-    /// The symmetric, self-inverse component matrix (rows): `[[s, c, 0], [c, −s, 0],
-    /// [0, 0, −1]]` with s, c of the azimuth.
-    pub fn component_matrix(&self) -> [[f64; 3]; 3] {
+    /// Map-grid (e, n, u) to SW4 components: `(e s + n c, e c − n s, −u)` (the matrix is its
+    /// own inverse), unfused, left to right, as `geometry.py`.
+    pub(crate) fn enu_to_sw4(&self, enu: [f64; 3]) -> [f64; 3] {
         let (s, c) = self.sin_cos_az();
-        [[s, c, 0.0], [c, -s, 0.0], [0.0, 0.0, -1.0]]
-    }
-
-    /// SW4 (x, y) m to map-grid (easting, northing) m relative to the origin's (e0, n0):
-    /// `(x s + y c, x c − y s)`.
-    pub fn sw4_to_map(&self, xy_m: [f64; 2]) -> [f64; 2] {
-        let (s, c) = self.sin_cos_az();
-        let [x, y] = xy_m;
-        [x * s + y * c, x * c - y * s]
-    }
-
-    /// Inverse of [`Self::sw4_to_map`] (`(Δe s + Δn c, Δe c − Δn s)`, relative to (e0, n0)).
-    pub fn map_to_sw4(&self, en_m: [f64; 2]) -> [f64; 2] {
-        let (s, c) = self.sin_cos_az();
-        let [de, dn] = en_m;
-        [de * s + dn * c, de * c - dn * s]
-    }
-
-    /// SW4 components (x, y, z down) to map-grid (e, n, u) (§3; symmetric, own inverse):
-    /// `(x s + y c, x c − y s, −z)`, unfused, left to right, as `geometry.py`.
-    /// Non-finite inputs follow IEEE rules (at azimuth 0, `inf · sin = inf · 0 = NaN`).
-    pub fn to_enu(&self, xyz: [f64; 3]) -> [f64; 3] {
-        let (s, c) = self.sin_cos_az();
-        rotate(xyz, s, c)
-    }
-
-    /// Map-grid (e, n, u) to SW4 components (the same matrix: it is its own inverse).
-    pub fn from_enu(&self, enu: [f64; 3]) -> [f64; 3] {
-        let (s, c) = self.sin_cos_az();
-        rotate(enu, s, c)
+        let [x, y, z] = enu;
+        [x * s + y * c, x * c - y * s, -z]
     }
 }
 
@@ -455,16 +411,9 @@ pub(crate) fn sin_cos_deg(deg: f64) -> (f64, f64) {
     (fmath::sin(az), fmath::cos(az))
 }
 
-/// `geometry.Sw4Georef._rotate`, unfused.
-fn rotate(v: [f64; 3], s: f64, c: f64) -> [f64; 3] {
-    let [x, y, z] = v;
-    [x * s + y * c, x * c - y * s, -z]
-}
-
 /// Where a plane image sits in the world (`geometry.PlanePose`).
 ///
-/// WP-R1 added `axis_x`, `axis_y` and `normal` (exact unit vectors; Python's
-/// `_PLANE_AXES`), so callers need not recover them from the quaternion with rounding.
+/// `axis_x`, `axis_y` and `normal` are exact unit vectors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanePose {
     /// Rotation from local (x, y, z = x × y) to world.
@@ -474,7 +423,7 @@ pub struct PlanePose {
     /// Quad corner: origin − cell/2·(lx + ly) (km).
     pub corner_km: DVec3,
     /// Pixel size (km) along local x (columns) and y (rows), h / 1000 of those grid
-    /// axes. R9: two entries since a pyramid level may be anisotropic; equal at level 0.
+    /// axes. A pyramid level may be anisotropic; equal at level 0.
     pub cell_km: [f64; 2],
     /// Image width (cols) and height (rows).
     pub size: [usize; 2],
@@ -485,95 +434,6 @@ pub struct PlanePose {
     /// World direction of local z = x × y (`geometry.PlanePose.normal_km`): +Z for a depth
     /// slice, **−Y** for an east–west section, +X for a north–south section.
     pub normal: DVec3,
-}
-
-impl PlanePose {
-    /// World position (km) of the centre of pixel (row, col):
-    /// `origin + (col·cell)·lx + (row·cell)·ly`, per component, left to right.
-    pub fn pixel_world_km(&self, row: f64, col: f64) -> DVec3 {
-        let c = col * self.cell_km[0];
-        let r = row * self.cell_km[1];
-        let o = self.origin_km.to_array();
-        let lx = self.axis_x.to_array();
-        let ly = self.axis_y.to_array();
-        DVec3::new(
-            o[0] + c * lx[0] + r * ly[0],
-            o[1] + c * lx[1] + r * ly[1],
-            o[2] + c * lx[2] + r * ly[2],
-        )
-    }
-
-    /// Rotation matrix rows (columns are local x, y, z in world), exact
-    /// (`geometry.PlanePose.rotation`).
-    pub fn rotation_rows(&self) -> [[f64; 3]; 3] {
-        let (x, y, z) = (self.axis_x, self.axis_y, self.normal);
-        [[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]]
-    }
-}
-
-/// An oblique plane (§3 "Oblique slices"): strike φ clockwise from world +Y, dip δ,
-/// through a point. Local x = strike, local y = up-dip, normal = d × s.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct ObliquePlane {
-    /// A point on the plane, world km.
-    pub point_km: [f64; 3],
-    /// Strike (degrees clockwise from world +Y).
-    pub strike_deg: f64,
-    /// Dip (degrees, 0..=90).
-    pub dip_deg: f64,
-}
-
-impl ObliquePlane {
-    /// (local x = strike vector s, local y = −down-dip, normal n), unit vectors in world km:
-    /// s = (sin φ, cos φ, 0), d = (cos δ cos φ, −cos δ sin φ, −sin δ),
-    /// n = d × s = (sin δ cos φ, −sin δ sin φ, cos δ). With δ = 90°, φ = 0 these are the
-    /// N–S section's axes; with φ = 90°, the E–W section's (normal −Y), up to rounding of
-    /// cos 90° ≈ 6e−17.
-    pub fn axes(&self) -> [DVec3; 3] {
-        let (sp, cp) = sin_cos_deg(self.strike_deg);
-        let (sd, cd) = sin_cos_deg(self.dip_deg);
-        let s = DVec3::new(sp, cp, 0.0);
-        let up_dip = DVec3::new(-(cd * cp), cd * sp, sd);
-        let n = DVec3::new(sd * cp, -(sd * sp), cd);
-        [s, up_dip, n]
-    }
-
-    /// Checks the plane: finite point and angles, dip in [0, 90].
-    pub fn validate(&self) -> Result<(), CoreError> {
-        if !(self.point_km.iter().all(|v| v.is_finite())
-            && self.strike_deg.is_finite()
-            && self.dip_deg.is_finite())
-        {
-            return Err(CoreError::NonFinite("oblique plane"));
-        }
-        if !(0.0..=90.0).contains(&self.dip_deg) {
-            return Err(CoreError::Domain(format!(
-                "dip must be in [0, 90] degrees, not {}",
-                self.dip_deg
-            )));
-        }
-        Ok(())
-    }
-}
-
-/// A plane to sample: an axis plane at a node index of some level, or an oblique plane.
-///
-/// R0: §10.4's `plane_image` takes a `PlaneSpec` that the design never defines. It lives
-/// here (not in svs-session) because svs-store, which does not depend on the session,
-/// needs it. The index is a level-0 index; `plane_image`'s `level` argument picks the
-/// level sampled.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum PlaneSpec {
-    /// The axis plane normal to `axis` at level-0 node `index`.
-    Axis {
-        /// Normal axis.
-        axis: Axis,
-        /// Level-0 node index along `axis`.
-        index: u32,
-    },
-    /// An oblique plane.
-    Oblique(ObliquePlane),
 }
 
 #[cfg(test)]
@@ -625,28 +485,6 @@ mod tests {
         assert_eq!(p.plane_pose(Axis::X, 0).cell_km, [0.8, 0.4]);
         assert_eq!(p.plane_pose(Axis::Z, 0).cell_km, [0.8, 0.8]);
         assert_eq!(p.plane_pose(Axis::Y, 0).cell_km, [0.8, 0.4]);
-    }
-
-    #[test]
-    fn oblique_axes_reduce_to_sections() {
-        let ns = ObliquePlane { point_km: [0.0; 3], strike_deg: 0.0, dip_deg: 90.0 }.axes();
-        let ew = ObliquePlane { point_km: [0.0; 3], strike_deg: 90.0, dip_deg: 90.0 }.axes();
-        for (got, want) in ns.iter().zip(Axis::Y.plane_axes()) {
-            assert!((*got - DVec3::from_array(want)).length() < 1e-15, "{got} {want:?}");
-        }
-        for (got, want) in ew.iter().zip(Axis::X.plane_axes()) {
-            assert!((*got - DVec3::from_array(want)).length() < 1e-15, "{got} {want:?}");
-        }
-        // Right-handed: n = x × y, all unit.
-        let p = ObliquePlane { point_km: [1.0, 2.0, -3.0], strike_deg: 59.0, dip_deg: 37.0 };
-        let [x, y, n] = p.axes();
-        assert!((x.cross(y) - n).length() < 1e-15);
-        for v in [x, y, n] {
-            assert!((v.length() - 1.0).abs() < 1e-15);
-        }
-        assert!(p.validate().is_ok());
-        assert!(ObliquePlane { dip_deg: 91.0, ..p }.validate().is_err());
-        assert!(ObliquePlane { strike_deg: f64::NAN, ..p }.validate().is_err());
     }
 
     #[test]

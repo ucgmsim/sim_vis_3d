@@ -1,17 +1,17 @@
-"""Golden test vectors from the Python reference, for the Rust port (DESIGN.md §18.1).
+"""Golden test vectors from the Python reference, for the Rust viewer.
 
-``uv run python -m sim_vis_3d.golden --out testdata/golden`` writes three JSON
+``uv run python -m sim_vis_3d.golden --out testdata/golden`` writes four JSON
 files, deterministically (seeded, no timestamps), and CI checks that the
 checked-in files equal a fresh run byte for byte:
 
 - ``geometry.json``: `sim_vis_3d.geometry` on three grids at levels 0-3 (node
   positions, plane poses, pixel and node indices, plane indices including
-  exact half-way points and out-of-range values, user positions), component
-  rotations, and the map and CRS transforms;
+  exact half-way points and out-of-range values, user positions), and the map
+  and CRS transforms;
 - ``colour.json``: `sim_vis_3d.colour`'s normalisers for every display kind
-  and scale on 500 values each, the LUT index rule, masking, display scalars
-  at two azimuths, and the Vs and slip normalisers;
-- ``luts.json``: the four colour tables;
+  and scale on 500 values each, the LUT index rule, masking, and the Vs and
+  slip normalisers;
+- ``luts.json``: the three colour tables;
 - ``companding.json``: the store's 8-bit log companding
   (`sim_vis_3d.store.format.compand` and `~sim_vis_3d.store.format.expand`)
   for three parameter sets: codes of special and spread values, values near
@@ -30,11 +30,8 @@ the bit pattern as ``"0x"`` and 16 (binary64) or 8 (binary32) lower-case hex
 digits; it is authoritative. A float32 result's decimal is its value widened
 to binary64.
 
-**Self-checks.** `Sw4Georef.to_enu` evaluates the documented formula
-elementwise without fused multiply-adds (``v_e = v_x sin(az) + v_y cos(az)``
-and so on, left to right), and the generator checks its result against that
-formula bit for bit. Normaliser intermediates ``s64`` are recomputed with the C library's ``log10`` and
-``asinh`` (Python's `math`) and checked bit for bit against `Normaliser`'s
+**Self-checks.** Normaliser intermediates ``s64`` are recomputed with the C
+library's ``log10`` (Python's `math`) and checked bit for bit against `Normaliser`'s
 float32 output, so a NumPy build with non-libm SIMD kernels fails loudly
 rather than writing machine-specific vectors.
 """
@@ -101,25 +98,14 @@ AZIMUTHS: Final = (359.76569985, 30.0)
 """Azimuths of the colour and CRS vectors: the real case's and a 30 degree
 one (the fixtures'), where sin and cos are both far from 0 and 1."""
 
-ENU_AZIMUTHS: Final = (0.0, 30.0, 359.76569985)
-"""Azimuths of the component-rotation vectors."""
-
 CRS_INPUT: Final = "EPSG:2193"
 """The CRS of the CRS-transform vectors: NZTM, as rupture fields files use."""
 
 DISPLAY_ATTRS: Final[Mapping[str, float]] = {
-    "hmag_vmax": 0.0731,
     "mag_vmax": 0.0912,
-    "up_vmax": 0.0417,
-    "east_vmax": 0.0583,
-    "north_vmax": 0.0649,
-    "peak_hmag_vmax": 0.168,
-    "surface_hmag_vmax": 0.121,
+    "peak_mag_vmax": 0.168,
     "surface_mag_vmax": 0.137,
-    "surface_up_vmax": 0.0533,
-    "surface_east_vmax": 0.0897,
-    "surface_north_vmax": 0.0991,
-    "surface_peak_hmag_vmax": 0.204,
+    "surface_peak_mag_vmax": 0.204,
 }
 """A store's ``/display`` attributes, invented for the vectors (m/s)."""
 
@@ -619,58 +605,6 @@ def _grid_section(name: str, grid: NodeGrid, number: int) -> dict[str, Any]:
     return {"name": name, "grid": _grid_dict(grid), "levels": levels}
 
 
-def _enu_formula(v: Sequence[float], s: float, c: float) -> list[float]:
-    """The documented rotation, unfused, left to right (its own inverse)."""
-    x, y, z = (float(a) for a in v)
-    return [x * s + y * c, x * c - y * s, -z]
-
-
-def _enu_vectors(rng: np.random.Generator) -> list[list[float]]:
-    """20 component vectors: axes, signed zeros, large, small, random."""
-    vectors = [
-        [1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, 0.0, 1.0],
-        [1.0, 2.0, 3.0],
-        [-0.0, -0.0, -0.0],
-        [0.0, -0.0, 0.0],
-        [1e300, -1e300, 1e-300],
-        [5e-324, -5e-324, 2.2250738585072014e-308],
-        [0.1, 0.2, 0.3],
-        [-0.017, 0.0042, -0.0031],
-        [math.inf, 1.0, -0.0],
-        [math.nan, 2.0, 3.0],
-    ]
-    while len(vectors) < 20:
-        vectors.append([float(a) for a in rng.standard_normal(3) * 0.05])
-    return vectors
-
-
-def _georef_section(georef: Sw4Georef, rng: np.random.Generator) -> dict[str, Any]:
-    """Component rotations, and the map and CRS transforms if requested."""
-    az = math.radians(georef.azimuth_deg)
-    s, c = math.sin(az), math.cos(az)
-    enu = []
-    for v in _enu_vectors(rng):
-        result = georef.to_enu(v)
-        bits = [f64_bits(a) for a in result]
-        expected = [f64_bits(a) for a in _enu_formula(v, s, c)]
-        if bits != expected or [f64_bits(a) for a in georef.from_enu(v)] != bits:
-            raise RuntimeError(  # pragma: no cover (a generator self-check)
-                f"to_enu({v}) = {result} is not the documented formula."
-            )
-        enu.append({"v": _floats(v), "to_enu": _floats(result), "to_enu_bits": bits})
-    return {
-        "azimuth_deg": encode_float(georef.azimuth_deg),
-        "sin_az": encode_float(s),
-        "cos_az": encode_float(c),
-        "component_matrix": [
-            _floats(row) for row in ((s, c, 0.0), (c, -s, 0.0), (0.0, 0.0, -1.0))
-        ],
-        "enu": enu,
-    }
-
-
 def _crs_section(georef: Sw4Georef, rng: np.random.Generator) -> dict[str, Any]:
     """Map-frame and CRS transforms at 10 points each."""
     wkt = CRS.from_user_input(CRS_INPUT).to_wkt()
@@ -753,14 +687,6 @@ GEOMETRY_DESCRIPTION: Final = {
     "grids[].levels[].index_from_user[]": "index_from_user(grid, kind, "
     "position_km, L): c = position_km x 1000, then as plane_index; cases as "
     "there.",
-    "georefs[]": "Component rotation at each azimuth: sin_az and cos_az of "
-    "radians(azimuth_deg) = azimuth_deg x (pi / 180), the symmetric "
-    "self-inverse component_matrix (rows), and enu[]: v (SW4 x, y, z) and "
-    "to_enu = Sw4Georef.to_enu(v) = (x sin + y cos, x cos - y sin, -z), "
-    "evaluated in binary64 left to right without fused multiply-add, so a port "
-    "matches it bit for bit (to_enu_bits); non-finite inputs follow IEEE rules "
-    "(at azimuth 0, inf x sin = inf x 0 = NaN). from_enu of the same v is the "
-    "same numbers (the matrix is its own inverse).",
     "crs[]": "Map and CRS transforms of the real case's georeference at two "
     "azimuths: projection (PROJ string), map_origin_m (grid lon, lat projected "
     "from NAD83), crs_to_sw4 (NZTM east, north m to SW4 x, y), sw4_to_map, "
@@ -780,12 +706,6 @@ def geometry_vectors() -> dict[str, Any]:
         ``description`` field.
     """
     real = Sw4Georef.from_grid_command(REAL_GRID_COMMAND)
-    georefs = [
-        _georef_section(
-            Sw4Georef(real.lon, real.lat, azimuth, real.projection), _rng(2, n)
-        )
-        for n, azimuth in enumerate(ENU_AZIMUTHS)
-    ]
     crs = [
         _crs_section(
             Sw4Georef(real.lon, real.lat, azimuth, real.projection), _rng(3, n)
@@ -801,7 +721,6 @@ def geometry_vectors() -> dict[str, Any]:
         "grids": [
             _grid_section(name, grid, n) for n, (name, grid) in enumerate(GRIDS.items())
         ],
-        "georefs": georefs,
         "crs": crs,
     }
 
@@ -824,11 +743,6 @@ def _s64(norm: colour.Normaliser, v: float) -> float:
             else:
                 ratio = v / norm.vmax
                 s = 1.0 + (math.log10(ratio) if ratio > 0 else -math.inf) / norm.decades
-        case colour.Scale.ASINH:
-            v0 = norm.vmin
-            s = math.asinh(v / v0) / math.asinh(norm.vmax / v0)
-    if norm.signed:
-        s = 0.5 + 0.5 * s
     return s if math.isnan(s) else min(max(s, 0.0), 1.0)
 
 
@@ -903,7 +817,7 @@ def _colour_cases(
         if f32_bits(np.float32(s64)) != f32_bits(s):
             raise RuntimeError(  # pragma: no cover (a generator self-check)
                 f"Normaliser({value!r}) = {s!r}, but the C library gives {s64!r}: "
-                "this NumPy does not use the C library's log10/asinh."
+                "this NumPy does not use the C library's log10."
             )
         cases.append(
             {
@@ -926,7 +840,6 @@ def _normaliser_dict(norm: colour.Normaliser) -> dict[str, Any]:
         "scale": norm.scale.value,
         "vmax": encode_float(norm.vmax),
         "decades": encode_float(norm.decades),
-        "signed": norm.signed,
         "vmin": encode_float(norm.vmin),
     }
 
@@ -937,8 +850,6 @@ def _normalisers() -> list[dict[str, Any]]:
     for n, kind in enumerate(colour.DisplayKind):
         spec = colour.DISPLAY_SPECS[kind]
         for scale in colour.Scale:
-            if spec.signed and scale is colour.Scale.LOG:
-                continue
             norm = colour.normaliser_for(kind, DISPLAY_ATTRS, scale=scale)
             lut = colour.LUTS[spec.lut]
             values = _values(norm, _rng(4, n, list(colour.Scale).index(scale)))
@@ -1023,82 +934,6 @@ def _mask_cases() -> list[dict[str, Any]]:
     ]
 
 
-def _triples(rng: np.random.Generator) -> list[list[float]]:
-    """100 component triples (m/s), specials first."""
-    triples = [
-        [0.0, 0.0, 0.0],
-        [-0.0, -0.0, -0.0],
-        [0.0, -0.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, 0.0, 1.0],
-        [3e38, 3e38, 3e38],
-        [1e-40, -1e-40, 1e-40],
-        [1e-46, 1e-46, -1e-46],
-        [1.0 + 2.0**-24, 0.0, 1.0 + 3 * 2.0**-24],
-        [1e200, 1e200, 0.0],
-        [math.nan, 0.01, -0.02],
-        [math.inf, math.nan, 0.0],
-        [-math.inf, 0.0, math.inf],
-        [0.1, 0.2, 0.3],
-        [-0.168, 0.0042, 0.0961],
-    ]
-    while len(triples) < 100:
-        scale = 10.0 ** rng.uniform(-6.0, 0.0)
-        triple = rng.standard_normal(3) * scale
-        if len(triples) % 2:
-            triple = triple.astype(np.float32).astype(np.float64)
-        triples.append([float(a) for a in triple])
-    return triples
-
-
-def _display_scalars() -> list[dict[str, Any]]:
-    """`display_scalar` of every computed kind on 100 triples at two azimuths."""
-    kinds = [k for k in colour.DisplayKind if k is not colour.DisplayKind.PEAK_HMAG]
-    triples = _triples(_rng(5))
-    blocks = []
-    for azimuth in AZIMUTHS:
-        az = math.radians(azimuth)
-        sin_az, cos_az = math.sin(az), math.cos(az)
-        cases = []
-        for triple in triples:
-            x, y, z = triple
-            entry: dict[str, Any] = {
-                "xyz": _floats(triple),
-                "xyz_bits": [f64_bits(a) for a in triple],
-            }
-            for kind in kinds:
-                picked = [
-                    triple["xyz".index(c.value)] for c in colour.components_for(kind)
-                ]
-                value = colour.display_scalar(kind, picked, azimuth)
-                formula = {
-                    colour.DisplayKind.MAG: math.sqrt(x * x + y * y + z * z),
-                    colour.DisplayKind.UP: -z,
-                    colour.DisplayKind.EAST: x * sin_az + y * cos_az,
-                    colour.DisplayKind.NORTH: x * cos_az - y * sin_az,
-                }.get(kind)
-                if formula is not None and f32_bits(np.float32(formula)) != f32_bits(
-                    value
-                ):
-                    raise RuntimeError(  # pragma: no cover (a generator self-check)
-                        f"display_scalar({kind}, {triple}) = {value!r}, formula "
-                        f"{formula!r}."
-                    )
-                entry[kind.value] = encode_float(float(value))
-                entry[f"{kind.value}_bits"] = f32_bits(value)
-            cases.append(entry)
-        blocks.append(
-            {
-                "azimuth_deg": encode_float(azimuth),
-                "sin_az": encode_float(sin_az),
-                "cos_az": encode_float(cos_az),
-                "cases": cases,
-            }
-        )
-    return blocks
-
-
 def _vs_and_slip() -> dict[str, Any]:
     """The Vs and slip normalisers on 50 values each."""
     vs = []
@@ -1159,24 +994,20 @@ COLOUR_DESCRIPTION: Final = {
     "conventions": "How floats, non-finite values, bit patterns and errors "
     "are encoded.",
     "constants": "lut_size (256), masked_rgb (sRGB of masked or non-finite "
-    "values), default_decades, and display_specs: per kind its components "
-    "(SW4, in the order display_scalar takes them), default scale, signed, "
+    "values), default_decades, and display_specs: per kind its default scale, "
     "LUT name and label.",
     "display_attrs": "The /display attributes the normalisers are built from "
     "(invented values, m/s).",
     "normaliser_for[]": "normaliser_for(kind, display_attrs, surface) with the "
-    "kind's default scale: scale, vmax, decades, signed, vmin = vmax x "
-    "10^-decades (also the asinh v0).",
-    "normalisers[]": "One block per display kind and allowed scale (log is "
-    "unsigned only): kind, lut, default_scale (whether this is the kind's "
+    "kind's default scale: scale, vmax, decades, vmin = vmax x 10^-decades.",
+    "normalisers[]": "One block per display kind and scale: kind, lut, default_scale (whether this is the kind's "
     "default), normaliser (parameters), and 500 cases.",
     "normalisers[].cases[]": "tag (why the value is there: zero, "
     "negative_zero, vmax, v0, sub_floor (below the log floor), huge, "
     "f32_overflow, infinity, nan, random, random_f32 (a float32 value)...), v "
     "and v_bits (the binary64 input), s64 (the binary64 result after the "
     "formula and the clamp to [0, 1], before the cast: linear s = v / vmax; log "
-    "s = 1 + log10(v / vmax) / decades, 0 for v <= 0; asinh s = asinh(v / v0) / "
-    "asinh(vmax / v0); signed s = 0.5 + 0.5 s; NaN stays NaN), s and s_bits "
+    "s = 1 + log10(v / vmax) / decades, 0 for v <= 0; NaN stays NaN), s and s_bits "
     "(float32(s64): the normaliser's output), index (lut_index of s widened to "
     "binary64) and rgb (to_rgb: lut[index], or masked_rgb where s is NaN).",
     "lut_index[]": "lut_index(s) = floor(clamp(s, 0, 1) x 255 + 0.5) in "
@@ -1186,15 +1017,9 @@ COLOUR_DESCRIPTION: Final = {
     "float32, as the shader and the pipeline see it.",
     "masking[]": "to_rgb(s, lut, mask): masked_rgb where mask is true or s is "
     "not finite, else lut[lut_index(s)].",
-    "display_scalars[]": "display_scalar at each azimuth (sin_az, cos_az of "
-    "azimuth_deg x pi / 180): per case, xyz (SW4 components, m/s) and per kind "
-    "the float32 result and its bits: hmag = hypot(x, y) (C library hypot, "
-    "not x^2 + y^2 under a square root), mag = sqrt(x^2 + y^2 + z^2), up = -z, "
-    "east = x sin + y cos, north = x cos - y sin, each in binary64 unfused and "
-    "cast to float32 (rounding to nearest even; overflow to infinity).",
     "vs[]": "vs_normaliser(p1, p99): log scale, vmax = p99, decades = log10(p99 "
     "/ p1); cases as normalisers[].cases with the vs LUT.",
-    "slip": "slip_normaliser(slip_max_m): unsigned linear over [0, "
+    "slip": "slip_normaliser(slip_max_m): linear over [0, "
     "slip_max_m]; cases as normalisers[].cases with the slip LUT.",
 }
 """Field descriptions of colour.json."""
@@ -1211,9 +1036,7 @@ def colour_vectors() -> dict[str, Any]:
     """
     specs = {
         kind.value: {
-            "components": [c.value for c in spec.components],
             "scale": spec.scale.value,
-            "signed": spec.signed,
             "lut": spec.lut,
             "label": spec.label,
         }
@@ -1236,7 +1059,6 @@ def colour_vectors() -> dict[str, Any]:
         "normalisers": _normalisers(),
         "lut_index": _lut_index_cases(),
         "masking": _mask_cases(),
-        "display_scalars": _display_scalars(),
         **_vs_and_slip(),
     }
 
@@ -1247,7 +1069,7 @@ def lut_vectors() -> dict[str, Any]:
     Returns
     -------
     dict[str, Any]
-        The four colour tables of `colour.LUTS`.
+        The colour tables of `colour.LUTS`.
     """
     return {
         "golden_version": GOLDEN_VERSION,
@@ -1312,7 +1134,7 @@ COMPANDING_DESCRIPTION: Final = {
     "0..255: binary64 value and value_bits, and the value cast to binary32 "
     "(value_f32, value_f32_bits). Code 0 decodes to 0.",
     "decades_sets[]": "As sets[], with a non-integer decades (the store's "
-    "noise-aware floor, DESIGN.md §30.3): each set has its own decades (with "
+    "noise-aware floor): each set has its own decades (with "
     "decades_bits; binary64 log10(vref / tolerance) from "
     "format.effective_decades) and input_tolerance, used in place of "
     "constants.decades for lo, span, the floor, compand and expand.",

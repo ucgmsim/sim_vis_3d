@@ -10,8 +10,8 @@ svs view  [STORE] [--synthetic] [--size 1600x1000] [--no-api] [--port 0] [--bind
 svs serve [STORE] [--synthetic] [--size 1600x1000]            [--port 7878] [--bind 127.0.0.1] [--token T] [--state FILE]
 ```
 
-`--size` is also the default screenshot size. `--state` takes a saved view or a `GET /state`
-body. `svs view` picks a free port by default, `svs serve` uses 7878.
+`--size` is also the default screenshot size. `--state` takes a `ViewState` JSON, the body
+of `GET /state`. `svs view` picks a free port by default, `svs serve` uses 7878.
 
 ## What you see
 
@@ -30,9 +30,9 @@ coarse volume stands in. On curvilinear stores the surface and faces follow the 
 | Left-drag on a slice | move the slice along its normal (and select it) |
 | Shift + drag, or drag with another button | pan |
 | Wheel or pinch | zoom towards the pointer |
-| Left-click on a face or slice | drop a pick marker (position label); a town or station marker shows its name |
+| Left-click on a town or station marker | show its name |
 | Shift + left-click on a face | add a slice through that point, parallel to the face |
-| Double-click on a face | reset that face's cut; double-click a fresh pick to remove it |
+| Double-click on a face | reset that face's cut |
 | Click or drag in the moment-rate plot | go to that time |
 
 Hovering shows a read-out next to the pointer (face and position, or a place name).
@@ -48,7 +48,7 @@ Hovering shows a read-out next to the pointer (face and position, or a place nam
 | `1` / `2` / `3` | horizontal view along grid north / along grid east / straight down |
 | `f` | frame all |
 | `r` | reset cuts |
-| Delete | remove the selected slice or pick |
+| Delete | remove the selected slice |
 | Escape | clear the selection |
 
 Keys are ignored while a text field has focus.
@@ -60,13 +60,13 @@ Keys are ignored while a text field has focus.
   the last message (for example a clicked place name).
 - **Layers:** wavefield, Vs overlay (both ticked: wave over Vs with a wave-opacity slider;
   neither on a curvilinear store: bare relief), relief shading, and toggles for rupture,
-  hypocentre, isochrones, surface, box, picks, compass, colour bar, labels.
+  hypocentre, isochrones, surface, box, compass, colour bar, labels.
 - **Context** (stores with context): towns, stations, lakes, coast, rivers, roads, basins,
   grid outlines, label density.
 - **Display:** vmax (m/s, log slider), decades shown below vmax (0.5–6), "surface own
   range", reset display.
 - **Cuts:** the position of each of the six faces in km (drag the number), reset cuts.
-- **Slices:** visibility, name, position in km, remove. **Picks:** list, remove, clear.
+- **Slices:** visibility, name, position in km, remove.
 - **Camera:** default, map, along N, along E, down, frame all, vertical exaggeration (0.5–20).
 - **Status:** the resolution note ("volume 400 m, surface 200 m"), the level per plane
   (`L1` shown; `L2→L1` coarser shown while L1 loads), decode/upload/render milliseconds,
@@ -87,9 +87,7 @@ Keys are ignored while a text field has focus.
   `{"adapter":"NVIDIA GeForce RTX 2060","discovery":"/run/user/1000/sim-vis-3d/session-….json","token":"…","url":"http://127.0.0.1:32867/api/v1"}`.
 - Routes: `GET /health`, `/info` (store summary), `/state` (view, revision), `/status`
   (residency, frame statistics), `/wait` (until the current revision is ready),
-  `/moment-rate`, `/events`, `/api-schema`; `POST /commands`, `/screenshot`.
-  `svs api-schema` prints the JSON Schema of every type.
-- `svs mcp [--url URL | --spawn STORE]` wraps the API as an MCP stdio server (not tested here).
+  `/moment-rate`; `POST /commands`, `/screenshot`.
 
 `svs ctl` uses the newest live discovery file unless `--url`/`--token` or `--discovery FILE`
 are given. Add `--wait` to a command verb to return only once the new state is drawn, and
@@ -114,5 +112,5 @@ svs ctl status                       # levels shown, decode ms, memory
 svs ctl wait-ready
 ```
 
-`svs ctl cmd` takes one command, a list, or a full request body; the command set is in
-`svs api-schema` (DESIGN.md §12.2 and §13.2 describe it, with Part IV changes).
+`svs ctl cmd` takes one command, a list, or a full request body; the command set is the
+`Command` enum of `crates/svs-session/src/command.rs` (DESIGN.md §6.3).

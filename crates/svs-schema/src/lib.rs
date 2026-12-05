@@ -1,12 +1,12 @@
 //! Store-format constants generated from `schema/svs-format.json` (DESIGN.md §4.4).
 //!
-//! `format.py` is the single human-edited source of the store contract; WP-S turns it into
+//! `format.py` is the single human-edited source of the store contract; the Python package turns it into
 //! the schema JSON and `build.rs` turns that into this crate: the accepted format versions,
-//! the enums ([`Field`], [`DisplayKind`], [`LutName`], [`MomentCurve`]),
+//! the enums ([`Field`], [`DisplayKind`], [`LutName`]),
 //! attribute tables, and every dataset path template as a constant plus a typed fill
 //! function in [`paths`]. `svs-store` must use only these (no hand-written `"/..."` paths).
 //!
-//! Owner: WP-R1. R0 wrote the generator; see `build.rs` for which JSON keys it relies on.
+//! See `build.rs` for which JSON keys the generator relies on.
 
 use core::fmt;
 
@@ -100,11 +100,10 @@ mod tests {
     fn generated_tables_are_consistent() {
         assert!(FORMAT_VERSIONS.contains(&FORMAT_VERSION));
         assert_eq!("peak_mag".parse::<DisplayKind>().unwrap(), DisplayKind::PeakMag);
-        assert_eq!(MomentCurve::Sw4MuPrefiltered.to_string(), "sw4_mu_prefiltered");
-        assert_eq!(paths::volume(2, Field::Mag), "/vol2/mag");
+        assert_eq!(paths::grids_volume(1, 2, Field::Mag), "/grids/1/vol2/mag");
         assert_eq!(paths::time_frame_s(), "/time/frame_s");
-        let filled = paths::VOLUME.fill_with(|p| Some(p.to_uppercase())).unwrap();
-        assert_eq!(filled, "/volLEVEL/FIELD");
-        assert!(DATASETS.iter().any(|d| d.constant == "VOLUME" && d.dtype == "|u1"));
+        let filled = paths::GRIDS_VOLUME.fill_with(|p| Some(p.to_uppercase())).unwrap();
+        assert_eq!(filled, "/grids/GRID/volLEVEL/FIELD");
+        assert!(DATASETS.iter().any(|d| d.constant == "GRIDS_VOLUME" && d.dtype == "|u1"));
     }
 }

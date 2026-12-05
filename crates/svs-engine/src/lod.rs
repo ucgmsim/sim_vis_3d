@@ -57,16 +57,15 @@ pub fn pixel_km_at_nearest(camera: &Camera, viewport: [u32; 2], world_km: &[DVec
 /// §27.4: the coarsest level with at least one texel per screen pixel at the plane's
 /// nearest visible point — every in-plane spacing of the level (vertical spacing times the
 /// exaggeration) is at most one pixel — or level 0 if none is that fine. `None` when the
-/// plane is outside the view. `axis` is the plane's normal (`None` for an oblique plane,
-/// which uses all three spacings).
+/// plane is outside the view. `axis` is the plane's normal.
 ///
-/// R5: foreshortening is ignored (the pixel footprint is taken as isotropic), which errs
+/// Foreshortening is ignored (the pixel footprint is taken as isotropic), which errs
 /// towards the finer level.
 pub fn select_level(
     camera: &Camera,
     viewport: [u32; 2],
     world_km: &[DVec3],
-    axis: Option<Axis>,
+    axis: Axis,
     levels: &[LevelInfo],
 ) -> Option<u8> {
     let px_km = pixel_km_at_nearest(camera, viewport, world_km)?;
@@ -74,14 +73,9 @@ pub fn select_level(
 }
 
 /// The level choice of [`select_level`] for a known pixel footprint (km).
-pub fn level_for_pixel(
-    px_km: f64,
-    exaggeration: f64,
-    axis: Option<Axis>,
-    levels: &[LevelInfo],
-) -> u8 {
+pub fn level_for_pixel(px_km: f64, exaggeration: f64, axis: Axis, levels: &[LevelInfo]) -> u8 {
     let fits = |l: &LevelInfo| {
-        (0..3).filter(|&b| Some(b) != axis.map(Axis::index)).all(|b| {
+        (0..3).filter(|&b| b != axis.index()).all(|b| {
             let s = if b == 2 { exaggeration } else { 1.0 };
             l.h_m[b] / 1000.0 * s <= px_km * (1.0 + 1e-9)
         })
@@ -95,7 +89,7 @@ pub fn coarser(level: u8, n_levels: usize) -> u8 {
     (level + 1).min(n_levels.saturating_sub(1) as u8)
 }
 
-/// WP-TOPO2: [`select_level`] on the geometry as drawn. Without relief, exactly
+/// [`select_level`] on the geometry as drawn. Without relief, exactly
 /// [`select_level`]. With relief, the plane is replaced by its displaced bounding box (the
 /// flat polygon's box with z widened by [`svs_core::Topography::shown_z_range_km`]), so a
 /// face lifted into the view by the relief × exaggeration is neither culled nor chosen
@@ -105,7 +99,7 @@ pub fn select_level_shown(
     camera: &Camera,
     viewport: [u32; 2],
     world_km: &[DVec3],
-    axis: Option<Axis>,
+    axis: Axis,
     levels: &[LevelInfo],
     topo: Option<&svs_core::Topography>,
 ) -> Option<u8> {

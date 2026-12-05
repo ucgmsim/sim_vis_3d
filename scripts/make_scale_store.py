@@ -1,8 +1,8 @@
 #!/usr/bin/env -S uv run
-"""Write a production-scale multi-grid store without a production run.
+"""Write a production-scale four-grid store without a production run.
 
-The store has the dimensions of the 1 Hz production stack stored at 200 m
-(DESIGN.md §28-§34): grid 0 3261 x 1541 x 18 at 200 m (curvilinear, smooth
+The store has the dimensions of the 1 Hz production stack stored at 200 m:
+grid 0 3261 x 1541 x 18 at 200 m (curvilinear, smooth
 synthetic relief, volume from level 1 with the whole grid in the level-0 slab),
 grid 1 1631 x 771 x 17 at 400 m (curvilinear), grid 2 1631 x 771 x 40 at 400 m
 and grid 3 816 x 386 x 13 at 800 m, each with the normal pyramid
@@ -11,7 +11,8 @@ and grid 3 816 x 386 x 13 at 800 m, each with the normal pyramid
 Content is real: each frame of each grid is the matching grid of a real store
 (default ``rch_parent.svs.h5``) mirror-tiled to the target extent at the same
 spacing, so the codes, their compression ratio and the decode cost per value
-are those of a real run. Coarser levels are 2-node block means of the codes.
+are those of a real run. Coarser levels are 2-node block means of the stored
+values (bin indices at the source's code step), so they are display-only.
 Target frames sample the source run uniformly, so the bytes per frame are
 representative of a whole run. Written frame by frame through the same codecs
 (`layout.predict` + zstd filter) and chunk rules, memory stays near 1-2 GB.
@@ -38,6 +39,7 @@ from numpy.typing import NDArray
 
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import layout as lay
+from sim_vis_3d.store.prepare import VOLUME_FINEST_LEVEL
 
 GRID_SHAPES: tuple[tuple[int, int, int], ...] = (
     (3261, 1541, 18),
@@ -46,9 +48,6 @@ GRID_SHAPES: tuple[tuple[int, int, int], ...] = (
     (816, 386, 13),
 )
 """Level-0 extents of the four production grids, top first."""
-
-TOP_VOLUME_FINEST_LEVEL = 1
-"""`prepare`'s default ``--volume-finest-level``."""
 
 
 def mirror_index(n_out: int, n_src: int) -> NDArray[np.intp]:
@@ -85,10 +84,11 @@ def steps(factors: Sequence[Sequence[int]]) -> list[tuple[int, ...]]:
 
 
 def read_codes(ds: h5py.Dataset, t: int | None = None) -> NDArray[np.uint8]:
-    """Read one frame (or a static dataset) of a coded dataset, predictor undone."""
+    """Read one frame (or a static dataset) of a coded dataset, predictor undone
+    (bin indices at the dataset's code step)."""
     stored = ds[t] if t is not None else ds[()]
     chunk = ds.chunks[1:] if t is not None else ds.chunks
-    codec = str(ds.attrs.get(fmt.ATTR_CODEC, "zstd"))
+    codec = str(ds.attrs[fmt.ATTR_CODEC])
     return lay.unpredict(np.asarray(stored), chunk, codec)
 
 
@@ -137,7 +137,7 @@ def relief(ni: int, nj: int, h_m: float) -> NDArray[np.float32]:
 
 
 def grid_layout(g: int, shape: Sequence[int], top_level: int) -> lay.Layout:
-    """The `Layout` `prepare` would choose for grid `g` (DESIGN.md §31-§33)."""
+    """The `Layout` `prepare` would choose for grid `g`."""
     if g == 0:
         return lay.Layout.create("default", shape, volume_finest_level=top_level)
     m = round(math.log2(GRID_SHAPES[0][0] / shape[0]))
@@ -171,14 +171,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         # ---- root attributes, small groups -------------------------------
         copy_attrs(src.attrs, out.attrs)
         layouts = [
-            grid_layout(g, s, TOP_VOLUME_FINEST_LEVEL)
-            for g, s in enumerate(GRID_SHAPES)
+            grid_layout(g, s, VOLUME_FINEST_LEVEL) for g, s in enumerate(GRID_SHAPES)
         ]
         top = layouts[0]
         out.attrs["shape"] = np.asarray(top.shape, dtype=np.int64)
         out.attrs["levels"] = np.int64(top.levels)
         out.attrs["layout"] = top.to_json()
-        out.attrs["level0_nk"] = np.int64(top.level0_nk)
         out.attrs["volume_finest_level"] = np.int64(top.volume_finest_level)
         out.attrs["created_by"] = "scripts/make_scale_store.py"
         out.attrs["source_ssi"] = f"synthetic: tiled from {args.source.name}"
@@ -218,11 +216,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         vclip = float(coded_attr_src[fmt.ATTR_VCLIP])
         decades = float(coded_attr_src[fmt.ATTR_DECADES])
 
-        def attrs_for(codec: str, factors: Sequence[int]) -> dict:
-            return lay.coded_attrs(vref, vclip, codec, factors, decades, 1)
+        def attrs_for(codec: str, factors: Sequence[int], step: int = 1) -> dict:
+            return lay.coded_attrs(vref, vclip, codec, factors, decades, step)
 
-        vol_codec = str(src["grids/0/vol0/mag"].attrs[fmt.ATTR_CODEC])
+        vol_attrs = src["grids/0/vol0/mag"].attrs
+        vol_codec = str(vol_attrs[fmt.ATTR_CODEC])
+        code_step = int(vol_attrs["code_step"])
         surf_codec = str(src["surface0/mag"].attrs[fmt.ATTR_CODEC])
+        peak_codec = str(src["grids/0/peak/mag"].attrs[fmt.ATTR_CODEC])
 
         # Per grid: datasets to fill per frame, as (level, dataset).
         frame_sets: list[list[tuple[int, h5py.Dataset]]] = []
@@ -255,7 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 key=lambda k: int(k[3:]),
             )
             sds = sg[f"material/{src_vs}/vs_code"]
-            vs_levels = {0: tile(read_codes(sds), layout.full_shape(0))}
+            vs_levels = {0: tile(read_codes(sds), layout.shape)}
             for lvl, step in enumerate(steps(layout.factors), start=1):
                 vs_levels[lvl] = halve_codes(vs_levels[lvl - 1], step)
             n = layout.volume_finest_level
@@ -273,7 +274,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"grids/{g}/vol{lvl}/mag",
                     (nt, *vs),
                     fmt.VOLUME_CHUNK,
-                    attrs_for(vol_codec, layout.factors[lvl]),
+                    attrs_for(vol_codec, layout.factors[lvl], code_step),
                 )
                 sets.append((lvl, ds))
                 # Vs codes: the source's finest level tiled, then block means.
@@ -299,7 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"grids/{g}/peak/{name}",
                     ps,
                     fmt.PEAK_CHUNK,
-                    attrs_for(vol_codec, layout.factors[level]),
+                    attrs_for(peak_codec, layout.factors[level]),
                 )
                 write_coded(pds, tile(read_codes(pds_src), ps), None)
 
@@ -315,7 +316,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         f"surface{lvl}/mag",
                         (nt, *ss),
                         fmt.SURFACE_CHUNK,
-                        attrs_for(surf_codec, top.factors[lvl]),
+                        attrs_for(surf_codec, top.factors[lvl], code_step),
                     ),
                 )
             )

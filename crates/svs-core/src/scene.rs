@@ -1,7 +1,7 @@
 //! [`SceneInfo`]: what the session, renderer and GUI know about the open store
 //! (DESIGN.md §10.3: "grid, levels, frame times, display defaults").
 //!
-//! R0: the design names `SceneInfo` without fields. It holds exactly what the pure reducer
+//! The design names `SceneInfo` without fields. It holds exactly what the pure reducer
 //! needs (index clamping, time snapping, initial state, defaults, fingerprint matching for
 //! `LoadView`) plus what `GET /info` reports (§13.2). The engine builds it once from the
 //! store (`svs_store::scene_info`). All types here serialise, so `/info` can embed them.
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The open store as the session sees it. Immutable for the life of a session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneInfo {
     /// Store path as opened.
     pub store_path: String,
@@ -47,21 +47,19 @@ pub struct SceneInfo {
     pub curvilinear: bool,
     /// Rupture summary; `None` without `/rupture`.
     pub rupture: Option<RuptureSummary>,
-    /// WP-TOPO: the relief of a curvilinear store (drawn displaced); `None` for flat
+    /// The relief of a curvilinear store (drawn displaced); `None` for flat
     /// stores, which draw exactly as before. Not serialised (`/info` reports
     /// `curvilinear`).
     #[serde(skip)]
-    #[schemars(skip)]
     pub topography: Option<std::sync::Arc<crate::topo::Topography>>,
-    /// WP-CTX2: the geographic context (`/context`); `None` without one. Not serialised
+    /// The geographic context (`/context`); `None` without one. Not serialised
     /// (`context_summary` is).
     #[serde(skip)]
-    #[schemars(skip)]
     pub context: Option<std::sync::Arc<crate::context::Context>>,
-    /// WP-CTX2: counts and attribution of the context, for `/info`.
+    /// Counts and attribution of the context, for `/info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_summary: Option<crate::context::ContextSummary>,
-    /// WP-MG2: the grids, top first (DESIGN.md §32; [`crate::stack`]). For a multi-grid
+    /// The grids, top first (DESIGN.md §32; [`crate::stack`]). For a multi-grid
     /// store `grid` is the stacked scene grid ([`crate::stack::scene_grid`]) and `levels`
     /// describe grid 0. Empty means one grid described by `grid`, `levels` and
     /// `volume_finest_level` without a slab ([`SceneInfo::grid_list`]).
@@ -70,7 +68,7 @@ pub struct SceneInfo {
 }
 
 impl SceneInfo {
-    /// WP-MG2: the grids, top first; one grid derived from `grid`, `levels` and
+    /// The grids, top first; one grid derived from `grid`, `levels` and
     /// `volume_finest_level` when `grids` is empty.
     pub fn grid_list(&self) -> std::borrow::Cow<'_, [crate::stack::GridInfo]> {
         if self.grids.is_empty() {
@@ -88,12 +86,12 @@ impl SceneInfo {
         }
     }
 
-    /// WP-MG2: whether the store has more than one grid.
+    /// Whether the store has more than one grid.
     pub fn multi_grid(&self) -> bool {
         self.grids.len() > 1
     }
 
-    /// WP-MG2: the scene's parts, top down ([`crate::stack::parts`]).
+    /// The scene's parts, top down ([`crate::stack::parts`]).
     pub fn parts(&self) -> Vec<crate::stack::Part> {
         crate::stack::parts(&self.grid_list())
     }
@@ -114,7 +112,7 @@ impl SceneInfo {
     /// `"volume and surface 200 m"` when equal), for the status line.
     pub fn resolution_note(&self) -> String {
         let (v, s) = (self.volume_spacing_m(), self.grid.h_m[0]);
-        // WP-MG2: grids and the level-0 slab, e.g. "volume 200 m to 2.9 km, 400 m below,
+        // Grids and the level-0 slab, e.g. "volume 200 m to 2.9 km, 400 m below,
         // surface 200 m" or "3 grids 200/400/800 m to 5.8 km, surface 200 m".
         let grids = self.grid_list();
         if grids.len() > 1 {
@@ -151,7 +149,7 @@ impl SceneInfo {
 }
 
 /// One wavefield pyramid level (§27.1).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LevelInfo {
     /// Level number L.
     pub level: u8,
@@ -181,7 +179,7 @@ impl LevelInfo {
 }
 
 /// Default normalisation of each display kind (`/display` attributes).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct DisplayDefaults {
     /// `{kind}_vmax` (m/s).
     pub vmax: BTreeMap<DisplayKind, f64>,
@@ -192,9 +190,9 @@ pub struct DisplayDefaults {
 /// Identity of a store's data (§12.5). Matching uses (`ssi_header_sha256`, `shape`,
 /// `h_m`, `nt`); `path` and `format_version` are informational.
 ///
-/// R0: defined here (re-exported by svs-session) because `SceneInfo` carries the open
+/// Defined here (re-exported by svs-session) because `SceneInfo` carries the open
 /// store's fingerprint for the reducer's `LoadView` matching.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreFingerprint {
     /// Store path (informational).
@@ -222,7 +220,7 @@ impl StoreFingerprint {
 }
 
 /// Rupture summary for `/info`, `/rupture` and the reducer (§13.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuptureSummary {
     /// Segments in fields-file order.
     pub segments: Vec<SegmentSummary>,
@@ -238,14 +236,10 @@ pub struct RuptureSummary {
     pub m0_nm: MomentPair,
     /// First and last moment-rate sample times (s); the first may be negative.
     pub moment_rate_span_s: [f64; 2],
-    /// Strike and dip of the hypocentre's segment (degrees), for the GUI's "oblique slice
-    /// through the hypocentre" button (§17.1). R0: not a store attribute; derived from the
-    /// segment's quads by the store reader.
-    pub hypocentre_strike_dip_deg: [f64; 2],
 }
 
 /// One rupture segment in summaries.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SegmentSummary {
     /// Segment name.
     pub name: String,
@@ -256,7 +250,7 @@ pub struct SegmentSummary {
 }
 
 /// Seismic moment with the generator's and SW4's rigidity (`m0_nm` of §13.2).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MomentPair {
     /// Generator rigidity (N m).
     pub generator: f64,

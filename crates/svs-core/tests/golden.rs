@@ -2,17 +2,15 @@
 //! {geometry,colour,luts}.json`, every case checked. `*_bits` fields are authoritative
 //! and compared bit for bit (NaNs with `is_nan`, since the files canonicalise them).
 //!
-//! The only comparison that is not exact is the `crs[]` section's map transforms (PROJ
-//! output, compared within 1e-6 m as the file's description asks); `crs_to_sw4` and
-//! `sw4_to_crs` need PROJ and are not ported (DESIGN.md §3, R0).
+//! The CRS transforms of `geometry.json` are not ported and are ignored.
 
 use serde_json::Value;
 use std::path::PathBuf;
 use svs_core::colour::{
-    self, DEFAULT_DECADES, LUT_SIZE, Lut, Luts, MASKED_RGB, Normaliser, Scale, display_spec,
-    lut_index, lut_index_f64, normaliser_for, slip_normaliser, to_rgb, vs_normaliser,
+    DEFAULT_DECADES, LUT_SIZE, Lut, Luts, MASKED_RGB, Normaliser, Scale, display_spec, lut_index,
+    lut_index_f64, normaliser_for, slip_normaliser, to_rgb, vs_normaliser,
 };
-use svs_core::{Axis, CoreError, DisplayKind, LutName, NodeGrid, SliceKind, Sw4Georef};
+use svs_core::{Axis, CoreError, DisplayKind, LutName, NodeGrid, SliceKind};
 
 // ---------------------------------------------------------------------------------------
 // Loading and decoding
@@ -20,8 +18,7 @@ use svs_core::{Axis, CoreError, DisplayKind, LutName, NodeGrid, SliceKind, Sw4Ge
 
 fn load(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/golden").join(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{}: {e} (run WP-G's generator)", path.display()));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
@@ -124,10 +121,6 @@ fn grid(v: &Value) -> NodeGrid {
     NodeGrid::isotropic(f(&v["h_m"]), arr::<3>(&v["origin_m"], f), uarr::<3>(&v["shape"]))
 }
 
-fn georef(azimuth_deg: f64) -> Sw4Georef {
-    Sw4Georef { azimuth_deg, lon_lat_origin: [0.0, 0.0], projection: String::new() }
-}
-
 fn is_error(case: &Value) -> bool {
     !case["error"].is_null()
 }
@@ -135,14 +128,6 @@ fn is_error(case: &Value) -> bool {
 // ---------------------------------------------------------------------------------------
 // geometry.json
 // ---------------------------------------------------------------------------------------
-
-#[test]
-#[allow(clippy::assertions_on_constants)] // a failing test, not a failing build
-fn schema_is_not_the_fallback() {
-    // svs-schema's build.rs falls back to a hand copy of the contract when
-    // schema/svs-format.json is missing; WP-R1's tests must reject that (§4.4).
-    assert!(!svs_schema::SCHEMA_IS_FALLBACK, "svs-schema was built from its fallback JSON");
-}
 
 #[test]
 fn geometry_grids() {
@@ -158,7 +143,7 @@ fn geometry_grids() {
         for lv in levels {
             let level = u(&lv["level"]) as u8;
             let ctx = format!("{name} L{level}");
-            // R9: Python's `level=L` is the per-axis factor triple [2^L; 3] (§27.1).
+            // Python's `level=L` is the per-axis factor triple [2^L; 3] (§27.1).
             let gl = g0.level_grid([1u32 << level; 3]);
 
             // NodeGrid.level
@@ -184,9 +169,6 @@ fn geometry_grids() {
                 let index = u(&c["index"]);
                 let ctx = format!("{ctx} pose {ax:?} {index}");
                 let p = gl.plane_pose(ax, index);
-                assert_eq!(gl.try_plane_pose(ax, index), Ok(p), "{ctx} try_plane_pose");
-                let n = gl.shape[ax.index()];
-                assert!(matches!(gl.try_plane_pose(ax, n), Err(CoreError::OutOfRange(_))));
                 assert_eq!(p.size, [u(&c["width"]), u(&c["height"])], "{ctx} size");
                 assert_eq!(
                     gl.plane_shape(ax),
@@ -215,17 +197,6 @@ fn geometry_grids() {
                 for n in 0..4 {
                     same64(got_q[n], q[n], &format_args!("{ctx} quaternion[{n}]"));
                 }
-                let rows = c["rotation"].as_array().unwrap();
-                let got_rows = p.rotation_rows();
-                for r in 0..3 {
-                    same_vec(got_rows[r], arr(&rows[r], f), &format_args!("{ctx} rotation[{r}]"));
-                }
-                let far = p.pixel_world_km((p.size[1] - 1) as f64, (p.size[0] - 1) as f64);
-                same_vec(
-                    far.to_array(),
-                    arr(&c["far_pixel_world_km"], f),
-                    &format_args!("{ctx} far pixel"),
-                );
                 counts[2] += 1;
             }
 
@@ -354,65 +325,12 @@ fn geometry_plane_index_cases_cover_the_rules() {
     }
 }
 
-#[test]
-fn geometry_components_to_enu() {
-    let doc = load("geometry.json");
-    let mut n = 0;
-    for gv in doc["georefs"].as_array().unwrap() {
-        let az = f(&gv["azimuth_deg"]);
-        let g = georef(az);
-        let (s, c) = g.sin_cos_az();
-        same64(s, f(&gv["sin_az"]), &format_args!("sin {az}"));
-        same64(c, f(&gv["cos_az"]), &format_args!("cos {az}"));
-        let rows = gv["component_matrix"].as_array().unwrap();
-        let m = g.component_matrix();
-        for r in 0..3 {
-            same_vec(m[r], arr(&rows[r], f), &format_args!("matrix {az} row {r}"));
-        }
-        for case in gv["enu"].as_array().unwrap() {
-            let v = arr::<3>(&case["v"], f);
-            let bits = case["to_enu_bits"].as_array().unwrap();
-            let want = [b64(&bits[0]), b64(&bits[1]), b64(&bits[2])];
-            same_vec(g.to_enu(v), want, &format_args!("to_enu {az} {v:?}"));
-            same_vec(g.from_enu(v), want, &format_args!("from_enu {az} {v:?}"));
-            n += 1;
-        }
-    }
-    assert_eq!(n, 60);
-}
-
-#[test]
-fn geometry_map_transforms_within_1e6_m() {
-    // sw4_to_map / map_to_sw4 relative to the map origin (e0, n0); the file's absolute
-    // numbers went through PROJ for (e0, n0), so compare within 1e-6 m.
-    let doc = load("geometry.json");
-    let mut n = 0;
-    for cv in doc["crs"].as_array().unwrap() {
-        let g = georef(f(&cv["azimuth_deg"]));
-        let [e0, n0] = arr::<2>(&cv["map_origin_m"], f);
-        for c in cv["sw4_to_map"].as_array().unwrap() {
-            let xy = [f(&c["x_m"]), f(&c["y_m"])];
-            let en = [f(&c["e_map_m"]), f(&c["n_map_m"])];
-            let got = g.sw4_to_map(xy);
-            assert!((e0 + got[0] - en[0]).abs() < 1e-6, "{c}: {got:?}");
-            assert!((n0 + got[1] - en[1]).abs() < 1e-6, "{c}: {got:?}");
-            let back = g.map_to_sw4([en[0] - e0, en[1] - n0]);
-            assert!((back[0] - xy[0]).abs() < 1e-6, "{c}: {back:?}");
-            assert!((back[1] - xy[1]).abs() < 1e-6, "{c}: {back:?}");
-            n += 1;
-        }
-    }
-    assert!(n > 0);
-}
-
 // ---------------------------------------------------------------------------------------
 // colour.json
 // ---------------------------------------------------------------------------------------
 
-/// R9: the viewer's kinds (§26.3) among the golden file's format-1 kinds; `None` for the
-/// kinds the viewer dropped (hmag, up, east, north, peak_hmag).
-fn display_kind(v: &Value) -> Option<DisplayKind> {
-    serde_json::from_value(v.clone()).ok()
+fn display_kind(v: &Value) -> DisplayKind {
+    serde_json::from_value(v.clone()).expect("display kind")
 }
 
 fn scale(v: &Value) -> Scale {
@@ -428,7 +346,6 @@ fn golden_luts() -> Luts {
     let table = |name: &str| {
         Lut::new(doc["luts"][name].as_array().unwrap().iter().map(rgb).collect()).unwrap()
     };
-    // R9: the viewer has no diverging table (§26.3); luts.json still lists it.
     Luts { magnitude: table("magnitude"), vs: table("vs"), slip: table("slip") }
 }
 
@@ -438,7 +355,6 @@ fn check_params(n: &Normaliser, v: &Value, ctx: &str) {
     assert_eq!(n.scale, scale(&v["scale"]), "{ctx}");
     same64(n.vmax, f(&v["vmax"]), &format_args!("{ctx} vmax"));
     same64(n.decades, f(&v["decades"]), &format_args!("{ctx} decades"));
-    assert!(!v["signed"].as_bool().unwrap(), "{ctx}: the viewer has no signed normaliser");
     same64(n.vmin(), f(&v["vmin"]), &format_args!("{ctx} vmin"));
 }
 
@@ -474,18 +390,14 @@ fn colour_constants_and_specs() {
     assert_eq!(rgb(&k["masked_rgb"]), MASKED_RGB);
     same64(f(&k["default_decades"]), DEFAULT_DECADES, &"default_decades");
     let specs = k["display_specs"].as_object().unwrap();
-    let mut seen = 0;
+    assert_eq!(specs.len(), DisplayKind::ALL.len());
     for (name, sv) in specs {
-        let Some(kind) = display_kind(&Value::String(name.clone())) else { continue };
+        let kind = display_kind(&Value::String(name.clone()));
         let spec = display_spec(kind);
         assert_eq!(spec.scale, scale(&sv["scale"]), "{name}");
-        assert!(!sv["signed"].as_bool().unwrap(), "{name}");
         assert_eq!(spec.lut, lut_name(&sv["lut"]), "{name}");
         assert_eq!(spec.label, sv["label"].as_str().unwrap(), "{name}");
-        seen += 1;
     }
-    // R9: `mag` only until the format-2 golden file adds `peak_mag`.
-    assert!(seen >= 1);
     let peak = display_spec(DisplayKind::PeakMag);
     assert_eq!((peak.scale, peak.lut), (Scale::Log, LutName::Magnitude));
 }
@@ -496,7 +408,7 @@ fn colour_normaliser_for() {
     let attrs = &doc["display_attrs"];
     let mut n_cases = 0;
     for c in doc["normaliser_for"].as_array().unwrap() {
-        let Some(kind) = display_kind(&c["kind"]) else { continue };
+        let kind = display_kind(&c["kind"]);
         let surface = c["surface"].as_bool().unwrap();
         let key = if surface {
             format!("surface_{}_vmax", kind.as_str())
@@ -507,42 +419,38 @@ fn colour_normaliser_for() {
         check_params(&n, c, &format!("normaliser_for {c}"));
         n_cases += 1;
     }
-    assert_eq!(n_cases, 2);
+    assert!(n_cases >= 2);
 }
 
 #[test]
 fn colour_normalisers() {
-    // R9: every unsigned block (the normaliser does not depend on the kind's name), built
-    // with `Normaliser::new`; the signed blocks (up, east, north) are not in the viewer.
+    // Every block (the normaliser does not depend on the kind's name), built with
+    // `Normaliser::new`.
     let doc = load("colour.json");
     let luts = golden_luts();
     let attrs = &doc["display_attrs"];
     let mut total = 0;
     let blocks = doc["normalisers"].as_array().unwrap();
-    assert_eq!(blocks.len(), 15);
+    assert!(!blocks.is_empty());
     let mut used = 0;
     for blk in blocks {
         let p = &blk["normaliser"];
-        if p["signed"].as_bool().unwrap() {
-            continue;
-        }
         let name = blk["kind"].as_str().unwrap();
         let sc = scale(&p["scale"]);
         let lut = lut_name(&blk["lut"]);
         assert_eq!(lut, LutName::Magnitude);
         let vmax = f(&attrs[&format!("{name}_vmax")]);
         let n = Normaliser::new(sc, vmax, DEFAULT_DECADES).unwrap();
-        if let Some(kind) = display_kind(&blk["kind"]) {
-            assert_eq!(normaliser_for(kind, vmax, Some(sc), None).unwrap(), n);
-            assert_eq!(blk["default_scale"].as_bool().unwrap(), sc == display_spec(kind).scale);
-        }
+        let kind = display_kind(&blk["kind"]);
+        assert_eq!(normaliser_for(kind, vmax, Some(sc), None).unwrap(), n);
+        assert_eq!(blk["default_scale"].as_bool().unwrap(), sc == display_spec(kind).scale);
         let ctx = format!("{name} {sc:?}");
         check_params(&n, p, &ctx);
-        total += check_cases(&n, &blk["cases"], luts.get(lut).unwrap(), &ctx);
+        total += check_cases(&n, &blk["cases"], luts.get(lut), &ctx);
         used += 1;
     }
-    assert_eq!(used, 9);
-    assert_eq!(total, 9 * 500);
+    assert_eq!(used, blocks.len());
+    assert_eq!(total, used * 500);
 }
 
 #[test]
@@ -591,32 +499,10 @@ fn colour_masking() {
     let doc = load("colour.json");
     let luts = golden_luts();
     for c in doc["masking"].as_array().unwrap() {
-        let lut = luts.get(lut_name(&c["lut"])).unwrap();
+        let lut = luts.get(lut_name(&c["lut"]));
         let got = to_rgb(f(&c["s"]), lut, c["mask"].as_bool().unwrap());
         assert_eq!(got, rgb(&c["rgb"]), "{c}");
     }
-}
-
-#[test]
-fn colour_display_scalars() {
-    // R9: only `mag`, the stored scalar (§26.1), is computed in Rust (by the synthetic
-    // store); the azimuth sin/cos is still checked for the ENU conversions.
-    let doc = load("colour.json");
-    let mut n = 0;
-    for blk in doc["display_scalars"].as_array().unwrap() {
-        let az = f(&blk["azimuth_deg"]);
-        let (s, c) = georef(az).sin_cos_az();
-        same64(s, f(&blk["sin_az"]), &format_args!("sin {az}"));
-        same64(c, f(&blk["cos_az"]), &format_args!("cos {az}"));
-        for case in blk["cases"].as_array().unwrap() {
-            let bits = case["xyz_bits"].as_array().unwrap();
-            let xyz = [b64(&bits[0]), b64(&bits[1]), b64(&bits[2])];
-            let got = colour::magnitude_f32(xyz);
-            same32(got, b32(&case["mag_bits"]), &format_args!("mag az {az} {xyz:?}"));
-            n += 1;
-        }
-    }
-    assert_eq!(n, 200);
 }
 
 #[test]
@@ -627,10 +513,7 @@ fn luts_reference_equals_golden() {
     let golden = golden_luts();
     let reference = Luts::reference();
     for name in LutName::ALL {
-        let (Some(g), Some(r)) = (golden.get(*name), reference.get(*name)) else {
-            assert_eq!(*name, LutName::Diverging);
-            continue;
-        };
+        let (g, r) = (golden.get(*name), reference.get(*name));
         assert_eq!(g.rgb.len(), LUT_SIZE);
         for i in 0..LUT_SIZE {
             assert_eq!(r.rgb[i], g.rgb[i], "{} entry {i}", name.as_str());

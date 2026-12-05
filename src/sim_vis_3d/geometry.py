@@ -1,4 +1,4 @@
-"""SW4's frames, the world frame, and where slice planes sit (DESIGN.md §3).
+"""SW4's frames, the world frame, and where slice planes sit.
 
 Three frames are involved:
 
@@ -47,11 +47,6 @@ Three frames are involved:
   axis; the index is ``floor(u + 0.5)`` (round half up, evaluated in float64,
   not banker's rounding), then clamped to ``[0, n_L - 1]``. Non-finite input
   is an error.
-- **Components.** SW4 components rotate to map east, north, up by the same
-  matrix as positions: ``v_e = v_x sin(az) + v_y cos(az)``,
-  ``v_n = v_x cos(az) - v_y sin(az)``, ``v_u = -v_z``, with
-  ``az = radians(azimuth_deg)``, each evaluated in float64 as written (no
-  fused multiply-add). The matrix is symmetric and its own inverse.
 """
 
 import functools
@@ -277,55 +272,6 @@ class Sw4Georef:
         e, n = self.sw4_to_map(x_m, y_m)
         east, north = _transformer(self.projection, crs_wkt).transform(e, n)
         return _float64(east), _float64(north)
-
-    def _rotate(self, v: ArrayLike) -> NDArray[np.float64]:
-        """The symmetric, self-inverse component rotation, unfused, left to right.
-
-        A matrix product (``@``) goes through BLAS, which may fuse
-        multiply-adds and add the zero terms, so its last bit depends on the
-        machine (and ``0 x inf`` would give NaN). Written out, the result is
-        reproducible and matches a port evaluating the same formula.
-        """
-        v = _float64(v)
-        s, c = self._sin_cos()
-        x, y, z = v[..., 0], v[..., 1], v[..., 2]
-        return np.stack([x * s + y * c, x * c - y * s, -z], axis=-1)
-
-    def to_enu(self, v_xyz: ArrayLike) -> NDArray[np.float64]:
-        """Rotate vectors from SW4 components to map east, north, up.
-
-        East and north are the map projection's grid directions, which differ
-        from true east and north by the projection's meridian convergence.
-
-        Parameters
-        ----------
-        v_xyz : ArrayLike
-            Vectors ``(..., 3)`` in SW4 components x, y, z (z down).
-
-        Returns
-        -------
-        NDArray[np.float64]
-            The same vectors ``(..., 3)`` as east, north, up:
-            ``(x sin(az) + y cos(az), x cos(az) - y sin(az), -z)``, each
-            evaluated in float64 without fused multiply-adds.
-        """
-        return self._rotate(v_xyz)
-
-    def from_enu(self, v_enu: ArrayLike) -> NDArray[np.float64]:
-        """Rotate vectors from map east, north, up to SW4 components.
-
-        Parameters
-        ----------
-        v_enu : ArrayLike
-            Vectors ``(..., 3)`` as east, north, up.
-
-        Returns
-        -------
-        NDArray[np.float64]
-            The same vectors ``(..., 3)`` in SW4 components x, y, z (z down).
-        """
-        # The matrix is its own inverse.
-        return self._rotate(v_enu)
 
 
 def sw4_to_world_km(xyz_m: ArrayLike) -> NDArray[np.float64]:

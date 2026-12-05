@@ -1,5 +1,0 @@
-SW4=/scratch/projects/rch-quakecore/realtime/builds/sw4/spack-prefix/spack/opt/spack/linux-x86_64_v4/sw4-git.5b31a786c002d8d51a4f5d0510b7d70b634ebd95_2026.07.30-vgue2hqrn2ilfomab3rmrqj7vhboenpn/bin/sw4
-Sat Dec  5 10:17:50 AM NZDT 2026
-{"geometry": "/scratch/jobs/jfa92/sim_vis_3d/rupture/realisation.geojson", "rupture": "/scratch/jobs/jfa92/sim_vis_3d/rupture/realisation.toml", "event": "Wrote rupture generator input", "timestamp": "2026-12-04T21:18:01.035189Z", "level": "info"}
-{"srf": "/scratch/jobs/jfa92/sim_vis_3d/rupture/realisation.h5", "event": "Wrote SRF", "timestamp": "2026-12-04T21:18:11.059272Z", "level": "info"}
-FATAL:   "rupture-to-srf": executable file not found in $PATH

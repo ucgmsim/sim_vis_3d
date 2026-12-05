@@ -1,6 +1,6 @@
 [package]
 name = "svs-engine"
-description = "Session host, residency, playback, screenshot worker and headless device for svs (DESIGN.md §10.2, §12.2, §16). Native."
+description = "Session host, residency, playback, screenshot worker and headless device for svs (DESIGN.md §10.2, §12.2, §16)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 svs-core.workspace = true
 svs-schema.workspace = true
 svs-session.workspace = true
-# R5: the engine takes any `dyn SceneStore`; opening an HDF5 store is the binary's job.
+# The engine takes any `dyn SceneStore`; opening an HDF5 store is the binary's job.
 svs-store.workspace = true
 svs-render.workspace = true
 wgpu.workspace = true
@@ -21,17 +21,14 @@ serde_json.workspace = true
 half.workspace = true
 image.workspace = true
 thiserror.workspace = true
-# R0: §12.2 publishes snapshots on a tokio::sync::watch channel; §10.3 lists only rayon.
-# R5: decode workers are std threads with one priority queue (stale requests removed before
-# they start), so rayon is not used.
+# Snapshots are published on a tokio::sync::watch channel; decode workers are std threads.
 tokio = { workspace = true, features = ["sync"] }
-# R0: the screenshot worker rasterises egui overlays offscreen (§10.2, §15.1 step 8).
-# R5: egui 0.38 has no default features; screenshots need the default fonts for labels.
+# The screenshot worker rasterises egui overlays offscreen and needs the default fonts.
 egui = { workspace = true, features = ["default_fonts"] }
 egui-wgpu.workspace = true
 
 [dev-dependencies]
-# WP-MG3: the test watchdog (thread dumps by signal).
+# The test watchdog (thread dumps by signal).
 libc = "0.2"
 
 [lints]

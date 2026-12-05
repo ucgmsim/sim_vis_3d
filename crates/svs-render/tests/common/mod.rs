@@ -1,13 +1,12 @@
 //! Shared fixtures for the headless render tests: the device, a `SceneInfo` and
-//! `StaticScene` built from the `SyntheticStore` (svs_store::scene_info is WP-R2's and still
-//! `todo!()`), uploads, a render-and-read-back helper, CPU expectations and pixel lookup.
+//! `StaticScene` built from the `SyntheticStore`, uploads, a render-and-read-back helper, CPU expectations and pixel lookup.
 //!
-//! R9: CPU expectations decode the stored code with `Companding::decode` (node centres)
+//! CPU expectations decode the stored code with `Companding::decode` (node centres)
 //! or [`decode_filtered`] (a linearly filtered code, as the shader does).
 
 #![allow(dead_code)]
 
-pub mod watchdog;
+pub(crate) mod watchdog;
 
 use glam::DVec3;
 use std::sync::Arc;
@@ -24,7 +23,7 @@ use svs_session::{Layers, Orientation, Slice, SliceLayer, ViewState};
 use svs_store::{SceneStore, StaticField, SyntheticStore, TexBuf, TexFrame};
 
 /// The device, checked against `SVS_EXPECT_ADAPTER` when set.
-pub fn gpu() -> GpuContext {
+pub(crate) fn gpu() -> GpuContext {
     watchdog::start();
     let gpu = GpuContext::shared_headless().expect("headless device");
     if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
@@ -33,8 +32,8 @@ pub fn gpu() -> GpuContext {
     gpu
 }
 
-/// `SceneInfo` of a synthetic store (what WP-R2's `scene_info` will build).
-pub fn scene_info(store: &SyntheticStore) -> SceneInfo {
+/// `SceneInfo` of a synthetic store.
+pub(crate) fn scene_info(store: &SyntheticStore) -> SceneInfo {
     let m = store.meta();
     let r = store.rupture().expect("synthetic rupture");
     let seg = &r.segments[0];
@@ -77,13 +76,12 @@ pub fn scene_info(store: &SyntheticStore) -> SceneInfo {
             slip_max_m: r.slip_max_m,
             m0_nm: MomentPair { generator: r.m0_generator_nm, sw4: r.m0_sw4_nm },
             moment_rate_span_s: [r.moment_time_s[0], *r.moment_time_s.last().unwrap()],
-            hypocentre_strike_dip_deg: [59.0, 60.0],
         }),
     }
 }
 
 /// Everything the tests need about the synthetic scene.
-pub struct Fixture {
+pub(crate) struct Fixture {
     pub gpu: GpuContext,
     pub store: SyntheticStore,
     pub scene: SceneInfo,
@@ -92,18 +90,18 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_store(SyntheticStore::analytic())
     }
 
-    pub fn with_store(store: SyntheticStore) -> Self {
+    pub(crate) fn with_store(store: SyntheticStore) -> Self {
         let scene = scene_info(&store);
         Self::with_scene(store, scene)
     }
 
     /// The analytic store with the scene's levels replaced by `factors` (level l has
     /// `factors[l]`): for textures built by a test at levels the store does not serve.
-    pub fn with_levels(factors: &[[u32; 3]]) -> Self {
+    pub(crate) fn with_levels(factors: &[[u32; 3]]) -> Self {
         let store = SyntheticStore::analytic();
         let mut scene = scene_info(&store);
         scene.levels = factors
@@ -124,25 +122,25 @@ impl Fixture {
         Fixture { gpu, store, scene, statics, renderer }
     }
 
-    pub fn luts(&self) -> &Luts {
+    pub(crate) fn luts(&self) -> &Luts {
         &self.statics.luts
     }
 
     /// Store frame of `level` uploaded as a volume.
-    pub fn volume(&self, level: u8, frame: usize) -> (ResidentVolume, TexFrame) {
-        let f = self.store.read_frame(level, frame).unwrap();
+    pub(crate) fn volume(&self, level: u8, frame: usize) -> (ResidentVolume, TexFrame) {
+        let f = self.store.read_grid_frame(0, level, frame).unwrap();
         (upload_frame(&self.gpu, level, frame as u32, &f), f)
     }
 
     /// A static field of `level` uploaded.
-    pub fn static_field(&self, what: StaticField, level: u8) -> (ResidentStatic, TexFrame) {
-        let f = self.store.read_static(what, level).unwrap();
+    pub(crate) fn static_field(&self, what: StaticField, level: u8) -> (ResidentStatic, TexFrame) {
+        let f = self.store.read_grid_static(0, what, level).unwrap();
         let r = ResidentStatic::upload(&self.gpu, level, &f).unwrap();
         (r, f)
     }
 
     /// Renders and reads back.
-    pub fn render(
+    pub(crate) fn render(
         &self,
         state: &ViewState,
         camera: &Camera,
@@ -155,12 +153,17 @@ impl Fixture {
     }
 }
 
-pub fn upload_frame(gpu: &GpuContext, level: u8, frame: u32, f: &TexFrame) -> ResidentVolume {
+pub(crate) fn upload_frame(
+    gpu: &GpuContext,
+    level: u8,
+    frame: u32,
+    f: &TexFrame,
+) -> ResidentVolume {
     ResidentVolume::upload(gpu, level, frame, f).unwrap()
 }
 
 /// The codes and companding of a frame (panics on f16 data).
-pub fn codes(f: &TexFrame) -> (&[u8], Companding) {
+pub(crate) fn codes(f: &TexFrame) -> (&[u8], Companding) {
     match &f.buf {
         TexBuf::Codes { data, companding } => (data, *companding),
         TexBuf::F16(_) => panic!("f16 data"),
@@ -168,13 +171,13 @@ pub fn codes(f: &TexFrame) -> (&[u8], Companding) {
 }
 
 /// Codes as f64 (for trilinear filtering on codes, as the GPU does).
-pub fn codes_f64(f: &TexFrame) -> (Vec<f64>, Companding) {
+pub(crate) fn codes_f64(f: &TexFrame) -> (Vec<f64>, Companding) {
     let (d, c) = codes(f);
     (d.iter().map(|&q| f64::from(q)).collect(), c)
 }
 
 /// f16 values as f64 (panics on codes).
-pub fn f16_values(f: &TexFrame) -> Vec<f64> {
+pub(crate) fn f16_values(f: &TexFrame) -> Vec<f64> {
     match &f.buf {
         TexBuf::F16(v) => v.iter().map(|x| f64::from(x.to_f32())).collect(),
         TexBuf::Codes { .. } => panic!("code data"),
@@ -182,7 +185,7 @@ pub fn f16_values(f: &TexFrame) -> Vec<f64> {
 }
 
 /// A code frame from a function of (i, j, k).
-pub fn codes_frame(
+pub(crate) fn codes_frame(
     dims: [usize; 3],
     companding: Companding,
     f: impl Fn([usize; 3]) -> u8,
@@ -198,21 +201,21 @@ pub fn codes_frame(
     TexFrame { dims, buf: TexBuf::Codes { data, companding } }
 }
 
-/// The physical value the shader gives a linearly filtered code `q` (R9 `decode` in
+/// The physical value the shader gives a linearly filtered code `q` (`decode` in
 /// common.wgsl): a filtered code below 1 reads as code 1 (the floor); in f64.
-pub fn decode_filtered(c: &Companding, q: f64) -> f64 {
+pub(crate) fn decode_filtered(c: &Companding, q: f64) -> f64 {
     let q = q.max(1.0);
     10f64.powf((q - 1.0) / c.steps() * c.span() + c.log_floor())
 }
 
 /// `[i][j][k]` index.
-pub fn at(dims: [usize; 3], n: [usize; 3]) -> usize {
+pub(crate) fn at(dims: [usize; 3], n: [usize; 3]) -> usize {
     (n[0] * dims[1] + n[1]) * dims[2] + n[2]
 }
 
 /// Trilinear sample (clamp to edge) of node data `v` (dims `[ni, nj, nk]`) at fractional
 /// node indices — what the GPU's linear filter computes, in f64.
-pub fn trilinear(v: &[f64], dims: [usize; 3], f: [f64; 3]) -> f64 {
+pub(crate) fn trilinear(v: &[f64], dims: [usize; 3], f: [f64; 3]) -> f64 {
     let mut lo = [0usize; 3];
     let mut hi = [0usize; 3];
     let mut w = [0.0; 3];
@@ -235,7 +238,7 @@ pub fn trilinear(v: &[f64], dims: [usize; 3], f: [f64; 3]) -> f64 {
 }
 
 /// A state with only `slices` visible and every layer off.
-pub fn bare_state(scene: &SceneInfo, slices: &[(Orientation, SliceLayer)]) -> ViewState {
+pub(crate) fn bare_state(scene: &SceneInfo, slices: &[(Orientation, SliceLayer)]) -> ViewState {
     let mut s = ViewState::with_sections(scene);
     s.slices = slices
         .iter()
@@ -254,7 +257,6 @@ pub fn bare_state(scene: &SceneInfo, slices: &[(Orientation, SliceLayer)]) -> Vi
         rupture: false,
         hypocentre: false,
         isochrones: false,
-        pick_markers: false,
         domain_box: false,
         compass: false,
         colour_bar: false,
@@ -272,7 +274,7 @@ pub fn bare_state(scene: &SceneInfo, slices: &[(Orientation, SliceLayer)]) -> Vi
 }
 
 /// An orthographic camera looking along −`to_eye` at `target`, `km_per_px` per pixel.
-pub fn ortho_camera(
+pub(crate) fn ortho_camera(
     target: DVec3,
     yaw_deg: f64,
     pitch_deg: f64,
@@ -291,7 +293,7 @@ pub fn ortho_camera(
 
 /// Map view (top-down, north up) of the domain at `km_per_px`, with node centres on pixel
 /// centres: the target is shifted so `project(node)` is an integer.
-pub fn map_camera(scene: &SceneInfo, km_per_px: f64, size: [u32; 2]) -> Camera {
+pub(crate) fn map_camera(scene: &SceneInfo, km_per_px: f64, size: [u32; 2]) -> Camera {
     let g = &scene.grid;
     let c = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
     // project x = (X − Xt)/p + (W − 1)/2 must be an integer at node X; likewise y.
@@ -302,25 +304,25 @@ pub fn map_camera(scene: &SceneInfo, km_per_px: f64, size: [u32; 2]) -> Camera {
 }
 
 /// A read-back image.
-pub struct Image {
+pub(crate) struct Image {
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
 }
 
 impl Image {
-    pub fn rgb(&self, x: i64, y: i64) -> [u8; 3] {
+    pub(crate) fn rgb(&self, x: i64, y: i64) -> [u8; 3] {
         assert!(x >= 0 && y >= 0 && x < self.w as i64 && y < self.h as i64, "pixel ({x}, {y})");
         let o = ((y as usize) * self.w as usize + x as usize) * 4;
         [self.rgba[o], self.rgba[o + 1], self.rgba[o + 2]]
     }
 
     /// The pixel a projected point lands on (integer = pixel centre).
-    pub fn at_px(&self, px: [f64; 2]) -> [u8; 3] {
+    pub(crate) fn at_px(&self, px: [f64; 2]) -> [u8; 3] {
         self.rgb((px[0] + 0.5).floor() as i64, (px[1] + 0.5).floor() as i64)
     }
 
-    pub fn save(&self, path: &std::path::Path) {
+    pub(crate) fn save(&self, path: &std::path::Path) {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).unwrap();
         }
@@ -329,7 +331,7 @@ impl Image {
     }
 
     /// Number of distinct colours (a non-uniform image has many).
-    pub fn distinct_colours(&self) -> usize {
+    pub(crate) fn distinct_colours(&self) -> usize {
         let mut v: Vec<[u8; 3]> = self.rgba.chunks(4).map(|c| [c[0], c[1], c[2]]).collect();
         v.sort_unstable();
         v.dedup();
@@ -338,7 +340,7 @@ impl Image {
 }
 
 /// Projects a node and checks it lands on a pixel centre (to 1e-6 px).
-pub fn node_pixel(camera: &Camera, size: [u32; 2], p: DVec3) -> [f64; 2] {
+pub(crate) fn node_pixel(camera: &Camera, size: [u32; 2], p: DVec3) -> [f64; 2] {
     let (px, visible) = camera.project(size, p.to_array());
     assert!(visible, "{p} not visible");
     for c in px {
@@ -349,7 +351,7 @@ pub fn node_pixel(camera: &Camera, size: [u32; 2], p: DVec3) -> [f64; 2] {
 
 /// The outcome of comparing a rendered colour with a CPU-normalised value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Probe {
+pub(crate) enum Probe {
     /// Exactly the expected LUT entry (or MASKED as expected).
     Exact,
     /// The neighbouring entry, at a value whose s·255 + 0.5 lies within `BOUNDARY` of an
@@ -363,16 +365,16 @@ pub enum Probe {
 
 /// Width of the "either rounding is right" band around LUT rounding boundaries.
 /// 5e-3: llvmpipe's log2 approximation moved s·255 by 3.7e-3 at one probe of 31 680.
-pub const BOUNDARY: f64 = 5e-3;
+pub(crate) const BOUNDARY: f64 = 5e-3;
 
 /// Indices of a LUT whose colour is `rgb`.
-pub fn lut_indices_of(lut: &Lut, rgb: [u8; 3]) -> Vec<usize> {
+pub(crate) fn lut_indices_of(lut: &Lut, rgb: [u8; 3]) -> Vec<usize> {
     lut.rgb.iter().enumerate().filter(|(_, c)| **c == rgb).map(|(i, _)| i).collect()
 }
 
 /// Compares `got` with the colour of normalised value `s` (f32, as the CPU port gives it);
 /// NaN s means masked.
-pub fn classify(lut: &Lut, s: f32, got: [u8; 3]) -> Probe {
+pub(crate) fn classify(lut: &Lut, s: f32, got: [u8; 3]) -> Probe {
     let Some(idx) = lut_index(s) else {
         return if got == colour::MASKED_RGB { Probe::Exact } else { Probe::Wrong };
     };
@@ -397,7 +399,7 @@ pub fn classify(lut: &Lut, s: f32, got: [u8; 3]) -> Probe {
 
 /// Tally of probes.
 #[derive(Debug, Default, Clone)]
-pub struct Tally {
+pub(crate) struct Tally {
     pub exact: usize,
     pub boundary: usize,
     pub off_by_one: usize,
@@ -407,7 +409,7 @@ pub struct Tally {
 }
 
 impl Tally {
-    pub fn add(&mut self, p: Probe, what: impl FnOnce() -> String) {
+    pub(crate) fn add(&mut self, p: Probe, what: impl FnOnce() -> String) {
         match p {
             Probe::Exact => self.exact += 1,
             Probe::Boundary => self.boundary += 1,
@@ -421,12 +423,12 @@ impl Tally {
         }
     }
 
-    pub fn total(&self) -> usize {
+    pub(crate) fn total(&self) -> usize {
         self.exact + self.boundary + self.off_by_one + self.wrong.len()
     }
 
     /// Asserts no wrong probes and at most `max_off_by_one` off-by-one ones.
-    pub fn check(&self, name: &str, max_off_by_one: usize) {
+    pub(crate) fn check(&self, name: &str, max_off_by_one: usize) {
         eprintln!(
             "{name}: {} probes: {} exact, {} at a rounding boundary, {} off by one, {} wrong",
             self.total(),
@@ -453,7 +455,7 @@ impl Tally {
 }
 
 /// Where test PNGs go (`.scratch/render-samples/tests/`), so the reviewer can look.
-pub fn sample_path(name: &str) -> std::path::PathBuf {
+pub(crate) fn sample_path(name: &str) -> std::path::PathBuf {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     root.join(".scratch/render-samples/tests").join(name)
 }

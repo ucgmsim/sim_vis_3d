@@ -1,4 +1,4 @@
-//! WP-L1: load time, playback, scrub and drag latency, memory, for one store at 1920×1080.
+//! Load time, playback, scrub and drag latency, memory, for one store at 1920×1080.
 //!
 //! One run per process (so "cold" can be measured after dropping the file's pages:
 //! `uv run scripts/drop_page_cache.py STORE` first). Prints one JSON object.
@@ -54,7 +54,7 @@ fn until_complete(e: &Engine, frame: Option<u32>) -> f64 {
     }
 }
 
-/// WP-L2: ticks until a frame of the current revision (and `frame`, if given) has been
+/// Ticks until a frame of the current revision (and `frame`, if given) has been
 /// presented, complete or not (coarse first); returns ms.
 fn until_shown(e: &Engine, frame: Option<u32>) -> f64 {
     let t0 = Instant::now();
@@ -244,7 +244,7 @@ fn main() {
     let close_first_ms = until_complete(&e, None);
     let close_play = playback(&e, &store, secs);
 
-    // WP-L2: pan while zoomed in (paused): 20 steps of 1 km east, each until complete.
+    // Pan while zoomed in (paused): 20 steps of 1 km east, each until complete.
     store.reset_io_stats();
     let mut pan: Vec<f64> = (1..=20)
         .map(|n| {
@@ -264,7 +264,7 @@ fn main() {
     let pan_med = percentile(&mut pan, 0.5);
     let pan_max = percentile(&mut pan, 1.0);
 
-    // WP-L2: zoom in from the whole domain to a 3 km close-up: first shown (coarse) and
+    // Zoom in from the whole domain to a 3 km close-up: first shown (coarse) and
     // the selected levels shown (complete).
     submit(&e, vec![Command::ResetCamera]);
     until_complete(&e, None);

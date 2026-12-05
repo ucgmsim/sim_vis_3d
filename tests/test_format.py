@@ -1,4 +1,4 @@
-"""The store-format constants are consistent with each other and DESIGN.md §23/§27."""
+"""The store-format constants are consistent with each other."""
 
 import string
 
@@ -15,7 +15,6 @@ FIELDS = {
     "statistic",
     "name",
     "segment",
-    "curve",
     "kind",
     "line_kind",
 }
@@ -27,10 +26,8 @@ def _fields(template: str) -> set[str]:
 
 
 def test_version() -> None:
-    """Format 2, read by readers of 2 only; codecs and frame string per §23."""
+    """Format 3; codecs and frame string."""
     assert fmt.FORMAT_VERSION == 3
-    assert fmt.FORMAT_VERSION_SINGLE_GRID == 2
-    assert fmt.READERS_ACCEPT == (2, 3)
     assert fmt.WORLD_FRAME == "X=y/1000,Y=x/1000,Z=-z/1000 km"
     assert fmt.LIBVER == ("v110", "latest")
     assert (fmt.ZSTD_FILTER_ID, fmt.ZSTD_LEVEL) == (32015, 3)
@@ -45,23 +42,19 @@ def test_layout_constants() -> None:
     assert fmt.PYRAMID_MIN_EXTENT == 16
     assert fmt.PYRAMID_MAX_VALUES == 2_000_000
     assert (fmt.DECADES, fmt.BITS) == (4, 8)
-    assert fmt.CODED_DATASETS[:4] == (
-        fmt.VOLUME,
+    assert set(fmt.CODED_DATASETS) == {
         fmt.SURFACE,
-        fmt.PEAK,
         fmt.SURFACE_PEAK,
-    )
-    assert set(fmt.CODED_DATASETS[4:]) == {
-        fmt.PEAK_LEVEL0,
         fmt.GRIDS_VOLUME,
         fmt.GRIDS_PEAK,
         fmt.GRIDS_PEAK_LEVEL0,
     }
+    assert fmt.CODE_STEPS == (1, 3)
 
 
 def test_attribute_names_unique() -> None:
     """No two root, coded or rupture attributes share a name."""
-    assert len(set(fmt.ROOT_ATTRS)) == len(fmt.ROOT_ATTRS) == 28
+    assert len(set(fmt.ROOT_ATTRS)) == len(fmt.ROOT_ATTRS) == 30
     assert {fmt.ATTR_LAYOUT, fmt.ATTR_TIME_STRIDE} <= set(fmt.ROOT_ATTRS)
     assert len(set(fmt.CODED_ATTRS)) == len(fmt.CODED_ATTRS)
     assert len(set(fmt.RUPTURE_ATTRS)) == len(fmt.RUPTURE_ATTRS) == 8
@@ -69,9 +62,7 @@ def test_attribute_names_unique() -> None:
 
 def test_every_dataset_has_dtype_and_units() -> None:
     """The dtype and units tables cover the same datasets; coded data is u1."""
-    material = {f"/material/{name}" for name in fmt.MATERIAL_NAMES}
-    assert set(fmt.DATASET_UNITS) - material == set(fmt.DATASET_DTYPES) - {fmt.MATERIAL}
-    assert material <= set(fmt.DATASET_UNITS)
+    assert set(fmt.DATASET_UNITS) == set(fmt.DATASET_DTYPES)
     assert set(fmt.DATASET_SHAPES) == set(fmt.DATASET_DTYPES)
     for template in fmt.CODED_DATASETS:
         assert fmt.DATASET_DTYPES[template] == "|u1"
@@ -86,15 +77,14 @@ def test_templates(template: str) -> None:
 
 
 def test_examples() -> None:
-    """Templates expand to the paths DESIGN.md §26-27 names."""
-    assert fmt.VOLUME.format(level=1, field="mag") == "/vol1/mag"
+    """Templates expand to the documented paths."""
+    assert fmt.GRIDS_VOLUME.format(grid=1, level=1, field="mag") == "/grids/1/vol1/mag"
     assert fmt.SURFACE.format(level=0, field="mag") == "/surface0/mag"
-    assert fmt.PEAK.format(field="mag") == "/peak/mag"
+    assert fmt.GRIDS_PEAK.format(grid=0, field="mag") == "/grids/0/peak/mag"
     assert fmt.SURFACE_PEAK.format(field="mag") == "/peak/surface_mag"
     assert fmt.STATS_KEY.format(measure="mag", statistic="p99.9") == "mag_p99.9"
-    assert fmt.MATERIAL_VS_LEVEL.format(level=2) == "/material/vol2/vs"
     assert fmt.SEGMENT_SLIP_M.format(segment="s0") == "/rupture/segments/s0/slip_m"
-    assert fmt.MOMENT_RATE.format(curve="sw4_mu") == "/rupture/moment_rate/sw4_mu"
+    assert fmt.MOMENT_RATE == "/rupture/moment_rate/sw4_mu_prefiltered"
     assert fmt.DISPLAY_KEY.format(kind="mag") == "mag_vmax"
 
 

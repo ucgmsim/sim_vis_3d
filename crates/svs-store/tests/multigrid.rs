@@ -1,28 +1,15 @@
-//! WP-MG2: `Hdf5Store` and `SyntheticStore` on slab and multi-grid stores (DESIGN.md §32):
-//! the fixtures' sidecars (`fake_v2_slab`, `fake_v3_multigrid`: attributes, points on both
-//! sides of each interface, the depth-to-grid map, chunk rows), the Python reference reader
-//! on `.scratch/stores/allgrids_topo.svs.h5` (skipped when absent), and the absent-level
-//! rule (level 0 below a slab is `Absent`, never coarser).
-#![cfg(feature = "hdf5")]
+//! `Hdf5Store` and `SyntheticStore` on multi-grid stores (DESIGN.md §32): every grid of
+//! `fake_multigrid` and of the real `.scratch/stores/rch_allgrids.svs.h5` (skipped when
+//! absent) against the Python reference reader, and the synthetic stack.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use svs_core::{Axis, stack};
-use svs_schema::{Field, paths};
 use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError, SyntheticStore, TexFrame};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn fixture(name: &str) -> PathBuf {
-    root().join(format!("testdata/stores/{name}.svs.h5"))
-}
-
-fn sidecar(name: &str) -> Value {
-    let p = root().join(format!("testdata/stores/{name}.expected.json"));
-    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
 }
 
 fn usizes(v: &Value) -> Vec<usize> {
@@ -36,178 +23,18 @@ fn codes(t: &TexFrame) -> &[u8] {
     }
 }
 
-/// What a coded dataset path is: (grid, Some(level) for a volume, None for a peak, whether
-/// it is the slab peak).
-fn resolve(ds: &str, grids: u32) -> (u8, Option<u8>, bool) {
-    for g in 0..grids.max(1) {
-        for l in 0..4u32 {
-            let v = if grids > 1 {
-                paths::grids_volume(g, l, Field::Mag)
-            } else {
-                paths::volume(l, Field::Mag)
-            };
-            if ds == v {
-                return (g as u8, Some(l as u8), false);
-            }
-        }
-        let (p, p0) = if grids > 1 {
-            (paths::grids_peak(g, Field::Mag), paths::grids_peak_level0(g, Field::Mag))
-        } else {
-            (paths::peak(Field::Mag), paths::peak_level0(Field::Mag))
-        };
-        if ds == p {
-            return (g as u8, None, false);
-        }
-        if ds == p0 {
-            return (g as u8, None, true);
-        }
-    }
-    panic!("unexpected dataset {ds}")
-}
-
-/// Every point of a sidecar (volume and peak datasets of every grid; surfaces skipped).
-fn check_point(store: &Hdf5Store, p: &Value, grids: u32) {
-    let ds = p["dataset"].as_str().unwrap();
-    if ds.contains("surface") {
-        return;
-    }
-    let (g, level, slab_peak) = resolve(ds, grids);
-    let finest = store.meta().grids[usize::from(g)].volume_finest_level;
-    let t = match level {
-        Some(l) => store.read_grid_frame(g, l, p["frame"].as_u64().unwrap() as usize).unwrap(),
-        None if slab_peak => store.read_grid_static(g, StaticField::PeakMag, 0).unwrap(),
-        None => store.read_grid_static(g, StaticField::PeakMag, finest).unwrap(),
-    };
-    let ijk = usizes(&p["index"]);
-    let [_, nj, nk] = t.dims;
-    let code = codes(&t)[(ijk[0] * nj + ijk[1]) * nk + ijk[2]];
-    assert_eq!(u64::from(code), p["code"].as_u64().unwrap(), "{p}");
-    let value = t.buf.companding().unwrap().decode_f64(code);
-    let want = p["value_m_s"].as_f64().unwrap();
-    assert!((value - want).abs() <= 1e-12 * want.abs(), "{p}: {value}");
-}
-
-fn check_chunk_rows(store: &Hdf5Store, exp: &Value) {
-    for r in exp["chunk_rows"].as_array().unwrap() {
-        let ds = r["dataset"].as_str().unwrap();
-        let frame = r["frame"].as_u64().unwrap() as usize;
-        let chunk = usizes(&r["chunks"][0]);
-        let (grid, cshape) = store.chunk_layout_of(ds).unwrap();
-        assert_eq!(cshape.to_vec(), chunk[1..].to_vec(), "{ds}");
-        for row in r["rows"].as_array().unwrap() {
-            let c = usizes(&row["chunk"]);
-            let lin = (c[1] * grid[1] + c[2]) * grid[2] + c[3];
-            let got = store.chunk_table_row(ds, frame, lin).unwrap();
-            assert_eq!(got, [row["offset"].as_u64().unwrap(), row["size"].as_u64().unwrap()]);
-        }
-    }
-}
-
-#[test]
-fn slab_fixture_matches_its_sidecar() {
-    let exp = sidecar("fake_v2_slab");
-    let store = Hdf5Store::open(&fixture("fake_v2_slab")).unwrap();
-    let m = store.meta();
-    let nk0 = exp["level0_nk"].as_u64().unwrap() as usize;
-    assert_eq!(m.volume_finest_level, 1);
-    assert_eq!(m.grids.len(), 1);
-    assert_eq!(m.grids[0].level0_nk, nk0);
-    assert!(m.grids[0].has_slab());
-    for (l, s) in exp["level_shapes"].as_array().unwrap().iter().enumerate() {
-        assert_eq!(store.level_shape(l as u8).to_vec(), usizes(s), "level {l}");
-    }
-    for p in exp["points"].as_array().unwrap() {
-        check_point(&store, p, 1);
-    }
-    check_chunk_rows(&store, &exp);
-    // Level 0 below the slab is absent, never coarser; above it, a plane of nk0 layers.
-    let below = store.read_plane(Axis::Z, nk0, 0, 0);
-    assert!(matches!(below, Err(StoreError::Absent(_))), "{below:?}");
-    assert!(store.read_plane(Axis::Z, nk0 - 1, 0, 0).is_ok());
-    assert_eq!(store.read_plane(Axis::X, 3, 0, 0).unwrap().dims, [1, 36, nk0]);
-    assert_eq!(store.read_static(StaticField::Vs, 0).unwrap().dims, [40, 36, nk0]);
-    assert_eq!(store.read_static(StaticField::PeakMag, 0).unwrap().dims, [40, 36, nk0]);
-    // The parts: slab over the rest, meeting half-way below the last slab layer.
-    let parts = stack::parts(&m.grids);
-    assert_eq!(parts.len(), 2);
-    assert_eq!(parts[0].k_range[1], nk0 as f64 - 0.5);
-    assert!(parts[0].slab && !parts[1].slab);
-}
-
-#[test]
-fn multigrid_fixture_matches_its_sidecar() {
-    let exp = sidecar("fake_v3_multigrid");
-    let store = Hdf5Store::open(&fixture("fake_v3_multigrid")).unwrap();
-    let m = store.meta();
-    assert_eq!(m.format_version, 3);
-    let n = exp["grid_count"].as_u64().unwrap() as usize;
-    assert_eq!(m.grids.len(), n);
-    let mut k_offset = 0;
-    for (g, e) in m.grids.iter().zip(exp["grids"].as_array().unwrap()) {
-        assert_eq!(g.h_m(), e["h_m"].as_f64().unwrap());
-        assert_eq!(g.grid.shape.to_vec(), usizes(&e["shape"]));
-        let o: Vec<f64> =
-            e["origin_m"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-        assert_eq!(g.grid.origin_m.to_vec(), o);
-        assert_eq!(g.curvilinear, e["curvilinear"].as_bool().unwrap());
-        assert_eq!(u64::from(g.volume_finest_level), e["volume_finest_level"].as_u64().unwrap());
-        assert_eq!(g.levels.len(), e["levels"].as_u64().unwrap() as usize);
-        assert_eq!(g.depth_top_m, e["depth_top_m"].as_f64().unwrap());
-        assert_eq!(g.depth_bottom_m, e["depth_bottom_m"].as_f64().unwrap());
-        let slab = e["level0_nk"]
-            .as_u64()
-            .map_or(if g.volume_finest_level == 0 { g.grid.shape[2] } else { 0 }, |v| v as usize);
-        assert_eq!(g.level0_nk, slab, "grid {}", g.n);
-        if let Some(z0) = e["z_first_m"].as_f64() {
-            assert_eq!(g.layer_depth_m[0], z0);
-            assert_eq!(*g.layer_depth_m.last().unwrap(), e["z_last_m"].as_f64().unwrap());
-        }
-        assert_eq!(g.k_offset, k_offset);
-        k_offset += g.grid.shape[2];
-    }
-    for p in exp["points"].as_array().unwrap() {
-        check_point(&store, p, n as u32);
-    }
-    for ip in exp["interface_points"].as_array().unwrap() {
-        check_point(&store, &ip["upper_last_layer"], n as u32);
-        check_point(&store, &ip["lower_first_layer"], n as u32);
-    }
-    // The depth-to-grid map.
-    for d in exp["depth_to_grid"].as_array().unwrap() {
-        let z = d["z_m"].as_f64().unwrap();
-        let (g, k) = stack::locate_depth(&m.grids, z);
-        assert_eq!(
-            (g as u64, k as u64),
-            (d["grid"].as_u64().unwrap(), d["k"].as_u64().unwrap()),
-            "z = {z}"
-        );
-    }
-    check_chunk_rows(&store, &exp);
-    // Grid 0's slab: level 0 below it is absent.
-    let nk0 = m.grids[0].level0_nk;
-    assert!(matches!(store.read_grid_plane(0, Axis::Z, nk0, 0, 0), Err(StoreError::Absent(_))));
-    assert!(matches!(store.read_grid_frame(3, 0, 0), Err(StoreError::Absent(_))));
-    // The scene: a stacked grid of every layer, the relief remapping depth.
-    let scene = svs_store::scene_info(&store);
-    assert_eq!(scene.grid.shape[2], k_offset);
-    let t = scene.topography.as_deref().expect("stack relief");
-    let lower = &m.grids[1];
-    let p = t.displace_km(scene.grid.node_world_km([0, 0, lower.k_offset + 1]));
-    assert!((p.z + lower.layer_depth_m[1] / 1000.0).abs() < 1e-6, "{p}");
-}
-
 #[test]
 fn synthetic_stacked_store() {
     let s = SyntheticStore::stacked();
     let m = s.meta();
     assert_eq!(m.grids.len(), 2);
     assert!(m.grids[0].has_slab());
-    assert_eq!(s.level_shape(0), [40, 36, 12]);
-    assert!(matches!(s.read_plane(Axis::Z, 12, 0, 0), Err(StoreError::Absent(_))));
-    assert_eq!(s.read_plane(Axis::Y, 5, 0, 0).unwrap().dims, [40, 1, 12]);
+    assert_eq!(s.grid_level_shape(0, 0), [40, 36, 12]);
+    assert!(matches!(s.read_grid_plane(0, Axis::Z, 12, 0, 0), Err(StoreError::Absent(_))));
+    assert_eq!(s.read_grid_plane(0, Axis::Y, 5, 0, 0).unwrap().dims, [40, 1, 12]);
     assert_eq!(s.read_grid_plane(1, Axis::X, 3, 0, 0).unwrap().dims, [1, 19, 8]);
     assert!(matches!(s.read_grid_plane(2, Axis::X, 3, 0, 0), Err(StoreError::Absent(_))));
-    let c0 = s.read_frame(1, 5).unwrap().buf.companding().unwrap();
+    let c0 = s.read_grid_frame(0, 1, 5).unwrap().buf.companding().unwrap();
     let c1 = s.read_grid_frame(1, 0, 5).unwrap().buf.companding().unwrap();
     assert_eq!(c0, c1, "one companding");
     let scene = svs_store::scene_info(&s);
@@ -216,22 +43,40 @@ fn synthetic_stacked_store() {
 }
 
 #[test]
-fn allgrids_topo_equals_python_reader() {
-    let store_path = root().join(".scratch/stores/allgrids_topo.svs.h5");
-    if !store_path.exists() {
-        eprintln!("skipping: {} absent", store_path.display());
+fn multigrid_fixture_equals_python_reader() {
+    let path = root().join("testdata/stores/fake_multigrid.svs.h5");
+    equals_python_grids(&path, 1, 27);
+}
+
+#[test]
+fn single_fixture_equals_python_grids() {
+    let path = root().join("testdata/stores/fake_single.svs.h5");
+    equals_python_grids(&path, 1, 9);
+}
+
+#[test]
+fn rch_allgrids_equals_python_reader() {
+    let path = root().join(".scratch/stores/rch_allgrids.svs.h5");
+    if !path.exists() {
+        eprintln!("skipping: {} absent", path.display());
         return;
     }
-    let dir = std::env::temp_dir().join(format!("svs-mg2-{}", std::process::id()));
+    equals_python_grids(&path, 1, 27);
+}
+
+/// Every grid of a store against `python_expect_grids.py` (planes, peaks, layer depths,
+/// the depth-to-grid map).
+fn equals_python_grids(store_path: &Path, frame: usize, min_planes: usize) {
+    let tag = store_path.file_name().unwrap().to_string_lossy().into_owned();
+    let dir = std::env::temp_dir().join(format!("svs-mg-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("grids.json");
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/python_expect_grids.py");
-    let frame = 1usize;
     let status = Command::new("uv")
         .current_dir(root())
         .args(["run", "--quiet", "python"])
         .arg(&script)
-        .arg(&store_path)
+        .arg(store_path)
         .arg(&out)
         .arg(frame.to_string())
         .status()
@@ -239,7 +84,7 @@ fn allgrids_topo_equals_python_reader() {
     assert!(status.success());
     let py: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     std::fs::remove_file(&out).ok();
-    let store = Hdf5Store::open(&store_path).unwrap();
+    let store = Hdf5Store::open(store_path).unwrap();
     let m = store.meta();
     let pg = py["grids"].as_array().unwrap();
     assert_eq!(m.grids.len(), pg.len());
@@ -272,7 +117,7 @@ fn allgrids_topo_equals_python_reader() {
         let want: Vec<u8> = usizes(&e["peak_codes"]).into_iter().map(|c| c as u8).collect();
         assert!(codes(&peak) == want.as_slice(), "grid {n} peak");
     }
-    assert!(planes >= 27);
+    assert!(planes >= min_planes);
     for d in py["locate"].as_array().unwrap() {
         let z = d["z_m"].as_f64().unwrap();
         let (g, k) = stack::locate_depth(&m.grids, z);
@@ -284,7 +129,7 @@ fn allgrids_topo_equals_python_reader() {
     }
 }
 
-/// WP-MG3 (real data, `--ignored`): on the Fiordland parent-stack store, the drawn
+/// On the Fiordland parent-stack store, the drawn
 /// positions of the top grid's last layer and of every layer of the 400 m curvilinear grid
 /// below it match SW4's own z (sampled from the `.ssi` into
 /// `.scratch/mg3/interface_samples.json` by `.scratch/mg3/interface_check.py`). Prints the

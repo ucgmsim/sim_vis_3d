@@ -1,18 +1,12 @@
-//! The agent API (DESIGN.md §13, revised by §26–§30) on axum: routes under `/api/v1`,
-//! bearer-token auth, Host/Origin checks, SSE events, the discovery file.
+//! The agent API (DESIGN.md §13) on axum: routes under `/api/v1`, bearer-token auth,
+//! Host/Origin checks, the discovery file.
 //!
-//! Owner: WP-R7a. Routes: `GET /health` (no token), `GET /info`, `GET /state`,
-//! `POST /commands`, `GET /status`, `GET /wait`, `POST /screenshot`, `GET /moment-rate`,
-//! `GET /events` (SSE), `GET /api-schema`. No series, receiver or pick-series routes (§26.2).
+//! Routes: `GET /health` (no token), `GET /info`, `GET /state`, `POST /commands`,
+//! `GET /status`, `GET /wait`, `POST /screenshot`, `GET /moment-rate`.
 //!
-//! `// R7:` decisions (design silent or overridden):
-//! - Flags follow the work package, not §13.7: `--bind ADDR` and `--port N` instead of
-//!   `--listen`; any non-loopback bind must be asked for explicitly, `0.0.0.0` included
-//!   (no separate `--listen-all`). The token is generated unless given (`TokenMode::Given`).
+//! - Flags: `--bind ADDR` and `--port N`; any non-loopback bind, `0.0.0.0` included, must
+//!   be asked for explicitly. The token is generated unless given (`TokenMode::Given`).
 //! - `/health` is the only route without a token (liveness probes, `svs ctl` discovery).
-//! - SSE ids: `state`/`ready` events carry their revision, `status` events the status's
-//!   `planned_revision`; resume (`Last-Event-ID` or `?since=`) replays the engine's ring
-//!   after that revision, then streams live events (state/ready already replayed skipped).
 //! - `POST /screenshot` with no `width`/`height` uses the server's `--size`.
 //! - The discovery directory can be overridden ([`ServerOptions::discovery_dir`]) so
 //!   in-process tests, which share one pid, do not collide.
@@ -21,13 +15,10 @@ use axum::body::Bytes;
 use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::StreamExt;
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -35,9 +26,9 @@ use std::time::Duration;
 use svs_engine::Engine;
 use svs_session::{
     API_PREFIX, ApiError, ApiErrorBody, CommandBatch, CommandsRequest, CommandsResponse,
-    DiscoveryFile, ErrorCode, Event, FramesInfo, GridInfo, HealthResponse, InfoResponse,
-    LevelSummary, MomentRateQuery, Origin, ReliefInfo, SavedView, SessionHandle, StateResponse,
-    WaitMode, WaitQuery, WaitResponse,
+    DiscoveryFile, ErrorCode, FramesInfo, GridInfo, HealthResponse, InfoResponse, LevelSummary,
+    MomentRateQuery, Origin, ReliefInfo, SessionHandle, StateResponse, WaitMode, WaitQuery,
+    WaitResponse,
 };
 use tokio::sync::watch;
 
@@ -124,7 +115,7 @@ impl Drop for RunningServer {
 
 /// Router configuration.
 #[derive(Debug, Clone)]
-pub struct RouterConfig {
+pub(crate) struct RouterConfig {
     /// Required bearer token.
     pub token: String,
     /// Bound address (Host check).
@@ -137,7 +128,6 @@ pub struct RouterConfig {
 struct AppState {
     engine: Arc<Engine>,
     cfg: Arc<RouterConfig>,
-    stop: watch::Receiver<bool>,
 }
 
 fn random_token() -> std::io::Result<String> {
@@ -167,7 +157,7 @@ pub async fn serve(
     let (stop_tx, stop_rx) = watch::channel(false);
     let cfg =
         RouterConfig { token: token.clone(), bound: addr, default_size: options.default_size };
-    let app = router_with_stop(engine.clone(), cfg, stop_rx.clone());
+    let app = router(engine.clone(), cfg);
     let file = DiscoveryFile {
         url: url.clone(),
         token: Some(token.clone()),
@@ -195,15 +185,9 @@ pub async fn serve(
     })
 }
 
-/// The router (exposed for in-process tests). SSE streams end when the process does.
-pub fn router(engine: Arc<Engine>, cfg: RouterConfig) -> Router {
-    let (tx, rx) = watch::channel(false);
-    std::mem::forget(tx); // never signalled: streams live as long as the router
-    router_with_stop(engine, cfg, rx)
-}
-
-fn router_with_stop(engine: Arc<Engine>, cfg: RouterConfig, stop: watch::Receiver<bool>) -> Router {
-    let state = AppState { engine, cfg: Arc::new(cfg), stop };
+/// The router (exposed for in-process tests).
+pub(crate) fn router(engine: Arc<Engine>, cfg: RouterConfig) -> Router {
+    let state = AppState { engine, cfg: Arc::new(cfg) };
     let authed = Router::new()
         .route("/info", get(info))
         .route("/state", get(get_state))
@@ -212,8 +196,6 @@ fn router_with_stop(engine: Arc<Engine>, cfg: RouterConfig, stop: watch::Receive
         .route("/wait", get(wait))
         .route("/screenshot", post(screenshot))
         .route("/moment-rate", get(moment_rate))
-        .route("/events", get(events))
-        .route("/api-schema", get(api_schema))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     let api = Router::new().route("/health", get(health)).merge(authed);
     Router::new()
@@ -326,14 +308,8 @@ pub const WORLD_FRAME: &str = "X=y/1000,Y=x/1000,Z=-z/1000 km";
 /// `GET /info` body built from the scene and the store's layout attribute.
 pub fn info_of(engine: &Engine) -> InfoResponse {
     let sc = engine.scene();
-    let layout: serde_json::Value = engine
-        .store()
-        .meta()
-        .layout_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(serde_json::Value::Null);
     let meta = engine.store().meta();
+    let layout = serde_json::from_str(&meta.layout_json).unwrap_or(serde_json::Value::Null);
     let envelope = meta.time_aggregate == "max";
     let ts = &sc.frame_times_s;
     let units: BTreeMap<String, String> = [
@@ -388,11 +364,12 @@ pub fn info_of(engine: &Engine) -> InfoResponse {
         time_stride: meta.time_stride,
         time_aggregate: meta.time_aggregate.clone(),
         grids: svs_session::GridSummary::of_scene(sc),
-        // WP-MG2: a flat multi-grid store's depth-only relief is not reported.
-        relief: sc.topography.as_deref().filter(|_| sc.curvilinear).map(|t| ReliefInfo {
-            elevation_range_m: t.elevation_range_m(),
-            layer_weight: if t.layer_weight_fallback { "linear_fallback" } else { "stored" }.into(),
-        }),
+        // A flat multi-grid store's depth-only relief is not reported.
+        relief: sc
+            .topography
+            .as_deref()
+            .filter(|_| sc.curvilinear)
+            .map(|t| ReliefInfo { elevation_range_m: t.elevation_range_m() }),
     }
 }
 
@@ -403,7 +380,7 @@ async fn info(State(s): State<AppState>) -> Json<InfoResponse> {
 async fn get_state(State(s): State<AppState>) -> Json<StateResponse> {
     let snap = s.engine.snapshot();
     Json(StateResponse {
-        view: SavedView::capture(s.engine.scene(), &snap.state),
+        state: snap.state.clone(),
         revision: snap.revision,
         status: (*s.engine.status()).clone(),
     })
@@ -497,89 +474,14 @@ async fn moment_rate(
     State(s): State<AppState>,
     Query(q): Query<MomentRateQuery>,
 ) -> Result<Response, ApiFail> {
-    let curve = q.curve.unwrap_or(s.engine.snapshot().state.plot.moment_curve);
     if matches!(q.format, Some(f) if f != svs_session::DataFormat::Json) {
         return Err(err(ErrorCode::Invalid, "moment-rate: only format=json is served"));
     }
     let r = s
         .engine
-        .moment_rate(curve)
-        .ok_or_else(|| err(ErrorCode::NotFound, format!("no moment-rate curve {curve:?}")))?;
+        .moment_rate()
+        .ok_or_else(|| err(ErrorCode::NotFound, "the store has no moment rate"))?;
     Ok(Json((*r).clone()).into_response())
-}
-
-async fn api_schema() -> Json<serde_json::Value> {
-    Json(svs_session::schema::api_schema())
-}
-
-// ---------------------------------------------------------------------------------------
-// SSE
-// ---------------------------------------------------------------------------------------
-
-/// SSE id of an event (R7, module docs).
-pub fn event_id(e: &Event, current: u64) -> u64 {
-    match e {
-        Event::State(x) => x.revision,
-        Event::Ready(x) => x.revision,
-        Event::Status(st) => st.planned_revision,
-        Event::Error(_) => current,
-    }
-}
-
-async fn events(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<svs_session::EventsQuery>,
-) -> Result<impl IntoResponse, ApiFail> {
-    let last = headers
-        .get("last-event-id")
-        .and_then(|h| h.to_str().ok())
-        .map(|h| {
-            h.trim().parse::<u64>().map_err(|_| err(ErrorCode::BadRequest, "bad Last-Event-ID"))
-        })
-        .transpose()?;
-    let since = last.or(q.since);
-    // Subscribe before reading the ring, so nothing falls between the two.
-    let rx = s.engine.subscribe_events();
-    let engine = s.engine.clone();
-    let replay: Vec<Event> = since.map(|r| engine.events_since(r)).unwrap_or_default();
-    let floor = replay
-        .iter()
-        .filter(|e| matches!(e, Event::State(_) | Event::Ready(_)))
-        .map(|e| event_id(e, 0))
-        .max()
-        .unwrap_or(0)
-        .max(since.unwrap_or(0));
-    let live = futures_util::stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(e) => return Some((e, rx)),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    })
-    .filter(move |e| {
-        let keep = match e {
-            Event::State(x) => x.revision > floor,
-            Event::Ready(x) => x.revision > floor,
-            _ => true,
-        };
-        std::future::ready(keep)
-    });
-    let mut stop = s.stop.clone();
-    let stream = futures_util::stream::iter(replay)
-        .chain(live)
-        .map(move |e| {
-            let id = event_id(&e, engine.snapshot().revision);
-            Ok::<_, Infallible>(
-                SseEvent::default().event(e.name()).id(id.to_string()).data(e.data_json()),
-            )
-        })
-        .take_until(async move {
-            let _ = stop.wait_for(|s| *s).await;
-        });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -613,7 +515,7 @@ pub mod discovery {
     }
 
     /// Writes `session-<pid>.json` (mode 0600) into `dir`, atomically (temp + rename).
-    pub fn write_in(dir: &Path, file: &DiscoveryFile) -> std::io::Result<PathBuf> {
+    pub(crate) fn write_in(dir: &Path, file: &DiscoveryFile) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(dir)?;
         {
             use std::os::unix::fs::PermissionsExt;
@@ -634,7 +536,7 @@ pub mod discovery {
     }
 
     /// Whether process `pid` is alive.
-    pub fn alive(pid: u32) -> bool {
+    pub(crate) fn alive(pid: u32) -> bool {
         Path::new(&format!("/proc/{pid}")).exists()
     }
 
@@ -671,7 +573,7 @@ pub mod discovery {
     }
 
     /// The current time, RFC 3339 UTC, seconds.
-    pub fn now_utc() -> String {
+    pub(crate) fn now_utc() -> String {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()) as i64;

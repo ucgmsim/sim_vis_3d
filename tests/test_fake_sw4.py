@@ -118,42 +118,6 @@ def test_ssi_values_are_analytic(
                 )
 
 
-def test_step_case_holds_displacement(make_fake_case: FakeFactory) -> None:
-    """A step-like point source writes the step field, which keeps its offset."""
-    case = make_fake_case(source="point_step")
-    with h5py.File(case.ssi_path, "r") as handle:
-        surface = handle["vel_0 ijk layout"][:, :, :, 0]
-    final = surface[-1]
-    np.testing.assert_allclose(final, analytic.AMPLITUDE_M_S[0], rtol=1e-4)
-    assert np.abs(surface[0]).max() < 0.01 * analytic.AMPLITUDE_M_S[0]
-
-
-def test_velocity_field_has_the_v1_pattern(fake_case: fake_sw4.FakeCase) -> None:
-    """The plane wave dies out but its integral keeps an offset (DESIGN.md §5.1 V1)."""
-    with h5py.File(fake_case.ssi_path, "r") as handle:
-        u = handle["vel_0 ijk layout"][:, :, :, 0].astype(np.float64)
-    integral = np.cumsum(u, axis=0) * analytic.FRAME_DT_S
-    r_end = np.abs(u[-1]) / np.abs(u).max(axis=0)
-    r_int = np.abs(integral[-1]) / np.abs(integral).max(axis=0)
-    assert np.median(r_end) < 0.1
-    assert np.median(r_int) > 0.2
-
-
-def test_displacement_is_the_integral_of_velocity() -> None:
-    """`analytic.displacement` is the exact integral of `analytic.velocity`."""
-    t = np.linspace(0.0, analytic.T_END_S, 60001)
-    v = analytic.velocity(t, 7000.0, 9000.0, 500.0)
-    trapezoid = np.concatenate(
-        [
-            np.zeros((1, 3)),
-            np.cumsum((v[1:] + v[:-1]) / 2 * np.diff(t)[:, None], axis=0),
-        ]
-    )
-    np.testing.assert_allclose(
-        analytic.displacement(t, 7000.0, 9000.0, 500.0), trapezoid, atol=1e-11
-    )
-
-
 def _read_volimage_raw(path: str) -> tuple[tuple, list[tuple], bytes, int]:
     """Parse a volimage header by hand, per README A.2."""
     with open(path, "rb") as handle:
@@ -243,27 +207,6 @@ def test_volimage_modes(fake_case: fake_sw4.FakeCase) -> None:
         assert first == pytest.approx(float(expected), rel=1e-6)
 
 
-def test_receivers_sample_the_ssi_field(fake_case: fake_sw4.FakeCase) -> None:
-    """Receivers record every solver step from t = 0, in x, y, z, and agree with
-    the ``.ssi`` at frame n when the step is (n + 1) x dumpInterval."""
-    with h5py.File(fake_case.ssi_path, "r") as handle:
-        for name, (i, j, k) in fake_sw4.RECEIVER_NODES.items():
-            text = fake_case.receivers[name].read_text().splitlines()
-            assert text[0] == "# Author: SW4"
-            assert "# Column 2: X displacement (m)" in text
-            data = np.loadtxt(fake_case.receivers[name], comments="#")
-            assert data.shape == (analytic.N_STEPS + 1, 4)
-            np.testing.assert_allclose(data[:, 0], np.arange(data.shape[0]) * 0.025)
-            steps = (np.arange(analytic.NT) + 1) * analytic.DUMP_INTERVAL
-            for c, dataset in enumerate(fake_sw4.VEL_DATASETS):
-                np.testing.assert_allclose(
-                    handle[dataset][:, i, j, k],
-                    data[steps, c + 1],
-                    rtol=1e-6,
-                    atol=1e-12,
-                )
-
-
 def test_input_file_describes_the_ssi(fake_case: fake_sw4.FakeCase) -> None:
     """The ``ssioutput`` box, by SW4's node rule, gives the ``.ssi`` shape."""
     commands: dict[str, list[dict[str, str]]] = {}
@@ -287,7 +230,6 @@ def test_input_file_describes_the_ssi(fake_case: fake_sw4.FakeCase) -> None:
     assert float(commands["time"][0]["t"]) == analytic.T_END_S
     assert commands["fileio"][0]["path"] == "output"
     assert "rupturehdf5" in commands
-    assert len(commands["rec"]) == len(fake_sw4.RECEIVER_NODES)
 
 
 def test_sw4_index_rules() -> None:

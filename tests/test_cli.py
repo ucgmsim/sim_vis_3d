@@ -55,11 +55,12 @@ def test_info(cli_store: Path) -> None:
     result = runner.invoke(app, ["info", str(cli_store), "--json"])
     assert result.exit_code == 0, result.output
     record = json.loads(result.stdout)
-    assert record["format_version"] == 2
+    assert record["format_version"] == 3
+    assert [g["grid"] for g in record["grids"]] == [0]
     assert record["grid"]["shape"] == [40, 36, 20]
     assert record["fields"] == ["mag"]
     assert record["companding"]["vref"] > 0
-    assert "/vol0" in record["bytes_by_group"]
+    assert "/grids" in record["bytes_by_group"]
     text = runner.invoke(app, ["info", str(cli_store)])
     assert text.exit_code == 0 and "compand" in text.stdout
 

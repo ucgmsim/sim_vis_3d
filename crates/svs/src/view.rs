@@ -1,8 +1,8 @@
 //! `svs view`: an eframe window hosting `svs_gui::Gui` over an in-process engine, plus the
 //! same HTTP agent API as `svs serve` (token, discovery file, loopback by default), so an
-//! agent can drive the visible session (WP-R6).
+//! agent can drive the visible session.
 //!
-//! `// R6:` decisions:
+//! Behaviour:
 //! - Device: eframe creates it (wgpu backend, Vulkan forced unless `WGPU_BACKEND`, the
 //!   adapter's limits requested as the engine does) and the engine is started on that
 //!   device from the creation context (`GpuContext::from_parts`, the §10.2 fallback): the
@@ -29,7 +29,7 @@ use svs_engine::{Engine, EngineOptions};
 
 /// `svs view` arguments.
 #[derive(Debug, Args)]
-pub struct ViewArgs {
+pub(crate) struct ViewArgs {
     /// Store (`*.svs.h5`); omitted with `--synthetic`.
     #[arg(required_unless_present = "synthetic")]
     pub store: Option<PathBuf>,
@@ -51,7 +51,7 @@ pub struct ViewArgs {
     /// API bearer token (default: a fresh random one).
     #[arg(long)]
     pub token: Option<String>,
-    /// Initial view (a saved view or a `GET /state` body).
+    /// Initial view (a `ViewState` JSON or a `GET /state` body).
     #[arg(long)]
     pub state: Option<PathBuf>,
 }
@@ -120,8 +120,8 @@ impl eframe::App for ViewApp {
 }
 
 /// Runs the window until closed.
-pub fn run(args: ViewArgs) -> ExitCode {
-    // WP-L1: open the store while eframe creates the window and the device; the creation
+pub(crate) fn run(args: ViewArgs) -> ExitCode {
+    // Open the store while eframe creates the window and the device; the creation
     // callback joins it.
     let (synthetic, path) = (args.synthetic, args.store.clone());
     let opening = std::thread::spawn(move || open_store(synthetic, path.as_deref()));

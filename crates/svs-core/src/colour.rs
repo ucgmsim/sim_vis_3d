@@ -10,8 +10,8 @@
 //! - log: s = 1 + log10(v/vmax)/decades, s = 0 for v ≤ 0;
 //! - asinh: s = asinh(v/v0)/asinh(vmax/v0);
 //!
-//! R9 (§26.3): the viewer displays only the unsigned magnitude, so the signed normaliser
-//! paths and the diverging LUT of `colour.py` are not ported.
+//! The viewer displays only the unsigned magnitude, so the signed normaliser
+//! paths of `colour.py` are not ported.
 //! - clamp to [0, 1] keeping NaN (and −0.0, as NumPy's `clip` does), then cast to f32;
 //! - LUT index floor(s·255 + 0.5); masked or non-finite → [`MASKED_RGB`].
 
@@ -29,7 +29,7 @@ pub const DEFAULT_DECADES: f64 = 2.0;
 pub const LUT_SIZE: usize = 256;
 
 /// How values map to [0, 1] (`colour.Scale`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scale {
     /// Proportional to the value.
@@ -65,7 +65,7 @@ pub fn display_spec(kind: DisplayKind) -> DisplaySpec {
 /// Build it with [`Normaliser::new`] (or the `*_normaliser*` functions), which reject
 /// what Python's `__post_init__` rejects; a hand-built invalid one fails
 /// [`Normaliser::validate`].
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Normaliser {
     /// The scale.
     pub scale: Scale,
@@ -84,7 +84,7 @@ impl Normaliser {
     }
 
     /// The checks of `colour.Normaliser.__post_init__`.
-    pub fn validate(&self) -> Result<(), CoreError> {
+    pub(crate) fn validate(&self) -> Result<(), CoreError> {
         if !(self.vmax.is_finite() && self.vmax > 0.0) {
             return Err(CoreError::Domain(format!(
                 "vmax must be positive and finite, not {}",
@@ -145,11 +145,6 @@ fn clamp01(s: f64) -> f64 {
 pub fn magnitude(xyz: [f64; 3]) -> f64 {
     let [x, y, z] = xyz;
     fmath::sqrt(x * x + y * y + z * z)
-}
-
-/// [`magnitude`] cast to f32 as `colour.display_scalar` returns it.
-pub fn magnitude_f32(xyz: [f64; 3]) -> f32 {
-    magnitude(xyz) as f32
 }
 
 /// The normaliser of a kind with optional overrides (`colour.normaliser_for`): the kind's
@@ -239,8 +234,7 @@ impl Lut {
     }
 }
 
-/// The LUTs the viewer uses, read from `/display/lut`. R9 (§26.3): the store's
-/// `diverging` table is not read; the viewer has no signed kind.
+/// The LUTs the viewer uses, read from `/display/lut`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Luts {
     /// `magnitude` (magma).
@@ -252,13 +246,12 @@ pub struct Luts {
 }
 
 impl Luts {
-    /// The table called `name`; `None` for `diverging` (not used by the viewer, §26.3).
-    pub fn get(&self, name: LutName) -> Option<&Lut> {
+    /// The table called `name`.
+    pub fn get(&self, name: LutName) -> &Lut {
         match name {
-            LutName::Diverging => None,
-            LutName::Magnitude => Some(&self.magnitude),
-            LutName::Vs => Some(&self.vs),
-            LutName::Slip => Some(&self.slip),
+            LutName::Magnitude => &self.magnitude,
+            LutName::Vs => &self.vs,
+            LutName::Slip => &self.slip,
         }
     }
 
@@ -473,6 +466,5 @@ mod tests {
             let spec = display_spec(*k);
             assert_eq!((spec.scale, spec.lut), (Scale::Log, LutName::Magnitude));
         }
-        assert!(Luts::reference().get(LutName::Diverging).is_none());
     }
 }

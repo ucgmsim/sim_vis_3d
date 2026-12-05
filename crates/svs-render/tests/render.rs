@@ -1,9 +1,9 @@
 //! Headless pixel tests of the renderer against CPU expectations (DESIGN.md §18.5 colour
-//! probes, WP-R4, R9). Every expectation is computed here from the data uploaded and the
+//! probes). Every expectation is computed here from the data uploaded and the
 //! svs-core colour port; no checked-in images. Runs on any Vulkan adapter (NVIDIA and
 //! lavapipe in the flake's two shells).
 //!
-//! R9: the wavefield is `mag` as 8-bit log codes. At a node centre the expected value is
+//! The wavefield is `mag` as 8-bit log codes. At a node centre the expected value is
 //! `Companding::decode` of the stored code (code 0: the floor colour, LUT entry 0); between
 //! nodes it is `common::decode_filtered` of the trilinearly filtered code (the GPU filters
 //! codes, i.e. log values).
@@ -24,10 +24,10 @@ use common::*;
 use glam::DVec3;
 use half::f16;
 use svs_core::colour::{self, display_spec, lut_index, vs_normaliser};
-use svs_core::{Axis, Companding, DisplayKind, ObliquePlane, Scale};
+use svs_core::{Axis, Companding, DisplayKind, Scale};
 use svs_render::upload::plane_index_at_level;
 use svs_render::{ResidentPlane, ResidentStatic, ResidentView, wave_normalisers};
-use svs_session::{Orientation, Pick, PickTarget, SliceLayer};
+use svs_session::{Orientation, SliceLayer};
 use svs_store::{SceneStore, StaticField, TexBuf, TexFrame};
 
 const KPP: f64 = 0.025; // km per pixel: 8 px per 200 m texel (§18.5)
@@ -72,35 +72,8 @@ fn filtered_s(
     norm.apply(decode_filtered(c, trilinear(v, dims, f)))
 }
 
-/// An interpolated probe: exact or boundary as [`classify`]; otherwise **off by one** when
-/// the pixel is within ±1 LUT index of the colour of some filtered code within ±1 of the
-/// f64 filtered code (8-bit filter weights, and a sampler that quantises the filtered
-/// R8Unorm value to 8 bits, as lavapipe does: measured within ±1 code); else wrong.
-fn classify_filtered(
-    lut: &svs_core::Lut,
-    norm: &svs_core::Normaliser,
-    c: &Companding,
-    v: &[f64],
-    dims: [usize; 3],
-    f: [f64; 3],
-    got: [u8; 3],
-) -> Probe {
-    let p = classify(lut, filtered_s(norm, c, v, dims, f), got);
-    if p != Probe::Wrong || filtered_s(norm, c, v, dims, f) == 0.0 {
-        return p;
-    }
-    let q = trilinear(v, dims, f);
-    let idx = |q: f64| usize::from(lut_index(norm.apply(decode_filtered(c, q))).unwrap());
-    let (lo, hi) = (idx(q - 1.0), idx(q + 1.0));
-    if lut_indices_of(lut, got).iter().any(|&i| i + 1 >= lo && i <= hi + 1) {
-        Probe::OffByOne
-    } else {
-        Probe::Wrong
-    }
-}
-
 fn lut(fx: &Fixture, kind: DisplayKind) -> &svs_core::Lut {
-    fx.luts().get(display_spec(kind).lut).expect("kind has a LUT")
+    fx.luts().get(display_spec(kind).lut)
 }
 
 #[test]
@@ -380,7 +353,7 @@ fn sections_east_west_and_north_south_at_every_level() {
         for level in 0..fx.scene.levels.len() as u8 {
             let f = fx.scene.levels[usize::from(level)].factors;
             let li = plane_index_at_level(&g, &g.level_grid(f), axis, index);
-            let t = fx.store.read_plane(axis, li, frame, level).unwrap();
+            let t = fx.store.read_grid_plane(0, axis, li, frame, level).unwrap();
             let plane =
                 ResidentPlane::upload(&fx.gpu, 1, level, li as u32, frame as u32, &t).unwrap();
             let resident = ResidentView { planes: vec![plane], ..Default::default() };
@@ -431,131 +404,16 @@ fn sections_east_west_and_north_south_at_every_level() {
     }
 }
 
-/// World point where the ray through pixel `px` meets the plane (point, normal).
-fn hit_plane(cam: &svs_core::Camera, size: [u32; 2], px: [f64; 2], p0: DVec3, n: DVec3) -> DVec3 {
-    let ray = cam.ray_through_pixel(size, px);
-    let t = n.dot(p0 - ray.origin_km) / n.dot(ray.dir);
-    ray.origin_km + ray.dir * t
-}
-
-#[test]
-fn oblique_planes_through_known_points_at_every_level() {
-    let fx = Fixture::new();
-    let frame = 20;
-    let g = fx.scene.grid;
-    let lut = lut(&fx, DisplayKind::Mag);
-    for level in 0..fx.scene.levels.len() as u8 {
-        let (vol, data) = fx.volume(level, frame);
-        let resident = ResidentView { volume: Some(vol), ..Default::default() };
-        let lg = g.level_grid(fx.scene.levels[usize::from(level)].factors);
-        let dims = data.dims;
-        let (v, comp) = codes_f64(&data);
-        let (lo, hi) = svs_render::geom::cell_box_km(&g);
-        let hypo = fx.store.rupture().unwrap().hypocentre_km;
-        let planes = [
-            // Strike 0°, dip 45° through node (20, 18, 5): every node with j − k = 13 lies on it.
-            ObliquePlane {
-                point_km: g.node_world_km([20, 18, 5]).to_array(),
-                strike_deg: 0.0,
-                dip_deg: 45.0,
-            },
-            // The fault plane through the hypocentre (the GUI's oblique button).
-            ObliquePlane { point_km: hypo, strike_deg: 59.0, dip_deg: 60.0 },
-            // Shallow dip, odd strike.
-            ObliquePlane { point_km: [9.0, 11.0, -1.3], strike_deg: 133.0, dip_deg: 17.0 },
-        ];
-        let size = [420u32, 360u32];
-        let kpp = 0.025;
-        for (pn, plane) in planes.iter().enumerate() {
-            let [_, _, n] = plane.axes();
-            let p0 = DVec3::from_array(plane.point_km);
-            let pitch = n.z.asin().to_degrees();
-            let yaw = n.x.atan2(n.y).to_degrees();
-            let cam = ortho_camera(p0, yaw, pitch, kpp, size);
-            let state = bare_state(
-                &fx.scene,
-                &[(
-                    Orientation::Oblique {
-                        point_km: plane.point_km,
-                        strike_deg: plane.strike_deg,
-                        dip_deg: plane.dip_deg,
-                    },
-                    SliceLayer::Wave,
-                )],
-            );
-            let (norm, _) = wave_normalisers(&fx.scene, &state);
-            let img = fx.render(&state, &cam, size, &resident);
-            save(&format!("oblique_L{level}_{pn}.png"), &img);
-            let bg = svs_render::BACKGROUND_RGB;
-            let frac = |p: DVec3| {
-                [0, 1, 2].map(|a| lg.fractional_index([Axis::X, Axis::Y, Axis::Z][a], p.to_array()))
-            };
-            let mut tally = Tally::default();
-            let (mut inside, mut outside) = (0, 0);
-            let margin = 2.0 * kpp;
-            for y in (0..size[1]).step_by(5) {
-                for x in (0..size[0]).step_by(5) {
-                    let px = [f64::from(x), f64::from(y)];
-                    let p = hit_plane(&cam, size, px, p0, n);
-                    let d_in = (p - lo).min_element().min((hi - p).min_element());
-                    let got = img.rgb(i64::from(x), i64::from(y));
-                    if d_in > margin {
-                        let f = frac(p);
-                        let s = filtered_s(&norm, &comp, &v, dims, f);
-                        tally.add(classify_filtered(lut, &norm, &comp, &v, dims, f, got), || {
-                            format!("L{level} plane {pn} px {px:?} at {p}: s {s} got {got:?}")
-                        });
-                        inside += 1;
-                    } else if d_in < -margin {
-                        assert_eq!(
-                            got, bg,
-                            "plane {pn} px {px:?} at {p}: outside the box but drawn"
-                        );
-                        outside += 1;
-                    }
-                }
-            }
-            // Known points: the anchor, and for plane 0 the nodes lying on it (texel centres).
-            let mut known = vec![p0];
-            if pn == 0 {
-                for k in 0..g.shape[2] {
-                    for i in (0..g.shape[0]).step_by(3) {
-                        known.push(g.node_world_km([i, k + 13, k]));
-                    }
-                }
-            }
-            for p in known {
-                let (px, vis) = cam.project(size, p.to_array());
-                assert!(vis);
-                let pr = px.map(|v| v.round());
-                let q = hit_plane(&cam, size, pr, p0, n);
-                let f = frac(q);
-                let s = filtered_s(&norm, &comp, &v, dims, f);
-                let got = img.at_px(pr);
-                tally.add(classify_filtered(lut, &norm, &comp, &v, dims, f, got), || {
-                    format!("plane {pn} known {p}: s {s} got {got:?}")
-                });
-            }
-            assert!(inside > 300 && outside > 50, "plane {pn}: {inside} inside, {outside} outside");
-            // Generic positions interpolate between texels: see `classify_filtered`. NVIDIA
-            // filters R8Unorm at higher precision: at most 5 % off by one. lavapipe filters in
-            // 8-bit fixed point, so the filtered code itself is quantised and most probes are
-            // off by one (still none wrong).
-            let llvmpipe = fx.gpu.info.adapter.contains("llvmpipe");
-            let allowed = if llvmpipe { tally.total() } else { tally.total() / 20 };
-            tally.check(&format!("L{level} oblique plane {pn}"), allowed);
-        }
-    }
-}
-
 #[test]
 fn rupture_slip_before_during_after() {
     let fx = Fixture::new();
     let r = fx.statics.rupture.clone().unwrap();
     let seg = &r.segments[0];
     let lut = &fx.luts().slip;
-    let plane = ObliquePlane { point_km: r.hypocentre_km, strike_deg: 59.0, dip_deg: 60.0 };
-    let [_, _, n] = plane.axes();
+    // The fault normal (strike 59°, dip 60°): (sin δ cos φ, −sin δ sin φ, cos δ).
+    let (sp, cp) = 59f64.to_radians().sin_cos();
+    let (sd, cd) = 60f64.to_radians().sin_cos();
+    let n = DVec3::new(sd * cp, -(sd * sp), cd);
     let centre = seg.quad_vertices_km.iter().fold(DVec3::ZERO, |a, v| {
         a + DVec3::new(f64::from(v[0]), f64::from(v[1]), f64::from(v[2]))
     }) / seg.quad_vertices_km.len() as f64;
@@ -611,46 +469,26 @@ fn rupture_slip_before_during_after() {
 
 #[test]
 fn markers_follow_the_camera_projection() {
-    // Perspective with vertical exaggeration 2: the GPU's projection of markers must agree
+    // Perspective with vertical exaggeration 2: the GPU's projection of the hypocentre must agree
     // with svs-core's `Camera::project` (the same matrices; the shader exaggerates Z).
     let fx = Fixture::new();
-    let g = fx.scene.grid;
     let (vol, _) = fx.volume(0, 10);
     let resident = ResidentView { volume: Some(vol), ..Default::default() };
     let mut state = bare_state(&fx.scene, &[]);
-    // WP-TOPO2: markers are depth-tested now, so no slice may hide them here.
-    state.layers.pick_markers = true;
+    // Markers are depth-tested, so no slice may hide them here.
     state.layers.hypocentre = true;
-    let nodes = [[5usize, 5, 4], [30, 20, 10], [12, 30, 19], [35, 3, 0]];
-    for (n, node) in nodes.iter().enumerate() {
-        let p = g.node_world_km(*node).to_array();
-        state.picks.push(Pick {
-            id: n as u32 + 1,
-            target: PickTarget::World,
-            node: node.map(|x| x as u32),
-            node_km: p,
-            hit_km: p,
-            colour: svs_session::PICK_PALETTE[n],
-            label: String::new(),
-        });
-    }
     let mut cam = state.camera.clone();
     cam.vertical_exaggeration = 2.0;
     let size = [800u32, 500u32];
     let img = fx.render(&state, &cam, size, &resident);
     save("markers_perspective_ve2.png", &img);
-    for (n, node) in nodes.iter().enumerate() {
-        let (px, vis) = cam.project(size, g.node_world_km(*node).to_array());
-        assert!(vis);
-        assert_eq!(img.at_px(px), svs_session::PICK_PALETTE[n], "pick {n} at {px:?}");
-    }
     let (px, vis) = cam.project(size, fx.scene.rupture.as_ref().unwrap().hypocentre_km);
     assert!(vis);
     assert_eq!(img.at_px(px), svs_render::HYPOCENTRE_RGB, "hypocentre star");
 }
 
 #[test]
-fn masked_nodes_are_grey_and_code_zero_draws_the_floor_colour() {
+fn code_zero_draws_the_floor_colour() {
     let fx = Fixture::new();
     let g = fx.scene.grid;
     let dims = g.shape;
@@ -661,19 +499,8 @@ fn masked_nodes_are_grey_and_code_zero_draws_the_floor_colour() {
     let floor_nodes = |n: [usize; 3]| (10..14).contains(&n[0]) && (8..12).contains(&n[1]);
     let with_floor =
         codes_frame(dims, comp, |n| if floor_nodes(n) { 0 } else { q[at(dims, n)].max(1) });
-    // A mask texture (f16) marking another block.
-    let masked = |n: [usize; 3]| (25..30).contains(&n[0]) && (20..26).contains(&n[1]);
-    let mask_data: Vec<f16> = (0..dims.iter().product::<usize>())
-        .map(|o| {
-            let n = [o / (dims[1] * dims[2]), (o / dims[2]) % dims[1], o % dims[2]];
-            f16::from_f32(if masked(n) { 1.0 } else { 0.0 })
-        })
-        .collect();
-    let mask_frame = TexFrame { dims, buf: TexBuf::F16(mask_data) };
-    let mask = ResidentStatic::upload(&fx.gpu, 0, &mask_frame).unwrap();
     let resident = ResidentView {
         volume: Some(upload_frame(&fx.gpu, 0, frame as u32, &with_floor)),
-        mask: Some(mask),
         ..Default::default()
     };
     let size = [304u32, 336u32];
@@ -687,18 +514,15 @@ fn masked_nodes_are_grey_and_code_zero_draws_the_floor_colour() {
     let (norm, _) = wave_normalisers(&fx.scene, &state);
     let lut = lut(&fx, state.display.kind);
     let img = fx.render(&state, &cam, size, &resident);
-    save("mask_floor.png", &img);
+    save("floor.png", &img);
     let coded = codes(&with_floor).0;
     let mut tally = Tally::default();
-    let (mut floor, mut grey) = (0, 0);
+    let mut floor = 0;
     for i in 0..dims[0] {
         for j in 0..dims[1] {
             let n = [i, j, k];
             let got = img.at_px(node_pixel(&cam, size, g.node_world_km(n)));
-            if masked(n) {
-                assert_eq!(got, colour::MASKED_RGB, "masked node {n:?}");
-                grey += 1;
-            } else if floor_nodes(n) {
+            if floor_nodes(n) {
                 assert_eq!(got, lut.rgb[0], "code-0 node {n:?}");
                 floor += 1;
             } else {
@@ -709,8 +533,8 @@ fn masked_nodes_are_grey_and_code_zero_draws_the_floor_colour() {
             }
         }
     }
-    eprintln!("code-0 nodes drawn in the floor colour: {floor}; masked nodes grey: {grey}");
-    tally.check("nodes away from the mask and the floor block", 0);
+    eprintln!("code-0 nodes drawn in the floor colour: {floor}");
+    tally.check("nodes away from the floor block", 0);
 }
 
 #[test]
@@ -925,10 +749,10 @@ fn missing_data_draws_masked_grey() {
     }
 }
 
-/// WP-TOPO2: markers are depth-tested. The hypocentre under the top face draws in the
+/// Markers are depth-tested. The hypocentre under the top face draws in the
 /// occluded style (no pixel of its inner star in the full colour, but its outline is
-/// there); with the face below it (a cut past the hypocentre) it draws normally. A pick on
-/// the face itself wins the depth test (normal style), also on the relief.
+/// there); with the face below it (a cut past the hypocentre) it draws normally, also on the
+/// relief.
 #[test]
 fn markers_behind_surfaces_draw_in_the_occluded_style() {
     for hill in [false, true] {
@@ -949,18 +773,6 @@ fn markers_behind_surfaces_draw_in_the_occluded_style() {
             let mut state =
                 bare_state(&fx.scene, &[(Orientation::Depth { k }, SliceLayer::Relief)]);
             state.layers.hypocentre = true;
-            state.layers.pick_markers = true;
-            let node = [10usize, 25, k as usize];
-            let p = g.node_world_km(node).to_array();
-            state.picks.push(Pick {
-                id: 1,
-                target: PickTarget::Slice { id: 1 },
-                node: node.map(|x| x as u32),
-                node_km: p,
-                hit_km: p,
-                colour: svs_session::PICK_PALETTE[0],
-                label: String::new(),
-            });
             let img = fx.render(&state, &cam, size, &ResidentView::default());
             save(&format!("markers_occlusion_k{k}_hill{hill}.png"), &img);
             // The hypocentre's position as drawn (lifted with the relief).
@@ -980,20 +792,12 @@ fn markers_behind_surfaces_draw_in_the_occluded_style() {
                     }
                 }
             }
-            // The pick on the face: normal style at its centre.
-            let (pc, _) = cam.project(size, {
-                let q = DVec3::from_array(p);
-                fx.scene.topography.as_ref().map_or(q, |t| t.displace_km(q)).to_array()
-            });
-            let pick_ok = img.at_px(pc) == svs_session::PICK_PALETTE[0];
-            (inner_full, ring_full, pick_ok)
+            (inner_full, ring_full)
         };
-        let (inner, ring, pick) = star(0);
+        let (inner, ring) = star(0);
         assert!(inner == 0 && ring > 0, "hill {hill}: hidden star inner {inner}, ring {ring}");
-        assert!(pick, "hill {hill}: pick on the top face hidden");
-        let (inner, _, pick) = star(kh + 2);
+        let (inner, _) = star(kh + 2);
         assert!(inner == 5, "hill {hill}: exposed star inner {inner}");
-        assert!(pick, "hill {hill}: pick on the deep face hidden");
     }
 }
 
@@ -1062,7 +866,7 @@ fn level_one_side_face_meets_the_level_zero_surface() {
     let f = fx.scene.levels[1].factors;
     assert!(f[0] > 1, "the fixture's level 1 is coarser along i");
     let li = plane_index_at_level(&g, &g.level_grid(f), Axis::X, last[0]);
-    let t = fx.store.read_plane(Axis::X, li, frame, 1).unwrap();
+    let t = fx.store.read_grid_plane(0, Axis::X, li, frame, 1).unwrap();
     let plane = ResidentPlane::upload(&fx.gpu, 1, 1, li as u32, frame as u32, &t).unwrap();
     let surface = fx.store.read_surface(frame, 0).unwrap();
     let resident = ResidentView {
@@ -1107,7 +911,7 @@ fn level_one_side_face_meets_the_level_zero_surface() {
     }
 }
 
-/// WP-L1: a block one node deep in k (surface frame, depth plane, surface static) with
+/// A block one node deep in k (surface frame, depth plane, surface static) with
 /// several i rows is uploaded as an `nj × ni × 1` image (rows of j), not as ni slices of a
 /// one-texel-wide image (which the NVIDIA driver padded to hundreds of MB at production
 /// scale); `texture_dims` and `layout_affine` read the layout back. Other blocks keep the
@@ -1132,7 +936,7 @@ fn k_thin_blocks_use_the_ij_layout() {
     }
 }
 
-/// WP-L2: a cropped surface frame (and a cropped depth plane) is drawn where its texels
+/// A cropped surface frame (and a cropped depth plane) is drawn where its texels
 /// are, exactly as the whole frame there; the rest of the face from the coarse volume, as
 /// without the frame; and no pixel of the face is left blank.
 #[test]
@@ -1154,7 +958,7 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
         };
         state.layers.surface = !depth_plane;
         let whole_t = if depth_plane {
-            fx.store.read_plane(Axis::Z, 0, frame, 0).unwrap()
+            fx.store.read_grid_plane(0, Axis::Z, 0, frame, 0).unwrap()
         } else {
             fx.store.read_surface(frame, 0).unwrap()
         };

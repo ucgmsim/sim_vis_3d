@@ -1,4 +1,4 @@
-//! WP-L2: cropped plane and surface reads (only the chunks the view needs, one chunk of
+//! Cropped plane and surface reads (only the chunks the view needs, one chunk of
 //! margin, hysteresis), the coarse fallback around a crop, and coarse-first presentation.
 
 mod common;

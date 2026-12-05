@@ -1,33 +1,25 @@
 [package]
 name = "svs-store"
-description = "SceneStore trait, SyntheticStore and the HDF5 scene-store reader (DESIGN.md §4, §10.4). Trait + synthetic are wasm-safe; the `hdf5` feature is native."
+description = "SceneStore trait, SyntheticStore and the HDF5 scene-store reader (DESIGN.md §4, §10.4)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[features]
-default = ["hdf5"]
-# The native reader: libhdf5 for metadata and small static datasets; coded chunks raw
-# through mmap, zstd (+ k-difference) decoded on rayon (§4.3.2 as revised by §23.3, §27).
-# R2: hdf5-sys and zfp-sys are no longer used by format 2 (no ZFP in the store); kept so
-# Cargo.lock changes only by zstd. Drop them in a lock-touching cleanup.
-hdf5 = ["dep:hdf5", "dep:hdf5-sys", "dep:zfp-sys", "dep:memmap2", "dep:rayon", "dep:zstd", "dep:flate2"]
-
 [dependencies]
 svs-core.workspace = true
 svs-schema.workspace = true
 half.workspace = true
 thiserror.workspace = true
-hdf5 = { workspace = true, optional = true }
-hdf5-sys = { workspace = true, optional = true }
-zfp-sys = { workspace = true, optional = true }
-memmap2 = { workspace = true, optional = true }
-rayon = { workspace = true, optional = true }
-zstd = { workspace = true, optional = true }
-# WP-L1: parallel inflate of the gzip relief grid at open.
-flate2 = { version = "1", optional = true }
+# libhdf5 for metadata and small static datasets; coded chunks are read raw through mmap
+# and decoded on rayon.
+hdf5.workspace = true
+memmap2.workspace = true
+rayon.workspace = true
+zstd.workspace = true
+# Parallel inflate of the gzip relief grid at open.
+flate2 = "1"
 
 [dev-dependencies]
 serde_json.workspace = true

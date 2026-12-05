@@ -1,15 +1,12 @@
 //! Errors of the reducer and the API (DESIGN.md §13.3).
 //!
 //! HTTP bodies are `{"error": {"code": "...", "message": "...", "detail": {...}}}`
-//! ([`ApiErrorBody`]); SSE `error` events carry the inner object ([`ApiError`]).
+//! ([`ApiErrorBody`]).
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Error codes of §13.3, plus `decode_failed` from §12.4's event example.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, thiserror::Error,
-)]
+/// Error codes of §13.3, plus `decode_failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     /// 400: malformed JSON, unknown op or field.
@@ -21,10 +18,10 @@ pub enum ErrorCode {
     /// 403: bad `Host` or foreign `Origin`.
     #[error("forbidden")]
     Forbidden,
-    /// 404: unknown slice, pick, segment, curve.
+    /// 404: unknown slice.
     #[error("not_found")]
     NotFound,
-    /// 409: `if_revision` mismatch, or a strict `LoadView` on another store.
+    /// 409: `if_revision` mismatch.
     #[error("conflict")]
     Conflict,
     /// 409: waiting for `ready` while playing.
@@ -39,8 +36,7 @@ pub enum ErrorCode {
     /// 504: `wait` or screenshot readiness exceeded `timeout_ms` (detail has `status`).
     #[error("timeout")]
     Timeout,
-    /// R0: §12.4 shows an `error` event with code `decode_failed`, absent from §13.3's
-    /// table. As an HTTP status it maps to 503.
+    /// A chunk failed to decode; HTTP 503.
     #[error("decode_failed")]
     DecodeFailed,
 }
@@ -61,8 +57,8 @@ impl ErrorCode {
     }
 }
 
-/// An API error: the inner object of an error body or SSE `error` event.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+/// An API error: the inner object of an error body.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct ApiError {
     /// Machine-readable code.
@@ -82,14 +78,14 @@ impl ApiError {
 }
 
 /// The HTTP error body `{"error": ApiError}`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApiErrorBody {
     /// The error.
     pub error: ApiError,
 }
 
 /// Why a batch was refused (nothing applied).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct CommandError {
     /// `not_found`, `invalid` or `conflict` from the reducer and host.

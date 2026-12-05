@@ -14,7 +14,7 @@ import fake_sw4
 import pytest
 
 SW4_CASE = Path(__file__).resolve().parents[1] / "sw4_case"
-"""The real SW4 test case (DESIGN.md §20), read-only."""
+"""The real SW4 test case, read-only."""
 
 REAL_SSI = "vol_zfp_acc1e-4.ssi"
 """The real ``.ssi`` most tests read: ZFP accuracy 1e-4 m/s, 390 MB."""

@@ -1,4 +1,4 @@
-//! WP-MG3: a failing assertion inside an engine test makes the test fail promptly; it
+//! A failing assertion inside an engine test makes the test fail promptly; it
 //! does not hang the test binary (it did, intermittently: an engine dropped while
 //! unwinding destroyed its Vulkan device while other tests' devices were in use, which
 //! deadlocks the NVIDIA driver; see `GpuContext::shared_headless`).

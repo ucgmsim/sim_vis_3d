@@ -1,14 +1,14 @@
-//! WP-TOPO: relief on the synthetic store's analytic hill (`SyntheticStore::with_hill`):
+//! Relief on the synthetic store's analytic hill (`SyntheticStore::with_hill`):
 //! silhouette height against the model at VE 1 and 3, shared edges without cracks,
-//! hill-shading only on slopes, picking on the displaced surface.
+//! hill-shading only on slopes.
 
 mod common;
 
 use common::*;
 use glam::DVec3;
-use svs_core::{Camera, Projection, Ray};
+use svs_core::{Camera, Projection};
 use svs_render::{BACKGROUND_RGB, DrawClips, RenderTarget, ResidentView, ViewInputs};
-use svs_session::{Orientation, PickTarget, SliceLayer, ViewState};
+use svs_session::{Orientation, SliceLayer, ViewState};
 use svs_store::SyntheticStore;
 
 const BASE_M: f64 = 100.0;
@@ -178,7 +178,7 @@ fn shading_changes_pixels_only_on_slopes() {
     state.display.relief_shading = 1.0;
     let shaded = fx.render(&state, &cam, size, &ResidentView::default());
     shaded.save(&sample_path("topo_shaded_map.png"));
-    // WP-TOPO2: flat ground gets the uniform sky lift of Topography::shade_rgb with n = Z;
+    // Flat ground gets the uniform sky lift of Topography::shade_rgb with n = Z;
     // anything else is the slope term.
     let light = svs_core::Topography::light_world(&fx.scene.georef);
     let flat_shade = |c: [u8; 3]| {
@@ -228,41 +228,7 @@ fn shading_changes_pixels_only_on_slopes() {
     let _ = steep_unchanged_ok;
 }
 
-#[test]
-fn picks_on_the_hill_return_the_node() {
-    let fx = hill();
-    let topo = fx.scene.topography.clone().unwrap();
-    let g = fx.scene.grid;
-    let mut state = bare_state(&fx.scene, &[]);
-    state.layers.surface = true;
-    for node in [[20usize, 18, 0], [14, 20, 0], [30, 5, 0], [5, 30, 0]] {
-        let p = topo.displace_km(g.node_world_km(node));
-        for dir in
-            [DVec3::new(0.0, 0.0, -1.0), DVec3::new(0.4, -0.3, -0.5), DVec3::new(-0.6, 0.2, -0.3)]
-        {
-            let ray = Ray { origin_km: p - dir * 30.0, dir };
-            let hit = svs_render::pick(&fx.scene, &fx.statics, &state, &ray).expect("hit");
-            assert_eq!(hit.target, PickTarget::Surface);
-            assert!(near(hit.node, node), "{node:?} along {dir}: picked {:?}", hit.node);
-            assert!((DVec3::from_array(hit.hit_km) - p).length() < 0.25, "{:?} vs {p}", hit.hit_km);
-        }
-    }
-    // A side section (i = 25): a horizontal ray at a depth below the hill's flank.
-    let state = bare_state(&fx.scene, &[(Orientation::EastWest { i: 25 }, SliceLayer::Wave)]);
-    let node = [25usize, 12, 6];
-    let p = topo.displace_km(g.node_world_km(node));
-    let ray = Ray { origin_km: p + DVec3::new(0.0, 20.0, 0.0), dir: DVec3::new(0.0, -1.0, 0.0) };
-    let hit = svs_render::pick(&fx.scene, &fx.statics, &state, &ray).expect("side hit");
-    assert_eq!(hit.target, PickTarget::Slice { id: 1 });
-    assert!(near(hit.node, node), "picked {:?}", hit.node);
-}
-
-/// Whether two nodes are within ±1 on every axis.
-fn near(a: [u32; 3], b: [usize; 3]) -> bool {
-    a.iter().zip(b).all(|(&a, b)| (i64::from(a) - b as i64).abs() <= 1)
-}
-
-/// WP-TOPO2: the relief reads on the wavefield's floor colour (near black) and does not
+/// The relief reads on the wavefield's floor colour (near black) and does not
 /// wash out the top of the LUT; strength 0 draws the unshaded colours exactly.
 #[test]
 fn relief_reads_on_dark_floor_colours() {
@@ -310,7 +276,7 @@ fn relief_reads_on_dark_floor_colours() {
     assert!(m0 > 200.0 && (m1 - m0).abs() <= 8.0, "bright median {m0} -> {m1}");
 }
 
-/// WP-TOPO2: the relief mesh resolution follows the screen: horizontal cells of more than
+/// The relief mesh resolution follows the screen: horizontal cells of more than
 /// 2 px (never finer than one vertex per two pixels) and at most 4 px unless the base step
 /// is already coarser, at the nearest point of the displaced domain box.
 #[test]
@@ -338,7 +304,7 @@ fn relief_mesh_step_follows_the_screen() {
     assert!(Fixture::new().renderer.relief_mesh_step(&cam, size).is_none());
 }
 
-/// WP-TOPO2: zero relief is a no-op. The default synthetic store (`topography() == None`,
+/// Zero relief is a no-op. The default synthetic store (`topography() == None`,
 /// the pre-topography code path) and the same store with an all-zero elevation grid (the
 /// relief mesh path, displacement 0) draw identical block-face pixels, with the default
 /// hill-shading strength, in a perspective view at VE 3 and in map view.

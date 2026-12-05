@@ -1,8 +1,6 @@
 //! The hot path of [`crate::Hdf5Store`] (§24.4, §27.2–3): a coded dataset's chunk table,
 //! loaded once at open, and region reads that touch only the chunks intersecting the
 //! region, read straight from the memory-mapped file and decoded on rayon. No libhdf5 here.
-//!
-//! Owner: WP-R2.
 
 use crate::codec::{Codec, Decoder};
 use crate::{Companding, Result, StoreError};
@@ -98,32 +96,32 @@ pub(crate) struct Coded {
     pub table: Table,
 }
 
-/// WP-L1: where a chunk table's rows live.
+/// Where a chunk table's rows live.
 #[derive(Debug, Clone)]
 pub(crate) enum Table {
     /// Read at open and every row bounds-checked there (a table libhdf5 stores chunked or
     /// filtered, or a big-endian one).
     Owned(Vec<u64>),
     /// Rows read from the memory map on use (the table is a contiguous little-endian
-    /// dataset at this file offset) and bounds-checked on first use: opening no longer
-    /// reads and checks every row of every table (≈ 80 MB for 1500 production frames).
+    /// dataset at this file offset) and bounds-checked on first use: opening does not
+    /// read and check every row of every table (≈ 80 MB for 1500 production frames).
     /// `svs check-store` still checks them all.
     Mapped { offset: usize },
 }
 
 impl Coded {
     /// Chunks per frame.
-    pub fn chunks_per_frame(&self) -> usize {
+    pub(crate) fn chunks_per_frame(&self) -> usize {
         self.grid.iter().product()
     }
 
     /// Values per chunk (full, padded chunk).
-    pub fn chunk_len(&self) -> usize {
+    pub(crate) fn chunk_len(&self) -> usize {
         self.chunk.iter().product()
     }
 
     /// Row `n` (frame · chunks per frame + chunk) as stored, unchecked. `map` is the file.
-    pub fn raw_row(&self, map: &[u8], n: usize) -> [u64; 2] {
+    pub(crate) fn raw_row(&self, map: &[u8], n: usize) -> [u64; 2] {
         match &self.table {
             Table::Owned(v) => [v[2 * n], v[2 * n + 1]],
             Table::Mapped { offset } => {
@@ -137,10 +135,10 @@ impl Coded {
         }
     }
 
-    /// Row `n`, refused with the typed error if it lies outside the file (R2: an
+    /// Row `n`, refused with the typed error if it lies outside the file (an
     /// unallocated chunk, size 0 or HADDR_UNDEF, is refused too: the writer writes every
     /// chunk, so it means a broken store).
-    pub fn row(&self, map: &[u8], n: usize) -> Result<[u64; 2]> {
+    pub(crate) fn row(&self, map: &[u8], n: usize) -> Result<[u64; 2]> {
         let [offset, size] = self.raw_row(map, n);
         let file_len = map.len() as u64;
         if size == 0 || offset.checked_add(size).is_none_or(|e| e > file_len) {
@@ -158,7 +156,7 @@ impl Coded {
 
     /// Checks an owned table's length and every row against the file length (at open, so
     /// reads never index the map out of bounds); a mapped table's rows are checked on use.
-    pub fn validate_table(&self, file_len: u64) -> Result<()> {
+    pub(crate) fn validate_table(&self, file_len: u64) -> Result<()> {
         let Table::Owned(v) = &self.table else { return Ok(()) };
         let cpf = self.chunks_per_frame();
         if v.len() != self.nt * cpf * 2 {
@@ -188,7 +186,7 @@ impl Coded {
     /// in `[i][j][k]` order of the box, touching only the chunks that intersect it.
     ///
     /// The caller has range-checked `frame`, `lo < hi <= shape`.
-    pub fn read_box(
+    pub(crate) fn read_box(
         &self,
         map: &[u8],
         frame: usize,

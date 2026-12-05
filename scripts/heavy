@@ -1,6 +1,6 @@
 #!/bin/sh
-# Run a heavy job (benchmarks, `prepare` on the real case, tests reading sw4_case or
-# /tmp/case.svs.h5) under a machine-wide lock, so at most one runs at a time (DESIGN.md §19).
+# Run a heavy job (`prepare` on a real case, tests reading sw4_case or a real store)
+# under a machine-wide lock, so at most one runs at a time.
 #   scripts/heavy uv run sim-vis-3d prepare ...
 #   scripts/heavy svs check-store /tmp/case.svs.h5 --deep
 [ $# -gt 0 ] || { echo "usage: scripts/heavy COMMAND [ARGS...]" >&2; exit 2; }

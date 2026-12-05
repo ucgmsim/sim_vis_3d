@@ -1,7 +1,7 @@
 // Slices and the free surface (§15.1 steps 2–3, §15.3): a quad per slice; each fragment
 // maps its world position to a texture coordinate, samples the `mag` codes (linear, clamp
 // to edge), decodes them to m/s by the inverse companding, normalises (§7, f32) and looks
-// the colour up in the LUT. Oblique slices are clipped to the domain box here.
+// the colour up in the LUT. Fragments outside the clip box are discarded.
 
 struct Slice {
     origin_km: vec4<f32>,     // quad corner
@@ -41,7 +41,6 @@ struct Slice {
 
 const TOPO_ON: u32 = 1u;       // displace vertices by the relief
 const TOPO_SHADE: u32 = 2u;    // hill-shade fragments (depth planes and the surface)
-const TOPO_LATTICE: u32 = 4u;  // axis-aligned: vertices on an exact lattice (shared edges match)
 const TOPO_FLIP_U: u32 = 8u;   // lattice index along edge x runs max -> min
 const TOPO_FLIP_V: u32 = 16u;
 // topo.rs SHADE_AMBIENT, SHADE_SKY and RELIEF_GREY.
@@ -146,15 +145,14 @@ fn vs_slice(@builtin(vertex_index) vi: u32) -> VOut {
     var shown = p;
     let fl = sl.mesh.z;
     if (fl & TOPO_ON) != 0u {
-        if (fl & TOPO_LATTICE) != 0u {
-            let ju = select(iu, nu - iu, (fl & TOPO_FLIP_U) != 0u);
-            let jv = select(iv, nv - iv, (fl & TOPO_FLIP_V) != 0u);
-            var q = vec3<f32>(0.0, 0.0, 0.0);
-            q[sl.lat_axes.x] = lattice(sl.lat_ab.x, sl.lat_ab.y, ju, nu);
-            q[sl.lat_axes.y] = lattice(sl.lat_ab.z, sl.lat_ab.w, jv, nv);
-            q[sl.lat_axes.z] = sl.lat_fixed.x;
-            p = q;
-        }
+        // Vertices on an exact lattice, so shared edges match.
+        let ju = select(iu, nu - iu, (fl & TOPO_FLIP_U) != 0u);
+        let jv = select(iv, nv - iv, (fl & TOPO_FLIP_V) != 0u);
+        var q = vec3<f32>(0.0, 0.0, 0.0);
+        q[sl.lat_axes.x] = lattice(sl.lat_ab.x, sl.lat_ab.y, ju, nu);
+        q[sl.lat_axes.y] = lattice(sl.lat_ab.z, sl.lat_ab.w, jv, nv);
+        q[sl.lat_axes.z] = sl.lat_fixed.x;
+        p = q;
         shown = displace(p);
     }
     var o: VOut;
@@ -191,9 +189,6 @@ fn asinh_f(x: f32) -> f32 {
 // Wave colour and blend weight s; weight −1 = masked. A node of code 0 ("below the
 // floor", §24.2) draws the floor colour, the LUT's s = 0 entry, with weight 0.
 fn wave_colour(p: vec3<f32>) -> vec4<f32> {
-    if masked_at(p) {
-        return vec4<f32>(MASKED, -1.0);
-    }
     let floor_colour = vec4<f32>(lut_rgb(disp.mode.w, 0.0), 0.0);
     var v: f32;
     if disp.mode.x == 1u {
@@ -254,7 +249,7 @@ fn vs_colour(p: vec3<f32>) -> vec3<f32> {
         return MASKED;
     }
     let v = decode(textureSampleLevel(vs_tex, samp, t, 0.0).r, disp.vs_q);
-    if non_finite(v) || masked_at(p) {
+    if non_finite(v) {
         return MASKED;
     }
     var s = 0.0;

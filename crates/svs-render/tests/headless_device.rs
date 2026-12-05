@@ -1,4 +1,4 @@
-//! WP-R0 acceptance: a headless wgpu device on Vulkan from a Rust process, through the
+//! A headless wgpu device on Vulkan from a Rust process, through the
 //! flake's runtime library arrangement (cargo's runner `nix/with-runtime`).
 //!
 //! `NL cargo test -p svs-render --test headless_device` must find llvmpipe; the default

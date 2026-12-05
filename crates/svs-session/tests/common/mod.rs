@@ -10,15 +10,15 @@ use svs_core::{
 use svs_session::*;
 
 /// Number of frames of [`scene`].
-pub const NT: usize = 40;
+pub(crate) const NT: usize = 40;
 /// Frame interval of [`scene`] (exact in binary, so half-way times are exact).
-pub const DT: f64 = 0.25;
+pub(crate) const DT: f64 = 0.25;
 
 /// A small analytic-like scene: h = 200 m, origin 0, (ni, nj, nk) = (41, 36, 21), so world
 /// Y ∈ [0, 8] km, X ∈ [0, 7] km, depth ∈ [0, 4] km; 40 frames at t_n = 0.25 (n + 1) s
 /// (no t = 0 frame, as in §5.2); 3 pyramid levels; a rupture with one segment and the
 /// hypocentre at world (3.1, 4.3, −2.5) km (half-way between nodes on X and Y).
-pub fn scene() -> SceneInfo {
+pub(crate) fn scene() -> SceneInfo {
     let shape = [41usize, 36, 21];
     let h = 200.0;
     let mut vmax = BTreeMap::new();
@@ -67,13 +67,12 @@ pub fn scene() -> SceneInfo {
             slip_max_m: 1.2,
             m0_nm: MomentPair { generator: 1e17, sw4: 1.02e17 },
             moment_rate_span_s: [-4.0, 12.0],
-            hypocentre_strike_dip_deg: [59.0, 60.0],
         }),
     }
 }
 
 /// The fingerprint of [`scene`] with another hash.
-pub fn fingerprint(sha: &str) -> StoreFingerprint {
+pub(crate) fn fingerprint(sha: &str) -> StoreFingerprint {
     StoreFingerprint {
         path: "/tmp/test.svs.h5".into(),
         format_version: 1,
@@ -86,7 +85,7 @@ pub fn fingerprint(sha: &str) -> StoreFingerprint {
 
 /// A different store of the same region: a `coarse` copy (h = 400 m, half the nodes,
 /// half the frames at twice the interval), no rupture.
-pub fn coarse_scene() -> SceneInfo {
+pub(crate) fn coarse_scene() -> SceneInfo {
     let mut s = scene();
     s.grid = NodeGrid::isotropic(400.0, [0.0, 0.0, 0.0], [21, 18, 11]);
     s.levels.truncate(2);
@@ -103,17 +102,17 @@ pub fn coarse_scene() -> SceneInfo {
 }
 
 /// The initial snapshot of a scene (revision 0).
-pub fn snap(scene: &SceneInfo) -> Snapshot {
+pub(crate) fn snap(scene: &SceneInfo) -> Snapshot {
     Snapshot { revision: 0, state: ViewState::with_sections(scene), last_origin: Origin::Gui }
 }
 
 /// A batch without `if_revision`.
-pub fn batch(commands: Vec<Command>) -> CommandBatch {
+pub(crate) fn batch(commands: Vec<Command>) -> CommandBatch {
     CommandBatch { commands, if_revision: None }
 }
 
 /// Applies commands to a snapshot as the GUI.
-pub fn run(
+pub(crate) fn run(
     scene: &SceneInfo,
     s: &Snapshot,
     commands: Vec<Command>,
@@ -122,19 +121,12 @@ pub fn run(
 }
 
 /// Applies and unwraps.
-pub fn ok(scene: &SceneInfo, s: &Snapshot, commands: Vec<Command>) -> (Snapshot, Applied) {
+pub(crate) fn ok(scene: &SceneInfo, s: &Snapshot, commands: Vec<Command>) -> (Snapshot, Applied) {
     run(scene, s, commands).unwrap_or_else(|e| panic!("refused: {e:?}"))
 }
 
-/// A pick hit on a node with a given target.
-pub fn hit(scene_node: [u32; 3], target: PickTarget) -> PickHit {
-    let [i, j, k] = scene_node.map(f64::from);
-    let node_km = [j * 0.2, i * 0.2, -k * 0.2];
-    PickHit { target, hit_km: node_km, node: scene_node, node_km, rupture: None, grid: None }
-}
-
 /// Invariants every reachable state keeps (§18.3).
-pub fn check_invariants(scene: &SceneInfo, s: &ViewState) {
+pub(crate) fn check_invariants(scene: &SceneInfo, s: &ViewState) {
     let shape = scene.grid.shape;
     for (&[lo, hi], &n) in s.block.cuts.iter().zip(&shape) {
         assert!(lo <= hi && (hi as usize) < n, "block cuts in range: {:?}", s.block.cuts);
@@ -153,24 +145,10 @@ pub fn check_invariants(scene: &SceneInfo, s: &ViewState) {
             Orientation::Depth { k } => assert!((k as usize) < shape[2]),
             Orientation::EastWest { i } => assert!((i as usize) < shape[0]),
             Orientation::NorthSouth { j } => assert!((j as usize) < shape[1]),
-            Orientation::Oblique { point_km, strike_deg, dip_deg } => {
-                assert!(point_km.iter().all(|x| x.is_finite()));
-                assert!((0.0..360.0).contains(&strike_deg));
-                assert!((0.0..=90.0).contains(&dip_deg));
-            }
         }
         if let SliceLayer::WaveOverVs { wave_opacity } = sl.layer {
             assert!((0.0..=1.0).contains(&wave_opacity));
         }
-    }
-    assert!(s.picks.len() <= MAX_PICKS);
-    let mut pids: Vec<u32> = s.picks.iter().map(|x| x.id).collect();
-    pids.sort();
-    pids.dedup();
-    assert_eq!(pids.len(), s.picks.len(), "pick ids unique");
-    assert!(pids.iter().all(|&id| id < s.next_pick_id));
-    for p in &s.picks {
-        assert!((0..3).all(|a| (p.node[a] as usize) < shape[a]), "pick node in grid");
     }
     assert!((-90.0..=90.0).contains(&s.camera.pitch_deg));
     assert!(s.camera.distance_km > 0.0);

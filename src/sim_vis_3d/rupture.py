@@ -1,9 +1,9 @@
-"""Rupture products from a rupture_generator fields file (DESIGN.md §6).
+"""Rupture products from a rupture_generator fields file.
 
 ``prepare`` reads the fields file that rupture_generator wrote for the run, and
 turns it into what the scene store holds under ``/rupture``: each segment as
 unshared quads in world kilometres with per-cell slip so far on the store's
-slip-frame times, the moment rate under each rigidity, the hypocentre and the
+slip-frame times, the moment rate as SW4 applies it, the hypocentre and the
 isochrones of rupture onset. A reader of the store, Python or not, uses these
 as they are.
 
@@ -29,7 +29,7 @@ sums, the isochrone contouring and its round contour levels) and
 ``rupture_generator/formats/srf.py`` (the hypocentre on its chart); each port
 says so where it is.
 
-Positions follow DESIGN.md §3: fields-file CRS to SW4's projection with
+Positions follow: fields-file CRS to SW4's projection with
 pyproj, de-rotated into SW4's frame, then the world frame X = y/1000,
 Y = x/1000, Z = -z/1000 (km), so points below the free surface have
 negative Z.
@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import itertools
 import math
-import tomllib
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -53,7 +52,6 @@ from numpy.typing import NDArray
 from sim_vis_3d.geometry import NodeGrid, Sw4Georef, sw4_to_world_km
 from sim_vis_3d.store.api import RuptureProducts, SegmentQuads
 from sim_vis_3d.sw4.case import PrefilterSpec
-from sim_vis_3d.sw4.filter import precursor_s, sw4_prefilter
 from sim_vis_3d.sw4.filter import prefilter_moment_rate as sw4_prefilter_moment_rate
 
 FIELDS_FORMAT_VERSION: Final = 1
@@ -170,8 +168,6 @@ class Rupture:
     distances in km along the chart's top row and first column, or None."""
     format_version: int = FIELDS_FORMAT_VERSION
     """The file's ``format_version``."""
-    run_record: str | None = None
-    """The generator's run record (TOML), if the file holds one."""
 
     @property
     def dt_s(self) -> float:
@@ -206,22 +202,6 @@ class Rupture:
             if seg.name == name:
                 return seg
         raise KeyError(f"the rupture has no segment {name!r}")
-
-    def recorded_magnitude(self) -> float | None:
-        """Read the target magnitude from the run record.
-
-        Returns
-        -------
-        float or None
-            ``[source] magnitude`` of the run record, or None if the file
-            has no record or the record no single magnitude (a per-fault
-            source, say).
-        """
-        if self.run_record is None:
-            return None
-        source = tomllib.loads(self.run_record).get("source", {})
-        magnitude = source.get("magnitude")
-        return None if magnitude is None else float(magnitude)
 
 
 # --------------------------------------------------------------------------
@@ -277,7 +257,6 @@ def read_rupture(path: Path) -> Rupture:
             if "hypocentre_segment" in root.attrs
             else None
         )
-        record = root.attrs.get("run_record")
     if not segments:
         raise FieldsFileError(f"{path} has no segments")
     intervals = {seg.dt_s for seg in segments}
@@ -290,7 +269,6 @@ def read_rupture(path: Path) -> Rupture:
         crs_wkt=crs_wkt,
         hypocentre=hypocentre,
         format_version=version,
-        run_record=None if record is None else str(record),
     )
 
 
@@ -566,7 +544,7 @@ def rigidity_sw4(
     """Look up SW4's model rigidity, rho Vs^2, at the node nearest each cell.
 
     SW4 rescales each source by its own model's rigidity, so this is the
-    rigidity whose moment SW4 radiates (DESIGN.md §6). The nearest node is
+    rigidity whose moment SW4 radiates. The nearest node is
     taken on the Cartesian levels z0 + k h, also for a curvilinear grid.
 
     Parameters
@@ -649,22 +627,6 @@ def seismic_moment(rupture: Rupture, rigidity: Mapping[str, NDArray]) -> float:
             for seg in rupture.segments
         )
     )
-
-
-def moment_magnitude(moment_nm: float) -> float:
-    """Convert a seismic moment to moment magnitude, as rupture_generator does.
-
-    Parameters
-    ----------
-    moment_nm : float
-        The seismic moment (N m).
-
-    Returns
-    -------
-    float
-        Mw = (log10(M0 / 1e-7 dyne cm) - 16.05) / 1.5.
-    """
-    return (math.log10(moment_nm * 1.0e7) - 16.05) / 1.5
 
 
 def moment_rate(
@@ -806,49 +768,6 @@ class PrefilterLike(Protocol):
         ...
 
 
-def prefilter_precursor_s(fc_hz: float, order: int, dt_s: float) -> float:
-    """Estimate the precursor of SW4's two-pass lowpass prefilter, as SW4 does.
-
-    ``Filter::estimatePrecursor``: 12 over the slowest decay rate of the
-    Butterworth poles, each estimated as |omc cos(alpha) 2 / dt| with the
-    pre-warped omc = tan(pi dt fc) (``Filter.C``). This is
-    `sim_vis_3d.sw4.filter.precursor_s` for a two-pass lowpass.
-
-    Parameters
-    ----------
-    fc_hz : float
-        Corner frequency (Hz).
-    order : int
-        Number of poles.
-    dt_s : float
-        The filter's time step (s).
-
-    Returns
-    -------
-    float
-        The precursor (s); SW4 pads each side of a source time function by
-        ceil(precursor / dt) zeros.
-    """
-    return precursor_s(PrefilterSpec(None, fc_hz, order, 2, "lowpass"), dt_s)
-
-
-def _split_linear(
-    time_s: NDArray, values: NDArray, dt_out: float
-) -> tuple[float, NDArray[np.float64]]:
-    """Move samples onto a grid of step ``dt_out`` by linear splitting,
-    conserving the integral; returns the grid's start and the values."""
-    dt_in = float(time_s[1] - time_s[0]) if time_s.size > 1 else dt_out
-    start = math.floor(float(time_s[0]) / dt_out) * dt_out
-    u = (np.asarray(time_s, float) - start) / dt_out
-    whole = np.floor(u).astype(np.int64)
-    frac = u - whole
-    weight = np.asarray(values, float) * dt_in / dt_out
-    out = np.zeros(int(whole.max()) + 2)
-    np.add.at(out, whole, weight * (1.0 - frac))
-    np.add.at(out, whole + 1, weight * frac)
-    return start, out
-
-
 def prefilter_moment_rate(
     time_s: NDArray,
     rate: NDArray,
@@ -856,17 +775,16 @@ def prefilter_moment_rate(
     fc_hz: float,
     order: int,
     passes: int = 2,
-    filter_dt_s: float | None = None,
     kind: str = "lowpass",
     fc1_hz: float | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Apply SW4's prefilter to a moment rate (DESIGN.md §5.3).
+    """Apply SW4's prefilter to a moment rate.
 
     The filter is `sim_vis_3d.sw4.filter`'s replica of SW4's (``Filter.C``,
     ``Source::prepareTimeFunc``): a Butterworth filter of ``order`` poles in
     SW4's second-order sections, by the bilinear transform with the corners
     pre-warped, omc = tan(pi dt fc). For two passes the signal is padded with
-    ceil(precursor / dt) zeros on both sides (`prefilter_precursor_s`), run
+    ceil(precursor / dt) zeros on both sides (`sw4.filter.precursor_s`), run
     forwards and then over the time-reversed result; one pass has no
     precursor, so no padding. SW4 starts each pass with every tap at the
     first sample (direct form I), which on the zero padding is the zero
@@ -888,13 +806,6 @@ def prefilter_moment_rate(
         Number of poles.
     passes : int, optional
         1 or 2.
-    filter_dt_s : float, optional
-        The step to filter at. By default the moment rate's own step, which is
-        what SW4 does for a discrete source time function such as an SRF
-        pulse (``Source::prepareTimeFunc`` filters at the series' own dt).
-        Another step (the solver's, say) moves the rate there by conservative
-        linear splitting, filters, and interpolates back linearly; SW4 does
-        not do this for a rupture, so it is only a sensitivity check.
     kind : str, optional
         ``"lowpass"`` or ``"bandpass"``.
     fc1_hz : float, optional
@@ -918,17 +829,7 @@ def prefilter_moment_rate(
     if time_s.size < 2:
         raise ValueError("the moment rate needs at least two samples to filter")
     spec = PrefilterSpec(fc1_hz, fc_hz, order, passes, kind)
-    dt = float(time_s[1] - time_s[0])
-    step = dt if filter_dt_s is None else float(filter_dt_s)
-    if math.isclose(step, dt, rel_tol=1e-9):
-        return sw4_prefilter_moment_rate(time_s, rate, spec)
-    start, values = _split_linear(time_s, rate, step)
-    filtered, pad = sw4_prefilter(values, step, spec)
-    grid = start + (np.arange(filtered.size, dtype=np.float64) - pad) * step
-    first = math.floor(grid[0] / dt + 1e-9)
-    last = math.ceil(grid[-1] / dt - 1e-9)
-    times = np.arange(first, last + 1, dtype=np.float64) * dt
-    return times, np.interp(times, grid, filtered, left=0.0, right=0.0)
+    return sw4_prefilter_moment_rate(time_s, rate, spec)
 
 
 # --------------------------------------------------------------------------
@@ -1238,29 +1139,6 @@ def isochrones(
 # --------------------------------------------------------------------------
 
 
-def _on_common_grid(
-    curves: Mapping[str, tuple[NDArray, NDArray]], dt: float
-) -> tuple[NDArray[np.float64], dict[str, NDArray[np.float64]]]:
-    """Zero-pad curves sampled on multiples of ``dt`` onto one time grid."""
-    starts = {
-        key: round(float(time[0]) / dt)
-        for key, (time, _) in curves.items()
-        if time.size
-    }
-    if not starts:
-        return np.empty(0), {key: np.empty(0) for key in curves}
-    first = min(starts.values())
-    last = max(starts[key] + curves[key][1].size for key in starts)
-    out = {}
-    for key, (_, values) in curves.items():
-        padded = np.zeros(last - first)
-        if key in starts:
-            offset = starts[key] - first
-            padded[offset : offset + values.size] = values
-        out[key] = padded
-    return (first + np.arange(last - first, dtype=np.float64)) * dt, out
-
-
 def rupture_products(
     rupture: Rupture,
     georef: Sw4Georef,
@@ -1268,7 +1146,6 @@ def rupture_products(
     frame_dt_s: float,
     sw4_rigidity: Mapping[str, NDArray] | None = None,
     prefilter: PrefilterLike | None = None,
-    prefilter_dt_s: float | None = None,
 ) -> RuptureProducts:
     """Compute everything the store's ``/rupture`` group holds.
 
@@ -1282,21 +1159,16 @@ def rupture_products(
         The store's frame interval (s), the step of the slip frames.
     sw4_rigidity : Mapping[str, NDArray], optional
         SW4's model rigidity of each segment (`rigidity_sw4`), by name. Without
-        it there is no ``sw4_mu`` curve, no ``sw4`` moment and no prefiltered
-        curve.
+        it the moment rate uses the generator's rigidity and there is no
+        ``sw4`` moment.
     prefilter : PrefilterLike, optional
-        SW4's prefilter, lowpass or bandpass; with `sw4_rigidity` it gives
-        the ``sw4_mu_prefiltered`` curve.
-    prefilter_dt_s : float, optional
-        The step to filter at (`prefilter_moment_rate`); by default the pulse
-        interval, as SW4 filters an SRF's pulses.
+        SW4's prefilter, lowpass or bandpass, applied to the moment rate at
+        the pulse interval, as SW4 filters an SRF's pulses.
 
     Returns
     -------
     RuptureProducts
-        The products, moment-rate curves keyed as ``format.MOMENT_RATE_CURVES``
-        (only those available) on one time grid, and moments keyed
-        ``"generator"`` and ``"sw4"``.
+        The products, with moments keyed ``"generator"`` and ``"sw4"``.
 
     Raises
     ------
@@ -1329,22 +1201,20 @@ def rupture_products(
             vertices, cell_ij, onset, seg.shape, levels
         )
     generator = {seg.name: rigidity_generator(seg) for seg in rupture.segments}
-    curves = {"generator": moment_rate(rupture, generator)}
     m0 = {"generator": seismic_moment(rupture, generator)}
     if sw4_rigidity is not None:
-        curves["sw4_mu"] = moment_rate(rupture, sw4_rigidity)
         m0["sw4"] = seismic_moment(rupture, sw4_rigidity)
-        if prefilter is not None and curves["sw4_mu"][0].size > 1:
-            curves["sw4_mu_prefiltered"] = prefilter_moment_rate(
-                *curves["sw4_mu"],
-                fc_hz=prefilter.fc2_hz,
-                order=prefilter.order,
-                passes=prefilter.passes,
-                filter_dt_s=prefilter_dt_s,
-                kind=prefilter.kind,
-                fc1_hz=prefilter.fc1_hz,
-            )
-    moment_time, rates = _on_common_grid(curves, rupture.dt_s)
+    moment_time, rate = moment_rate(rupture, sw4_rigidity or generator)
+    if prefilter is not None and moment_time.size > 1:
+        moment_time, rate = prefilter_moment_rate(
+            moment_time,
+            rate,
+            fc_hz=prefilter.fc2_hz,
+            order=prefilter.order,
+            passes=prefilter.passes,
+            kind=prefilter.kind,
+            fc1_hz=prefilter.fc1_hz,
+        )
     slip_max = max(
         (
             float(seg.slip_m[seg.occupied].max())
@@ -1359,7 +1229,7 @@ def rupture_products(
         slip_max_m=slip_max,
         hypocentre_km=hypocentre_world_km(rupture, georef),
         moment_time_s=moment_time,
-        moment_rate=rates,
+        moment_rate=rate,
         m0_nm=m0,
         isochrones=isochrone_lines,
     )

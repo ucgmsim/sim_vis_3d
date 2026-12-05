@@ -1,6 +1,6 @@
 [package]
 name = "svs-server"
-description = "The agent HTTP/JSON API of svs: routes, auth, SSE, discovery (DESIGN.md §13). Native."
+description = "The agent HTTP/JSON API of svs: routes, auth, discovery (DESIGN.md §13)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-svs-core.workspace = true
 svs-session.workspace = true
 svs-engine.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

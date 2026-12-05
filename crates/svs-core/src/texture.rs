@@ -1,6 +1,6 @@
 //! GPU-ready buffers shared by the store, the engine and the renderer (DESIGN.md §24.1).
 //!
-//! R9: moved here from svs-store so svs-render can take them without depending on the
+//! Moved here from svs-store so svs-render can take them without depending on the
 //! store (§10.3); svs-store re-exports them.
 
 use crate::companding::Companding;
@@ -59,12 +59,4 @@ pub struct TexFrame {
     pub dims: [usize; 3],
     /// The values.
     pub buf: TexBuf,
-}
-
-impl TexFrame {
-    /// Physical value at node `[i, j, k]` of `dims`.
-    pub fn value_at(&self, ijk: [usize; 3]) -> f32 {
-        let [_, nj, nk] = self.dims;
-        self.buf.value((ijk[0] * nj + ijk[1]) * nk + ijk[2])
-    }
 }

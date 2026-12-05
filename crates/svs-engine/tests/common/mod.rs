@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 #[path = "../../../svs-render/tests/common/watchdog.rs"]
-pub mod watchdog;
+pub(crate) mod watchdog;
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
@@ -20,7 +20,7 @@ use svs_store::{
 
 /// One store call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub(crate) enum Kind {
     Frame,
     Plane(Axis, usize),
     Surface,
@@ -28,34 +28,34 @@ pub enum Kind {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Call {
-    /// WP-MG2: the grid read (0 for single-grid stores).
+pub(crate) struct Call {
+    /// The grid read.
     pub grid: u8,
     pub kind: Kind,
     pub level: u8,
     pub frame: usize,
     pub thread: ThreadId,
-    /// WP-L2: the crop of a cropped plane or surface read.
+    /// The crop of a cropped plane or surface read.
     pub crop: Option<Crop>,
 }
 
 /// Wraps a store, recording every data call and optionally blocking them until opened.
-pub struct Counting {
+pub(crate) struct Counting {
     pub inner: SyntheticStore,
     /// The inner store's meta, or a copy with a coarser `volume_finest_level` (§31).
     meta: StoreMeta,
     pub calls: Mutex<Vec<Call>>,
     gate: Mutex<bool>,
     gate_cv: Condvar,
-    /// WP-L2: lateral chunk extents offered for crops (`None`: no crops).
+    /// Lateral chunk extents offered for crops (`None`: no crops).
     pub chunk: Mutex<Option<[usize; 2]>>,
-    /// WP-L2: plane and surface reads wait while set (volumes still answer).
+    /// Plane and surface reads wait while set (volumes still answer).
     planes_gate: Mutex<bool>,
     planes_cv: Condvar,
 }
 
 impl Counting {
-    pub fn new(inner: SyntheticStore) -> Arc<Self> {
+    pub(crate) fn new(inner: SyntheticStore) -> Arc<Self> {
         Arc::new(Counting {
             meta: inner.meta().clone(),
             inner,
@@ -68,21 +68,23 @@ impl Counting {
         })
     }
 
-    pub fn analytic() -> Arc<Self> {
+    pub(crate) fn analytic() -> Arc<Self> {
         Self::new(SyntheticStore::analytic())
     }
 
     /// A store with `nt` frames (the analytic grid).
-    pub fn with_frames(nt: usize) -> Arc<Self> {
+    pub(crate) fn with_frames(nt: usize) -> Arc<Self> {
         Self::new(SyntheticStore::new(SyntheticParams { nt, ..Default::default() }))
     }
 
     /// The analytic store with no volume (nor peak, nor Vs) below level `n` (§31): such
     /// reads fail as `Absent`, as `Hdf5Store`'s do, and are recorded like the others.
-    pub fn with_volume_finest_level(n: u8) -> Arc<Self> {
+    pub(crate) fn with_volume_finest_level(n: u8) -> Arc<Self> {
         let inner = SyntheticStore::analytic();
         let mut meta = inner.meta().clone();
         meta.volume_finest_level = n;
+        meta.grids[0].volume_finest_level = n;
+        meta.grids[0].level0_nk = 0;
         Arc::new(Counting {
             meta,
             inner,
@@ -95,9 +97,10 @@ impl Counting {
         })
     }
 
-    fn absent(&self, level: u8) -> svs_store::Result<()> {
-        // Only the levels this fake hides (the inner store answers for its own).
-        if level < self.meta.volume_finest_level
+    fn absent(&self, grid: u8, level: u8) -> svs_store::Result<()> {
+        // Only grid 0's levels this fake hides (the inner store answers for its own).
+        if grid == 0
+            && level < self.meta.volume_finest_level
             && self.inner.meta().volume_finest_level < self.meta.volume_finest_level
         {
             return Err(svs_store::StoreError::Absent(format!("volume level {level}")));
@@ -105,14 +108,14 @@ impl Counting {
         Ok(())
     }
 
-    /// WP-L2: opens or closes plane and surface reads only.
-    pub fn set_planes_open(&self, open: bool) {
+    /// Opens or closes plane and surface reads only.
+    pub(crate) fn set_planes_open(&self, open: bool) {
         *self.planes_gate.lock().unwrap() = open;
         self.planes_cv.notify_all();
     }
 
-    /// WP-L2: offer crops of `chunk` lateral extents.
-    pub fn with_chunk(self: Arc<Self>, chunk: [usize; 2]) -> Arc<Self> {
+    /// Offer crops of `chunk` lateral extents.
+    pub(crate) fn with_chunk(self: Arc<Self>, chunk: [usize; 2]) -> Arc<Self> {
         *self.chunk.lock().unwrap() = Some(chunk);
         self
     }
@@ -134,18 +137,14 @@ impl Counting {
         let _g = self.gate_cv.wait_while(g, |open| !*open).unwrap();
     }
 
-    pub fn set_open(&self, open: bool) {
+    pub(crate) fn set_open(&self, open: bool) {
         *self.gate.lock().unwrap() = open;
         self.gate_cv.notify_all();
     }
 
-    /// WP-MG2: the two-grid synthetic store with a slab (`SyntheticStore::stacked`).
-    pub fn stacked() -> Arc<Self> {
+    /// The two-grid synthetic store with a slab (`SyntheticStore::stacked`).
+    pub(crate) fn stacked() -> Arc<Self> {
         Self::new(SyntheticStore::stacked())
-    }
-
-    fn record(&self, kind: Kind, level: u8, frame: usize) {
-        self.record_grid(0, kind, level, frame);
     }
 
     fn record_grid(&self, grid: u8, kind: Kind, level: u8, frame: usize) {
@@ -165,11 +164,11 @@ impl Counting {
         let _g = self.gate_cv.wait_while(g, |open| !*open).unwrap();
     }
 
-    pub fn calls(&self) -> Vec<Call> {
+    pub(crate) fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
     }
 
-    pub fn clear(&self) {
+    pub(crate) fn clear(&self) {
         self.calls.lock().unwrap().clear();
     }
 }
@@ -178,48 +177,23 @@ impl SceneStore for Counting {
     fn meta(&self) -> &StoreMeta {
         &self.meta
     }
-    fn level_shape(&self, level: u8) -> [usize; 3] {
-        if level < self.meta.volume_finest_level { [0; 3] } else { self.inner.level_shape(level) }
-    }
-    fn read_frame(&self, level: u8, frame: usize) -> svs_store::Result<TexFrame> {
-        self.record(Kind::Frame, level, frame);
-        self.absent(level)?;
-        self.inner.read_frame(level, frame)
-    }
-    fn read_plane(
-        &self,
-        axis: Axis,
-        index: usize,
-        frame: usize,
-        level: u8,
-    ) -> svs_store::Result<TexFrame> {
-        self.record(Kind::Plane(axis, index), level, frame);
-        self.absent(level)?;
-        self.inner.read_plane(axis, index, frame, level)
-    }
     fn read_surface(&self, frame: usize, level: u8) -> svs_store::Result<TexFrame> {
-        self.record(Kind::Surface, level, frame);
+        self.record_grid(0, Kind::Surface, level, frame);
         self.inner.read_surface(frame, level)
-    }
-    fn read_static(&self, what: StaticField, level: u8) -> svs_store::Result<TexFrame> {
-        self.record(Kind::Static(what), level, 0);
-        self.absent(level)?;
-        self.inner.read_static(what, level)
     }
     fn rupture(&self) -> Option<&RuptureData> {
         self.inner.rupture()
     }
-    fn decode_cost(&self, level: u8) -> CostEstimate {
-        self.inner.decode_cost(level)
-    }
     fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3] {
-        if grid == 0 { self.level_shape(level) } else { self.inner.grid_level_shape(grid, level) }
+        if grid == 0 && level < self.meta.volume_finest_level {
+            [0; 3]
+        } else {
+            self.inner.grid_level_shape(grid, level)
+        }
     }
     fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> svs_store::Result<TexFrame> {
-        if grid == 0 {
-            return self.read_frame(level, frame);
-        }
         self.record_grid(grid, Kind::Frame, level, frame);
+        self.absent(grid, level)?;
         self.inner.read_grid_frame(grid, level, frame)
     }
     fn read_grid_plane(
@@ -230,10 +204,8 @@ impl SceneStore for Counting {
         frame: usize,
         level: u8,
     ) -> svs_store::Result<TexFrame> {
-        if grid == 0 {
-            return self.read_plane(axis, index, frame, level);
-        }
         self.record_grid(grid, Kind::Plane(axis, index), level, frame);
+        self.absent(grid, level)?;
         self.inner.read_grid_plane(grid, axis, index, frame, level)
     }
     fn read_grid_static(
@@ -242,10 +214,8 @@ impl SceneStore for Counting {
         what: StaticField,
         level: u8,
     ) -> svs_store::Result<TexFrame> {
-        if grid == 0 {
-            return self.read_static(what, level);
-        }
         self.record_grid(grid, Kind::Static(what), level, 0);
+        self.absent(grid, level)?;
         self.inner.read_grid_static(grid, what, level)
     }
     fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
@@ -264,9 +234,7 @@ impl SceneStore for Counting {
         crop: Crop,
     ) -> svs_store::Result<TexFrame> {
         self.record_crop(grid, Kind::Plane(axis, index), level, frame, Some(crop));
-        if grid == 0 {
-            self.absent(level)?;
-        }
+        self.absent(grid, level)?;
         let whole = self.inner.read_grid_plane(grid, axis, index, frame, level)?;
         Ok(svs_store::crop_frame(&whole, axis, crop))
     }
@@ -283,7 +251,7 @@ impl SceneStore for Counting {
 }
 
 /// Options for tests: the caller ticks, `threads` workers, `viewport`.
-pub fn options(threads: usize, viewport: [u32; 2]) -> EngineOptions {
+pub(crate) fn options(threads: usize, viewport: [u32; 2]) -> EngineOptions {
     EngineOptions {
         budgets: Budgets { ram_bytes: 1 << 30, vram_bytes: 1 << 30, decode_threads: threads },
         initial_view: None,
@@ -293,12 +261,16 @@ pub fn options(threads: usize, viewport: [u32; 2]) -> EngineOptions {
     }
 }
 
-pub fn engine(store: Arc<Counting>, gpu: Option<GpuContext>, opts: EngineOptions) -> Arc<Engine> {
+pub(crate) fn engine(
+    store: Arc<Counting>,
+    gpu: Option<GpuContext>,
+    opts: EngineOptions,
+) -> Arc<Engine> {
     Engine::start(store, gpu, opts).expect("engine starts")
 }
 
 /// The device, checked against `SVS_EXPECT_ADAPTER` when set.
-pub fn gpu() -> GpuContext {
+pub(crate) fn gpu() -> GpuContext {
     watchdog::start();
     let gpu = svs_engine::headless_gpu().expect("headless device");
     if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
@@ -307,14 +279,14 @@ pub fn gpu() -> GpuContext {
     gpu
 }
 
-pub fn submit(e: &Engine, commands: Vec<Command>) -> u64 {
+pub(crate) fn submit(e: &Engine, commands: Vec<Command>) -> u64 {
     e.submit(Origin::Gui, CommandBatch { commands, if_revision: None })
         .unwrap_or_else(|err| panic!("refused: {err:?}"))
         .revision
 }
 
 /// Ticks (at real time) until `done` or 20 s.
-pub fn tick_until(e: &Engine, mut done: impl FnMut(&Engine) -> bool) {
+pub(crate) fn tick_until(e: &Engine, mut done: impl FnMut(&Engine) -> bool) {
     let t0 = Instant::now();
     while !done(e) {
         assert!(t0.elapsed() < Duration::from_secs(20), "timed out; status {:?}", e.status());
@@ -324,7 +296,7 @@ pub fn tick_until(e: &Engine, mut done: impl FnMut(&Engine) -> bool) {
 }
 
 /// Ticks until the current revision is ready.
-pub fn tick_until_ready(e: &Engine) {
+pub(crate) fn tick_until_ready(e: &Engine) {
     let rev = e.snapshot().revision;
     tick_until(e, |e| {
         let st = e.status();

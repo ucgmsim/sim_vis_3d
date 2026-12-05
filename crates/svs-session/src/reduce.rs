@@ -1,35 +1,28 @@
 //! The reducer's body (DESIGN.md §12.2); [`crate::reduce`] and [`crate::apply`] are the
 //! public entry points.
 //!
-//! Rules (§12.2), and where the design is silent the `// R3:` choices:
-//! - **positions clamp** (slice positions and indices, times, frame steps, oblique points,
-//!   camera pitch) and the clamp is reported as a [`Note`];
-//! - **values are refused** with `422 invalid` (vmax ≤ 0, dip outside [0, 90], speed
-//!   outside 0.05..=8, opacity outside [0, 1], non-finite numbers, frame ≥ nt, level ≥
+//! Rules (§12.2):
+//! - **positions clamp** (slice positions and indices, times, frame steps, camera pitch) and the clamp is reported as a [`Note`];
+//! - **values are refused** with `422 invalid` (vmax ≤ 0, speed outside 0.05..=8, opacity outside [0, 1], non-finite numbers, frame ≥ nt, level ≥
 //!   number of levels);
-//! - **unknown ids** (slice, pick, segment) are `404 not_found`.
+//! - **unknown ids** (slices) are `404 not_found`.
 
-use crate::MAX_PICKS;
-use crate::api::PickHit;
 use crate::command::{
     CameraPatch, Command, CommandBatch, DisplayPatch, Effect, Note, SlicePosition,
 };
 use crate::command::{SliceSpec, StateField, ViewPreset};
 use crate::error::{CommandError, ErrorCode};
 use crate::geom::{self, AxisKind};
-use crate::saved::{SVS_VIEW_VERSION, SavedView};
 use crate::state::{
     BlockState, CutAxis, CutSide, DisplayState, LevelChoice, MAX_SPEED, MIN_SPEED, Orientation,
-    PICK_PALETTE, Pick, PickTarget, Slice, SliceLayer, ViewState,
+    Slice, SliceLayer, ViewState,
 };
 use svs_core::camera::{DEFAULT_PITCH_DEG, DEFAULT_VERTICAL_EXAGGERATION, DEFAULT_YAW_DEG};
 use svs_core::{Camera, Projection, SceneInfo};
 
-/// R3: framing leaves this factor of margin around the domain's bounding sphere (design
-/// silent).
+/// Framing leaves this factor of margin around the domain's bounding sphere.
 pub const FRAME_MARGIN: f64 = 1.1;
-/// Pitch limit; larger values clamp with a note. R9 (§24.3): exactly ±90° is allowed, so
-/// an API map view is truly top-down (the camera basis stays defined there).
+/// Pitch limit; larger values clamp with a note. Exactly ±90° is allowed, so a map view is truly top-down (the camera basis stays defined there).
 pub const MAX_PITCH_DEG: f64 = 90.0;
 
 /// Per-command context: the scene, the command's index and the batch's effects.
@@ -108,12 +101,6 @@ pub(crate) fn changed_fields(a: &ViewState, b: &ViewState) -> Vec<StateField> {
     if a.camera != b.camera {
         out.push(StateField::Camera);
     }
-    if a.picks != b.picks || a.next_pick_id != b.next_pick_id {
-        out.push(StateField::Picks);
-    }
-    if a.plot != b.plot {
-        out.push(StateField::Plot);
-    }
     if a.lod != b.lod {
         out.push(StateField::Lod);
     }
@@ -170,7 +157,7 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
         Command::SetSpeed { speed } => {
             let v = cx.finite("speed", *speed)?;
             if !(MIN_SPEED..=MAX_SPEED).contains(&v) {
-                // R3: speed is a value, not a position, so out of range is refused.
+                // Speed is a value, not a position, so out of range is refused.
                 return Err(cx.invalid(format!("speed {v} outside {MIN_SPEED}..={MAX_SPEED}")));
             }
             s.time.speed = v;
@@ -192,9 +179,6 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
                 SliceSpec::NorthSouth { east_km } => {
                     place_axis(cx, AxisKind::NorthSouth, east_km, None)?
                 }
-                SliceSpec::Oblique { point_km, strike_deg, dip_deg } => {
-                    oblique(cx, None, point_km, strike_deg, dip_deg)?
-                }
             };
             let id = s.next_slice_id;
             s.next_slice_id = id.checked_add(1).ok_or_else(|| cx.invalid("slice ids exhausted"))?;
@@ -212,25 +196,8 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
             let o = s.slices[n].orientation;
             s.slices[n].orientation = move_slice(cx, *id, o, *to)?;
         }
-        Command::SetOblique { id, point_km, strike_deg, dip_deg } => {
-            let n = slice_pos(cx, s, *id)?;
-            let Orientation::Oblique { point_km: p, strike_deg: st, dip_deg: dp } =
-                s.slices[n].orientation
-            else {
-                return Err(cx.invalid(format!("slice {id} is not oblique")));
-            };
-            s.slices[n].orientation = oblique(
-                cx,
-                Some(*id),
-                point_km.unwrap_or(p),
-                strike_deg.unwrap_or(st),
-                dip_deg.unwrap_or(dp),
-            )?;
-        }
         Command::RemoveSlice { id } => {
             let n = slice_pos(cx, s, *id)?;
-            // R3: picks that hit this slice keep their target (a record of what was hit);
-            // their node does not depend on the slice.
             s.slices.remove(n);
         }
         Command::SetSliceVisible { id, visible } => {
@@ -253,7 +220,6 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
             set(&mut l.rupture, p.rupture);
             set(&mut l.hypocentre, p.hypocentre);
             set(&mut l.isochrones, p.isochrones);
-            set(&mut l.pick_markers, p.pick_markers);
             set(&mut l.domain_box, p.domain_box);
             set(&mut l.compass, p.compass);
             set(&mut l.colour_bar, p.colour_bar);
@@ -266,15 +232,14 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
             set(&mut l.roads, p.roads);
             set(&mut l.basins, p.basins);
             set(&mut l.grid_outlines, p.grid_outlines);
-            // R3: as §12.5 does for loaded views, rupture layers stay off on a store
-            // without a rupture (a note, not an error, so a generic preset still applies).
+            // Rupture layers stay off on a store without a rupture (a note, not an error, so a generic preset still applies).
             rupture_layers_off(cx, s);
         }
         Command::SetDisplay { display } => {
             s.display = patch_display(cx, &s.display, display)?;
         }
         Command::ResetDisplay => {
-            // R3: "back to the store's display defaults" resets the colour range fields
+            // "Back to the store's display defaults" resets the colour range fields
             // (scale, vmax, decades, surface range, Vs and slip ranges) and keeps the
             // kind the user is looking at.
             s.display = DisplayState { kind: s.display.kind, ..DisplayState::default() };
@@ -286,21 +251,6 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
         Command::ResetCamera => s.camera = initial_camera(scene),
         Command::FrameAll => frame_all(scene, &mut s.camera),
         Command::SetView { view } => s.camera = view_camera(scene, &s.camera, *view),
-        Command::AddPick { hit } => add_pick(cx, s, hit)?,
-        Command::RemovePick { id } => {
-            let n = s
-                .picks
-                .iter()
-                .position(|p| p.id == *id)
-                .ok_or_else(|| cx.not_found(format!("no pick {id}")))?;
-            s.picks.remove(n);
-        }
-        Command::ClearPicks => s.picks.clear(),
-        Command::SetPlot { plot: p } => {
-            if let Some(v) = p.moment_curve {
-                s.plot.moment_curve = v;
-            }
-        }
         Command::SetCut { axis, side, to } => set_cut(cx, s, *axis, *side, *to)?,
         Command::ResetCuts => s.block = BlockState::full(scene),
         Command::SetLod { lod } => {
@@ -313,9 +263,7 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
             }
             s.lod = lod.clone();
         }
-        Command::LoadView { view, strict } => {
-            *s = load_view(cx, s, view, *strict)?;
-        }
+        Command::LoadView { view } => *s = load_view(cx, s, view)?,
     }
     Ok(())
 }
@@ -330,7 +278,7 @@ fn at_end(s: &ViewState, nt: usize) -> bool {
 
 fn start_playing(cx: &mut Cx<'_>, s: &mut ViewState) {
     let nt = cx.scene.frame_times_s.len();
-    // R3: playing from the end (in the playback direction) without looping starts again
+    // Playing from the end (in the playback direction) without looping starts again
     // from the other end, as media players do; reported as a note.
     if nt > 1 && !s.time.looping && at_end(s, nt) {
         let start = if s.time.direction >= 0 { 0 } else { (nt - 1) as u32 };
@@ -342,7 +290,7 @@ fn start_playing(cx: &mut Cx<'_>, s: &mut ViewState) {
 
 fn advance(cx: &mut Cx<'_>, s: &mut ViewState) {
     let nt = cx.scene.frame_times_s.len();
-    // R3: an Advance that arrives after a pause (the playback driver races the user) is a
+    // An Advance that arrives after a pause (the playback driver races the user) is a
     // no-op, so a pause is never followed by one more frame.
     if !s.time.playing || nt == 0 {
         return;
@@ -353,7 +301,7 @@ fn advance(cx: &mut Cx<'_>, s: &mut ViewState) {
     } else if s.time.looping {
         s.time.frame = want.rem_euclid(nt as i64) as u32;
     } else {
-        // R3: without looping, playback stops at the last frame (design silent).
+        // Without looping, playback stops at the last frame.
         s.time.playing = false;
         cx.note("playback reached the end and stopped".into());
     }
@@ -399,77 +347,25 @@ fn move_slice(
     o: Orientation,
     to: SlicePosition,
 ) -> Result<Orientation, CommandError> {
-    if let Some((kind, index)) = AxisKind::of(&o) {
-        let n = geom::n_nodes(cx.scene, kind.ijk()) as i64;
-        let by_index = |cx: &mut Cx<'_>, want: i64| {
-            let got = want.clamp(0, (n - 1).max(0));
-            if got != want {
-                cx.note(format!("slice {id}: index {want} clamped to {got}"));
-            }
-            kind.orientation(got as u32)
-        };
-        return match to {
-            SlicePosition::PositionKm(p) => place_axis(cx, kind, p, Some(id)),
-            SlicePosition::DeltaKm(d) => {
-                let d = cx.finite("delta_km", d)?;
-                let p = geom::user_position_km(cx.scene, kind, index) + d;
-                place_axis(cx, kind, p, Some(id))
-            }
-            SlicePosition::Index(i) => Ok(by_index(cx, i64::from(i))),
-            SlicePosition::DeltaNodes(d) => Ok(by_index(cx, i64::from(index) + i64::from(d))),
-        };
-    }
-    let Orientation::Oblique { point_km, strike_deg, dip_deg } = o else { unreachable!() };
-    let normal = geom::oblique_normal(strike_deg, dip_deg);
-    let current = geom::oblique_offset_km(cx.scene, point_km, normal);
-    let want = match to {
-        SlicePosition::PositionKm(p) => cx.finite("position_km", p)?,
-        SlicePosition::DeltaKm(d) => current + cx.finite("delta_km", d)?,
-        SlicePosition::Index(_) | SlicePosition::DeltaNodes(_) => {
-            return Err(
-                cx.invalid(format!("slice {id} is oblique: move it with position_km or delta_km"))
-            );
+    let (kind, index) = AxisKind::of(&o);
+    let n = geom::n_nodes(cx.scene, kind.ijk()) as i64;
+    let by_index = |cx: &mut Cx<'_>, want: i64| {
+        let got = want.clamp(0, (n - 1).max(0));
+        if got != want {
+            cx.note(format!("slice {id}: index {want} clamped to {got}"));
         }
+        kind.orientation(got as u32)
     };
-    // R0/R3: an oblique slice's position is the signed offset of its plane from the
-    // parallel plane through the domain centre; it clamps to the offsets where the plane
-    // still meets the domain box, and the point moves along the normal.
-    let (lo, hi) = geom::oblique_offset_range_km(cx.scene, normal);
-    let got = want.clamp(lo, hi);
-    if got != want {
-        cx.note(format!("slice {id}: offset {want} km leaves the domain; clamped to {got} km"));
+    match to {
+        SlicePosition::PositionKm(p) => place_axis(cx, kind, p, Some(id)),
+        SlicePosition::DeltaKm(d) => {
+            let d = cx.finite("delta_km", d)?;
+            let p = geom::user_position_km(cx.scene, kind, index) + d;
+            place_axis(cx, kind, p, Some(id))
+        }
+        SlicePosition::Index(i) => Ok(by_index(cx, i64::from(i))),
+        SlicePosition::DeltaNodes(d) => Ok(by_index(cx, i64::from(index) + i64::from(d))),
     }
-    let d = got - current;
-    let p = [point_km[0] + d * normal[0], point_km[1] + d * normal[1], point_km[2] + d * normal[2]];
-    Ok(Orientation::Oblique { point_km: p, strike_deg, dip_deg })
-}
-
-/// A validated oblique orientation: finite, dip in [0, 90], strike in [0, 360), point in
-/// the domain box.
-fn oblique(
-    cx: &mut Cx<'_>,
-    id: Option<u32>,
-    point_km: [f64; 3],
-    strike_deg: f64,
-    dip_deg: f64,
-) -> Result<Orientation, CommandError> {
-    let point = cx.finite3("point_km", point_km)?;
-    let strike = cx.finite("strike_deg", strike_deg)?;
-    let dip = cx.finite("dip_deg", dip_deg)?;
-    if !(0.0..=90.0).contains(&dip) {
-        return Err(cx.invalid(format!("dip_deg {dip} outside [0, 90]")));
-    }
-    // R3: strike is an angle; it is stored in [0, 360) without a note (same plane).
-    let strike = strike.rem_euclid(360.0);
-    // R3: the point clamps into the domain box (a position), with a note.
-    let (p, moved) = geom::clamp_to_box(cx.scene, point);
-    if moved {
-        cx.note(format!(
-            "{}oblique point {point:?} km is outside the domain; clamped to {p:?} km",
-            who(id)
-        ));
-    }
-    Ok(Orientation::Oblique { point_km: p, strike_deg: strike, dip_deg: dip })
 }
 
 fn check_layer(cx: &Cx<'_>, layer: &SliceLayer) -> Result<(), CommandError> {
@@ -627,13 +523,13 @@ pub(crate) fn frame_all(scene: &SceneInfo, c: &mut Camera) {
         }
         Projection::Orthographic { height_km } => {
             *height_km = 2.0 * r;
-            // R3: an orthographic eye sits outside the bounding sphere (clipping planes).
+            // An orthographic eye sits outside the bounding sphere (clipping planes).
             c.distance_km = 2.0 * r;
         }
     }
 }
 
-/// WP-TOPO2: the camera of a named view (see [`Command::SetView`]), keeping the vertical
+/// The camera of a named view (see [`Command::SetView`]), keeping the vertical
 /// exaggeration (and the field of view of a perspective camera), framed on the domain.
 /// Map view: at pitch 90° the screen's up is (−sin yaw, −cos yaw, 0) and map north is
 /// (−sin az, cos az, 0), so yaw = 180° − azimuth puts north up and east right.
@@ -677,155 +573,24 @@ pub(crate) fn initial_camera(scene: &SceneInfo) -> Camera {
 }
 
 // ---------------------------------------------------------------------------------------
-// picks
-// ---------------------------------------------------------------------------------------
-
-fn check_target(cx: &Cx<'_>, s: &ViewState, t: &PickTarget) -> Result<(), CommandError> {
-    match t {
-        PickTarget::Slice { id } => {
-            slice_pos(cx, s, *id)?;
-        }
-        PickTarget::Rupture { segment, cell } => {
-            let r = cx
-                .scene
-                .rupture
-                .as_ref()
-                .ok_or_else(|| cx.not_found("the store has no rupture"))?;
-            let seg = r
-                .segments
-                .iter()
-                .find(|g| &g.name == segment)
-                .ok_or_else(|| cx.not_found(format!("no rupture segment {segment:?}")))?;
-            if cell[0] >= seg.cell_grid_shape[0] || cell[1] >= seg.cell_grid_shape[1] {
-                return Err(cx.invalid(format!(
-                    "cell {cell:?} outside segment {segment:?}'s grid {:?}",
-                    seg.cell_grid_shape
-                )));
-            }
-        }
-        PickTarget::Surface | PickTarget::World => {}
-    }
-    Ok(())
-}
-
-fn describe_target(scene: &SceneInfo, s: &ViewState, t: &PickTarget) -> String {
-    match t {
-        PickTarget::Slice { id } => match s.slices.iter().find(|sl| sl.id == *id) {
-            Some(sl) => match AxisKind::of(&sl.orientation) {
-                Some((kind, index)) => {
-                    format!("{} {:.1} km", kind.words(), geom::user_position_km(scene, kind, index))
-                }
-                None => format!("oblique slice {id}"),
-            },
-            None => format!("slice {id}"),
-        },
-        PickTarget::Surface => "surface".into(),
-        PickTarget::Rupture { segment, cell } => {
-            format!("{segment} cell ({}, {})", cell[0], cell[1])
-        }
-        PickTarget::World => "world".into(),
-    }
-}
-
-fn add_pick(cx: &mut Cx<'_>, s: &mut ViewState, hit: &PickHit) -> Result<(), CommandError> {
-    let shape = cx.scene.grid.shape;
-    if (0..3).any(|a| hit.node[a] as usize >= shape[a]) {
-        return Err(cx.invalid(format!("node {:?} outside the grid {shape:?}", hit.node)));
-    }
-    cx.finite3("hit_km", hit.hit_km)?;
-    cx.finite3("node_km", hit.node_km)?;
-    check_target(cx, s, &hit.target)?;
-    // R3: node_km is recomputed from the node (§3) so state is self-consistent; a caller's
-    // value that disagrees by more than 1 m is reported.
-    let node_km = geom::node_world_km(cx.scene, hit.node);
-    if (0..3).any(|a| (node_km[a] - hit.node_km[a]).abs() > 1e-3) {
-        cx.note(format!(
-            "node_km {:?} does not match node {:?}; using {node_km:?}",
-            hit.node_km, hit.node
-        ));
-    }
-    let id = s.next_pick_id;
-    s.next_pick_id = id.checked_add(1).ok_or_else(|| cx.invalid("pick ids exhausted"))?;
-    if s.picks.len() >= MAX_PICKS {
-        let old = s.picks.remove(0);
-        cx.note(format!("at most {MAX_PICKS} picks: pick {} dropped", old.id));
-    }
-    let label = format!(
-        "{id}: {}, node ({}, {}, {})",
-        describe_target(cx.scene, s, &hit.target),
-        hit.node[0],
-        hit.node[1],
-        hit.node[2]
-    );
-    s.picks.push(Pick {
-        id,
-        target: hit.target.clone(),
-        node: hit.node,
-        node_km,
-        hit_km: hit.hit_km,
-        colour: pick_colour(s, id),
-        label,
-    });
-    cx.effects.push(Effect::PickCreated(id));
-    Ok(())
-}
-
-/// R3: a pick takes palette entry (id − 1) mod 8, or the next one not used by another
-/// pick, so the (at most 8) picks on screen never share a colour.
-fn pick_colour(s: &ViewState, id: u32) -> [u8; 3] {
-    let n = PICK_PALETTE.len();
-    let start = (id.wrapping_sub(1) as usize) % n;
-    (0..n)
-        .map(|k| PICK_PALETTE[(start + k) % n])
-        .find(|c| !s.picks.iter().any(|p| p.colour == *c))
-        .unwrap_or(PICK_PALETTE[start])
-}
-
-// ---------------------------------------------------------------------------------------
 // load view (§12.5)
 // ---------------------------------------------------------------------------------------
 
+/// Validates a whole state for this scene: values out of range are refused, indices clamp
+/// with a note, and slice ids handed out later never collide with loaded ones.
 fn load_view(
     cx: &mut Cx<'_>,
     current: &ViewState,
-    view: &SavedView,
-    strict: bool,
+    view: &ViewState,
 ) -> Result<ViewState, CommandError> {
     let scene = cx.scene;
-    if view.svs_view_version != SVS_VIEW_VERSION {
-        return Err(cx.invalid(format!(
-            "svs_view_version {} is not {SVS_VIEW_VERSION} (migrate it first)",
-            view.svs_view_version
-        )));
-    }
-    let matched = view.store.matches(&scene.fingerprint);
-    if !matched {
-        if strict {
-            let mut e = cx.err(
-                ErrorCode::Conflict,
-                "the view was saved on another store (strict load refused)",
-            );
-            e.detail = Some(serde_json::json!({"saved": view.store, "open": scene.fingerprint}));
-            return Err(e);
-        }
-        cx.note(format!(
-            "the view was saved on another store ({:?}); positions re-derived",
-            view.store.path
-        ));
-    }
-    let mut st = view.state.clone();
+    let mut st = view.clone();
 
-    // ids
     let mut seen = std::collections::BTreeSet::new();
     if !st.slices.iter().all(|sl| seen.insert(sl.id)) {
         return Err(cx.invalid("the view has duplicate slice ids"));
     }
-    seen.clear();
-    if !st.picks.iter().all(|p| seen.insert(p.id)) {
-        return Err(cx.invalid("the view has duplicate pick ids"));
-    }
 
-    // time
     let t = &st.time;
     if !(t.speed.is_finite() && (MIN_SPEED..=MAX_SPEED).contains(&t.speed)) {
         return Err(cx.invalid(format!("speed {} outside {MIN_SPEED}..={MAX_SPEED}", t.speed)));
@@ -833,106 +598,24 @@ fn load_view(
     if t.direction != 1 && t.direction != -1 {
         return Err(cx.invalid(format!("direction {} is not +1 or -1", t.direction)));
     }
-    let nt = scene.frame_times_s.len();
-    if matched {
-        let last = nt.saturating_sub(1) as u32;
-        if st.time.frame > last {
-            cx.note(format!("frame {} clamped to {last}", st.time.frame));
-            st.time.frame = last;
-        }
-    } else {
-        let ts = cx.finite("positions.time_s", view.positions.time_s)?;
-        let frame = geom::frame_of_time(scene, ts).map(|sn| sn.index).unwrap_or(0);
-        if frame != st.time.frame || (geom::frame_time(scene, frame) - ts).abs() > 1e-9 {
-            cx.note(format!(
-                "time {ts} s: frame {} → {frame} ({} s)",
-                st.time.frame,
-                geom::frame_time(scene, frame)
-            ));
-        }
-        st.time.frame = frame;
+    let last = scene.frame_times_s.len().saturating_sub(1) as u32;
+    if st.time.frame > last {
+        cx.note(format!("frame {} clamped to {last}", st.time.frame));
+        st.time.frame = last;
     }
 
-    // slices
     for k in 0..st.slices.len() {
         let id = st.slices[k].id;
         check_layer(cx, &st.slices[k].layer)?;
-        let o = st.slices[k].orientation;
-        st.slices[k].orientation = match AxisKind::of(&o) {
-            Some((kind, index)) => {
-                let saved = view.positions.slices.iter().find(|p| p.id == id);
-                match (matched, saved) {
-                    (false, Some(p)) => {
-                        let o2 = place_axis(cx, kind, p.position_km, Some(id))?;
-                        let (_, got) = AxisKind::of(&o2).expect("axis");
-                        if got != index {
-                            cx.note(format!(
-                                "slice {id}: {} {} km → index {got} (was {index})",
-                                kind.words(),
-                                p.position_km
-                            ));
-                        }
-                        o2
-                    }
-                    (m, _) => {
-                        let last = geom::n_nodes(scene, kind.ijk()).saturating_sub(1) as u32;
-                        if !m {
-                            cx.note(format!("slice {id}: no saved position; index {index} kept"));
-                        }
-                        if index > last {
-                            cx.note(format!("slice {id}: index {index} clamped to {last}"));
-                        }
-                        kind.orientation(index.min(last))
-                    }
-                }
-            }
-            None => {
-                let Orientation::Oblique { point_km, strike_deg, dip_deg } = o else {
-                    unreachable!()
-                };
-                oblique(cx, Some(id), point_km, strike_deg, dip_deg)?
-            }
-        };
-    }
-
-    // block (R5: cuts are level-0 indices, clamped to the open grid)
-    let cuts = st.block.clamped(scene.grid.shape);
-    if !matched && cuts != st.block.cuts && st.block != BlockState::default() {
-        cx.note(format!("block cuts {:?} clamped to {cuts:?}", st.block.cuts));
-    }
-    st.block.cuts = cuts;
-
-    // picks
-    if st.picks.len() > MAX_PICKS {
-        let drop = st.picks.len() - MAX_PICKS;
-        let gone: Vec<u32> = st.picks.drain(..drop).map(|p| p.id).collect();
-        cx.note(format!("at most {MAX_PICKS} picks: picks {gone:?} dropped"));
-    }
-    for k in 0..st.picks.len() {
-        let p = &st.picks[k];
-        let id = p.id;
-        cx.finite3("hit_km", p.hit_km)?;
-        let shape = scene.grid.shape;
-        let in_grid = (0..3).all(|a| (p.node[a] as usize) < shape[a]);
-        if !matched || !in_grid {
-            let km = view
-                .positions
-                .picks
-                .iter()
-                .find(|q| q.id == id)
-                .map(|q| q.node_km)
-                .unwrap_or(p.node_km);
-            let km = cx.finite3("node_km", km)?;
-            let (node, _) = geom::nearest_node(scene, km).expect("finite");
-            if node != p.node {
-                cx.note(format!("pick {id}: node {:?} → {node:?}", p.node));
-            }
-            st.picks[k].node = node;
+        let (kind, index) = AxisKind::of(&st.slices[k].orientation);
+        let last = geom::n_nodes(scene, kind.ijk()).saturating_sub(1) as u32;
+        if index > last {
+            cx.note(format!("slice {id}: index {index} clamped to {last}"));
         }
-        st.picks[k].node_km = geom::node_world_km(scene, st.picks[k].node);
+        st.slices[k].orientation = kind.orientation(index.min(last));
     }
+    st.block.cuts = st.block.clamped(scene.grid.shape);
 
-    // display, layers, camera, lod
     check_display(cx, &st.display)?;
     rupture_layers_off(cx, &mut st);
     st.camera = check_camera(cx, st.camera.clone())?;
@@ -943,19 +626,11 @@ fn load_view(
         st.lod.play_level = LevelChoice::Auto;
     }
 
-    // R3: ids handed out later never collide with the loaded ones nor with ids this
-    // session handed out before the load.
-    let next = |saved: u32, cur: u32, max_id: Option<u32>| -> Result<u32, CommandError> {
-        let after = match max_id {
-            Some(m) => m.checked_add(1).ok_or_else(|| cx.invalid("ids exhausted"))?,
-            None => 0,
-        };
-        Ok(saved.max(cur).max(after))
+    let after_max = match st.slices.iter().map(|x| x.id).max() {
+        Some(m) => m.checked_add(1).ok_or_else(|| cx.invalid("ids exhausted"))?,
+        None => 0,
     };
-    st.next_slice_id =
-        next(st.next_slice_id, current.next_slice_id, st.slices.iter().map(|x| x.id).max())?;
-    st.next_pick_id =
-        next(st.next_pick_id, current.next_pick_id, st.picks.iter().map(|x| x.id).max())?;
+    st.next_slice_id = st.next_slice_id.max(current.next_slice_id).max(after_max);
     st.time.time_s = geom::frame_time(scene, st.time.frame);
     Ok(st)
 }
@@ -992,7 +667,7 @@ fn set_cut(
             n.message = n.message.replace("slice 0", &who);
         }
     }
-    let (_, want) = AxisKind::of(&moved).expect("axis");
+    let (_, want) = AxisKind::of(&moved);
     let got = match side {
         CutSide::Lo => want.min(hi),
         CutSide::Hi => want.max(lo),

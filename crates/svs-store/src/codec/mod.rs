@@ -10,8 +10,7 @@
 //! The writer applies the stages in the listed order; [`Codec::undo`] undoes them in
 //! reverse with wrapping cumulative sums. Every stage is causal (a value depends only on
 //! chunk-local positions at or before it on each axis), so HDF5's zero padding of edge
-//! chunks never matters and a reader undoes only the prefix of the chunk it needs. The
-//! legacy codecs are `kdiff+zstd` (datasets with k) and `zstd` (surfaces).
+//! chunks never matters and a reader undoes only the prefix of the chunk it needs.
 //!
 //! With `code_step` S > 1 the predictor's input was bin indices; [`code_table`] maps them
 //! back to codes.
@@ -19,31 +18,20 @@
 //! HDF5 stores edge chunks whole: a decoded chunk always has the full chunk shape, and the
 //! positions beyond the dataset extent are clipped by the caller.
 //!
-//! Owner: WP-R2 (WP-R2b may add codecs; an unknown stage is an error, never a guess).
+//! An unknown stage is an error, never a guess.
 
 use crate::{Result, StoreError};
 
-/// Value of the `codec` attribute for the legacy k-difference + zstd pipeline.
-pub const KDIFF_ZSTD: &str = "kdiff+zstd";
-/// Value of the `codec` attribute for plain zstd.
-pub const ZSTD: &str = "zstd";
 /// The entropy coder every codec ends in.
-pub const ENTROPY: &str = "zstd";
+pub(crate) const ENTROPY: &str = "zstd";
 /// Stage names, as `format.CODEC_STAGES`.
-pub const STAGES: [&str; 4] = ["kdiff", "idiff", "jdiff", "lorenzo2"];
+pub(crate) const STAGES: [&str; 4] = ["kdiff", "idiff", "jdiff", "lorenzo2"];
 /// Most predictor stages a codec may have.
-pub const MAX_STAGES: usize = 8;
-
-/// `predictor` attribute of the legacy k-difference codec.
-pub const PREDICTOR_K_DIFFERENCE: &str = "k_difference";
-/// `predictor` attribute of plain zstd.
-pub const PREDICTOR_NONE: &str = "none";
-/// `predictor` attribute of every other codec.
-pub const PREDICTOR_CODEC: &str = "codec";
+pub(crate) const MAX_STAGES: usize = 8;
 
 /// One predictor stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
+pub(crate) enum Stage {
     /// Wrapping difference along k.
     Kdiff,
     /// Wrapping difference along i.
@@ -62,11 +50,6 @@ pub struct Codec {
 }
 
 impl Codec {
-    /// The legacy `kdiff+zstd`.
-    pub const KDIFF_ZSTD: Codec = Codec { stages: [Stage::Kdiff; MAX_STAGES], len: 1 };
-    /// Plain `zstd`.
-    pub const ZSTD: Codec = Codec { stages: [Stage::Kdiff; MAX_STAGES], len: 0 };
-
     /// Parses a `codec` attribute value.
     pub fn parse(name: &str) -> Result<Codec> {
         let bad = |why: String| {
@@ -82,7 +65,7 @@ impl Codec {
         if parts.len() > MAX_STAGES {
             return Err(bad(format!("more than {MAX_STAGES} stages")));
         }
-        let mut codec = Codec::ZSTD;
+        let mut codec = Codec { stages: [Stage::Kdiff; MAX_STAGES], len: 0 };
         for part in parts {
             codec.stages[codec.len] = match part {
                 "kdiff" => Stage::Kdiff,
@@ -97,27 +80,13 @@ impl Codec {
     }
 
     /// The stages in writer order.
-    pub fn stages(&self) -> &[Stage] {
+    pub(crate) fn stages(&self) -> &[Stage] {
         &self.stages[..self.len]
     }
 
-    /// The `predictor` attribute this codec must come with.
-    pub fn predictor(&self) -> &'static str {
-        match self.stages() {
-            [] => PREDICTOR_NONE,
-            [Stage::Kdiff] => PREDICTOR_K_DIFFERENCE,
-            _ => PREDICTOR_CODEC,
-        }
-    }
-
     /// Whether a stage needs a k axis.
-    pub fn needs_k(&self) -> bool {
+    pub(crate) fn needs_k(&self) -> bool {
         self.stages().contains(&Stage::Kdiff)
-    }
-
-    /// Whether the stored bytes are k-differenced (legacy name, kept for callers).
-    pub fn k_difference(&self) -> bool {
-        self.needs_k()
     }
 
     /// Per axis (i, j, k), whether a stage differences along it: a reader must then undo
@@ -141,7 +110,7 @@ impl Codec {
     /// Undoes every stage, in reverse, in place, on the box `[lo, hi)` of one decoded
     /// chunk `buf` (`[i][j][k]` of extents `chunk`). `lo` must be 0 on every axis of
     /// [`Codec::axes`]; values outside the box are left as they are (meaningless).
-    pub fn undo(&self, buf: &mut [u8], chunk: [usize; 3], lo: [usize; 3], hi: [usize; 3]) {
+    pub(crate) fn undo(&self, buf: &mut [u8], chunk: [usize; 3], lo: [usize; 3], hi: [usize; 3]) {
         debug_assert_eq!(buf.len(), chunk.iter().product::<usize>());
         debug_assert!((0..3).all(|a| lo[a] <= hi[a] && hi[a] <= chunk[a]));
         if (0..3).any(|a| lo[a] >= hi[a]) {
@@ -214,12 +183,12 @@ fn undo_i(buf: &mut [u8], c: [usize; 3], lo: [usize; 3], hi: [usize; 3]) {
 
 /// The 256-entry bin-index-to-code table of a `code_step` (`format.code_table`): 0 for
 /// index 0, else `min(S·idx − (S − 1)/2, 255)`. `None` for step 1 (identity).
-pub fn code_table(step: i64) -> Result<Option<Box<[u8; 256]>>> {
+pub(crate) fn code_table(step: i64) -> Result<Option<Box<[u8; 256]>>> {
     if step == 1 {
         return Ok(None);
     }
-    if !matches!(step, 3 | 5) {
-        return Err(StoreError::Invalid(format!("code_step {step} is not 1, 3 or 5")));
+    if step != 3 {
+        return Err(StoreError::Invalid(format!("code_step {step} is not 1 or 3")));
     }
     let s = step as usize;
     let mut t = Box::new([0u8; 256]);
@@ -230,7 +199,7 @@ pub fn code_table(step: i64) -> Result<Option<Box<[u8; 256]>>> {
 }
 
 /// A reusable zstd decompression context (one per worker thread).
-pub struct Decoder {
+pub(crate) struct Decoder {
     ctx: zstd::bulk::Decompressor<'static>,
     buf: Vec<u8>,
 }
@@ -245,7 +214,7 @@ impl Decoder {
 
     /// Decompresses one stored chunk, which must decode to exactly `len` bytes; returns the
     /// decoded bytes (still predicted, see [`Codec::undo`]).
-    pub fn decompress(&mut self, src: &[u8], len: usize) -> Result<&mut [u8]> {
+    pub(crate) fn decompress(&mut self, src: &[u8], len: usize) -> Result<&mut [u8]> {
         self.buf.clear();
         // One spare byte so an over-long frame is detected rather than truncated.
         self.buf.reserve(len + 1);
@@ -262,7 +231,7 @@ impl Decoder {
 
 /// Undoes the k difference of one chunk row in place (wrapping cumulative sum).
 #[inline]
-pub fn undo_kdiff(row: &mut [u8]) {
+pub(crate) fn undo_kdiff(row: &mut [u8]) {
     let mut acc = 0u8;
     for b in row {
         acc = acc.wrapping_add(*b);
@@ -319,11 +288,6 @@ mod tests {
         for name in svs_schema::enums::CODECS {
             Codec::parse(name).unwrap();
         }
-        assert_eq!(Codec::parse(KDIFF_ZSTD).unwrap(), Codec::KDIFF_ZSTD);
-        assert_eq!(Codec::parse(ZSTD).unwrap(), Codec::ZSTD);
-        assert_eq!(Codec::parse(KDIFF_ZSTD).unwrap().predictor(), PREDICTOR_K_DIFFERENCE);
-        assert_eq!(Codec::parse(ZSTD).unwrap().predictor(), PREDICTOR_NONE);
-        assert_eq!(Codec::parse("lorenzo2+zstd").unwrap().predictor(), PREDICTOR_CODEC);
         assert_eq!(Codec::parse("idiff+jdiff+zstd").unwrap().axes(), [true, true, false]);
         for bad in ["lz4", "idiff", "idiff+jdif+zstd", "zstd+idiff", "", "idiff++zstd"] {
             assert!(matches!(Codec::parse(bad), Err(StoreError::Invalid(_))), "{bad}");
@@ -375,10 +339,7 @@ mod tests {
         assert_eq!(&t3[..4], &[0, 2, 5, 8]);
         assert_eq!(t3[85], 254);
         assert_eq!(t3[255], 255);
-        let t5 = code_table(5).unwrap().unwrap();
-        assert_eq!(&t5[..3], &[0, 3, 8]);
-        assert_eq!(t5[51], 253);
-        for bad in [0, 2, 4, 7] {
+        for bad in [0, 2, 4, 5, 7] {
             assert!(code_table(bad).is_err());
         }
     }

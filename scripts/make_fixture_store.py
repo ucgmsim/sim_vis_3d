@@ -1,38 +1,37 @@
-"""Write (or ``--check``) the fixture stores and their JSON sidecars.
+"""Write (or ``--check``) the two fixture stores and their JSON sidecars.
 
-Each store is ``prepare``'s output on the fake SW4 case of ``tests/fake_sw4``
-with the fake two-segment rupture of ``tests/fake_rupture``, with a pyramid
-bound of 8000 values so the 40 x 36 x 20 grid has two levels:
-``fake_v2.svs.h5`` in the §31 form (volume, peak and Vs codes from level 1, no
-slab), ``fake_v2_full.svs.h5`` in the older full form (``volume_finest_level``
-0: volume from level 0, float material) and ``fake_v2_slab.svs.h5`` in the
-current default form (§31 plus the level-0 slab of DESIGN.md §32.3 down to
-3000 m, so ``/vol0/mag``, ``/material/vol0/vs_code`` and ``/peak/mag_level0``
-hold 16 of the grid's 20 layers), kept so readers are tested on all three. ``fake_v3_multigrid.svs.h5`` is the format-3
-multi-grid store (DESIGN.md §32) of `fake_sw4.write_fake_allgrids_case`: a
-curvilinear 200 m top grid over a hill (slab 600 m, so level 0 is partial),
-Cartesian 400 m and 800 m grids below with different lateral windows, 8
-frames. The sidecar
-holds what a reader in any language must get back:
+Both are ``prepare``'s output with the converter's defaults, except a small
+pyramid bound so the tiny grids have more than one level:
 
-- ``points``: decoded codes (the predictor undone) and their magnitudes at a
-  dozen (dataset, frame, i, j, k) points;
-- ``chunk_rows``: chunk-table rows (offset, size) of one frame at levels 0
-  and 1, and the HDF5 chunk coordinates they belong to;
-- ``context``: the tiny synthetic ``/context`` group (three places, a coast
-  line, a closed lake ring and a named basin piece) as a reader must decode it:
-  names (UTF-8 blob + offsets), kinds, ranks, sources, positions and vertices.
+- ``fake_single``: the one-grid fake SW4 case of `fake_sw4.write_fake_case`
+  (40 x 36 x 20 nodes at 200 m, 61 frames) with the fake two-segment rupture
+  of `fake_rupture`, the default 3000 m slab (16 of 20 layers at level 0) and
+  a tiny synthetic ``/context`` group;
+- ``fake_multigrid``: `fake_sw4.write_fake_allgrids_case`, a curvilinear
+  200 m top grid over a hill above Cartesian 400 m and 800 m grids with other
+  lateral windows (8 frames), with a 600 m slab so level 0 is partial.
 
-The multi-grid sidecar adds ``grids`` (every grid's group attributes),
-``interface_points`` (codes at the same (x, y) on both sides of each interface:
-the upper grid's last layer and the lower grid's first) and ``depth_to_grid``
-(``ViewStore.locate_depth`` around each interface).
+Each sidecar holds what a reader in any language must get back:
+
+- ``grids``: every ``/grids/{n}`` group's attributes (``level0_nk`` among them);
+- ``points``: decoded codes (codec undone, bin indices mapped back) and
+  their magnitudes at points of every coded dataset of every grid (volume
+  levels, peaks, Vs codes) and of the surface pyramid and surface peak;
+- ``slab_points``: per grid with a slab, the codes on both sides of the slab
+  boundary (level 0's last layer and the finest volume level's layer below);
+- ``interface_points``: codes at the same (x, y) on both sides of each grid
+  interface (the upper grid's last layer and the lower grid's first);
+- ``depth_to_grid``: ``ViewStore.locate_depth`` around each interface;
+- ``chunk_rows``: chunk-table rows (offset, size) of one frame of every
+  stored volume level of every grid, with the HDF5 chunk coordinates;
+- ``context``: the synthetic ``/context`` group as a reader must decode it;
+- ``moment_rate``: the first values and the peak of the one moment-rate curve.
 
 Run from the repository root with the project environment::
 
     uv run python scripts/make_fixture_store.py            # write
     uv run python scripts/make_fixture_store.py --check    # regenerate and compare
-    uv run python scripts/make_fixture_store.py --only fake_v3_multigrid
+    uv run python scripts/make_fixture_store.py --only fake_multigrid
 
 The store's bytes are not reproducible (``created_utc`` and absolute source
 paths are attributes), so ``--check`` compares the sidecar's content only.
@@ -63,104 +62,15 @@ from sim_vis_3d.store import prepare as pp
 from sim_vis_3d.store.viewstore import ViewStore
 
 OUT = REPO / "testdata" / "stores"
-VARIANTS = {
-    "fake_v2": 1,
-    "fake_v2_full": 0,
-    "fake_v2_slab": 1,
-    "fake_v2_step3": 1,
-    "fake_v3_multigrid": 1,
-}
-"""Fixture name (store ``NAME.svs.h5``, sidecar ``NAME.expected.json``) to its
-``volume_finest_level``."""
-MULTIGRID = "fake_v3_multigrid"
+SINGLE, MULTIGRID = "fake_single", "fake_multigrid"
+FIXTURES = (SINGLE, MULTIGRID)
+"""Fixture names: store ``NAME.svs.h5``, sidecar ``NAME.expected.json``."""
+PYRAMID_MAX_VALUES = {SINGLE: 8000, MULTIGRID: 1000}
+"""Pyramid bound of each fixture, so its tiny grids get two or more levels."""
 MULTIGRID_SLAB_M = 600.0
-SLAB_M = {"fake_v2_slab": 3000.0, "fake_v2_step3": 3000.0}
-"""Slab depth of the single-grid fixtures (0, the §31 layout, for the others)."""
-CODEC_OPTIONS: dict[str, dict[str, object]] = {
-    "fake_v2_full": {
-        "volume_codec": fmt.CODEC_KDIFF_ZSTD,
-        "surface_codec": fmt.CODEC_ZSTD,
-    },
-    "fake_v2_step3": {"code_step": 3},
-}
-"""Codec options (DESIGN.md §34): ``fake_v2_full`` keeps the legacy codecs,
-``fake_v2_step3`` is ``fake_v2_slab`` at code step 3; the rest use the default
-codecs at an explicit code step 1 (lossless codes, not the converter's default 3),
-so the Rust sidecar tests stay byte-stable."""
-CHUNK_FRAME = 30
-
-
-def _points(view: ViewStore) -> list[dict[str, object]]:
-    """A dozen points spread over levels, surfaces and peaks."""
-    frame = int(np.argmax(view.frame_max()))
-    picks: list[tuple[str, int | None, tuple[int, ...]]] = []
-    stored = view.coded_paths()
-    for level in range(view.layout.levels):
-        ni, nj, nk = view.level_shape(level)
-        surface = fmt.SURFACE.format(level=level, field="mag")
-        picks.append((surface, frame, (ni // 3, nj // 2)))
-        if fmt.VOLUME.format(level=level, field="mag") not in stored:
-            continue
-        path = fmt.VOLUME.format(level=level, field="mag")
-        codes = view.volume_codes(frame, level)
-        strongest = np.unravel_index(int(np.argmax(codes)), codes.shape)
-        picks += [
-            (path, frame, tuple(int(v) for v in strongest)),
-            (path, frame, (ni // 2, nj // 3, nk - 1)),
-            (path, 5, (0, 0, 0)),
-            (path, frame // 2, (ni - 1, nj - 1, nk // 2)),
-        ]
-    peak = fmt.PEAK.format(field="mag")
-    pi, pj, _ = view._dataset(peak)[0].shape
-    picks.append((peak, None, (pi // 2, pj // 2, 3)))
-    if view.slab_nk:
-        picks.append(
-            (fmt.PEAK_LEVEL0.format(field="mag"), None, (9, 11, view.slab_nk - 1))
-        )
-    picks.append((fmt.SURFACE_PEAK.format(field="mag"), None, (7, 30)))
-    points: list[dict[str, object]] = []
-    for path, t, index in picks:
-        selection = ([] if t is None else [t]) + list(index)
-        code = int(view.codes(path, selection))
-        points.append(
-            {
-                "dataset": path,
-                "frame": t,
-                "index": list(index),
-                "code": code,
-                "value_m_s": float(fmt.expand(np.uint8(code), view.vref, view.vclip)),
-            }
-        )
-    return points
-
-
-def _chunk_rows(view: ViewStore) -> list[dict[str, object]]:
-    """Chunk-table rows of `CHUNK_FRAME` at every stored volume level."""
-    rows: list[dict[str, object]] = []
-    for path in view.coded_paths():
-        if not path.endswith("/mag") or "/vol" not in path:
-            continue
-        dataset, _ = view._dataset(path)
-        assert dataset.chunks is not None
-        coords = lay.chunk_offsets(dataset.shape[1:], dataset.chunks[1:])
-        table = view.chunk_table(path)
-        rows.append(
-            {
-                "dataset": path,
-                "table": lay.chunk_table_path(path),
-                "frame": CHUNK_FRAME,
-                "chunks": [list(dataset.chunks)],
-                "rows": [
-                    {
-                        "chunk": [CHUNK_FRAME, *map(int, coord)],
-                        "offset": int(table[CHUNK_FRAME, n, 0]),
-                        "size": int(table[CHUNK_FRAME, n, 1]),
-                    }
-                    for n, coord in enumerate(coords)
-                ],
-            }
-        )
-    return rows
+"""Slab depth of the three-grid fixture (its top grid is 1200 m deep)."""
+CHUNK_FRAME = {SINGLE: 30, MULTIGRID: 3}
+"""Frame of the chunk-table rows."""
 
 
 def _synthetic_context(store: Path) -> dict[str, object]:
@@ -244,77 +154,142 @@ def _synthetic_context(store: Path) -> dict[str, object]:
 
 def _point(
     view: ViewStore, path: str, frame: int | None, index: tuple[int, ...]
-) -> dict:
-    """One decoded code of a coded dataset."""
-    selection = ([] if frame is None else [frame]) + list(index)
+) -> dict[str, object]:
+    """One decoded code of a coded or Vs-code dataset."""
+    selection = ([] if frame is None else [frame]) + [int(v) for v in index]
     code = int(view.codes(path, selection))
-    return {
+    point: dict[str, object] = {
         "dataset": path,
         "frame": frame,
         "index": [int(v) for v in index],
         "code": code,
-        "value_m_s": float(
-            fmt.expand(np.uint8(code), view.vref, view.vclip, view.decades)
-        ),
     }
+    if "/material/" not in path:
+        point["value_m_s"] = float(
+            fmt.expand(np.uint8(code), view.vref, view.vclip, view.decades)
+        )
+    return point
 
 
-def _multigrid_sidecar(view: ViewStore, store: Path) -> dict[str, object]:
-    """Grids, points in every grid, interface points and the depth map."""
-    frame = int(np.argmax(view.frame_max()))
+def _points(view: ViewStore, frame: int) -> list[dict[str, object]]:
+    """Points of every coded and Vs-code dataset, surfaces included."""
     points: list[dict[str, object]] = []
+    for level in range(view.layout.levels):
+        path = fmt.SURFACE.format(level=level, field="mag")
+        _, ni, nj = view._dataset(path)[0].shape
+        points += [
+            _point(view, path, frame, (ni // 3, nj // 2)),
+            _point(view, path, 5, (0, 0)),
+        ]
+    ni, nj = view._dataset(fmt.SURFACE_PEAK.format(field="mag"))[0].shape
+    points.append(_point(view, fmt.SURFACE_PEAK.format(field="mag"), None, (7, nj - 6)))
+    with h5py.File(view.path, "r") as file:
+        material = (
+            [fmt.MATERIAL_VS_SURFACE_CODE]
+            if fmt.MATERIAL_VS_SURFACE_CODE in file
+            else []
+        )
+        for meta in view.grids:
+            group = file[fmt.GRIDS_GROUP.format(grid=meta.position)]
+            material += sorted(
+                f"{group.name}/material/{name}/vs_code"
+                for name in group.get("material", {})
+            )
+    for path in material:
+        shape = view._dataset(path)[0].shape
+        points += [
+            _point(view, path, None, tuple(n // 2 for n in shape)),
+            _point(view, path, None, tuple(0 for _ in shape)),
+        ]
+    for path in view.coded_paths():
+        if not path.startswith("/grids/"):
+            continue
+        shape = view._dataset(path)[0].shape
+        if "/vol" in path:
+            ni, nj, nk = shape[1:]
+            codes = view.codes(path, [frame, slice(None), slice(None), slice(None)])
+            strongest = np.unravel_index(int(np.argmax(codes)), codes.shape)
+            for index in (
+                tuple(int(v) for v in strongest),
+                (0, 0, 0),
+                (ni // 2, nj // 3, nk - 1),
+                (ni - 1, nj - 1, nk // 2),
+            ):
+                points.append(_point(view, path, frame, index))
+        else:
+            ni, nj, nk = shape
+            points += [
+                _point(view, path, None, (ni // 2, nj // 2, nk - 1)),
+                _point(view, path, None, (ni // 3, nj // 3, 0)),
+            ]
+    return points
+
+
+def _slab_points(view: ViewStore, frame: int) -> list[dict[str, object]]:
+    """Codes on both sides of each grid's slab boundary, at one (i, j)."""
+    out = []
     for meta in view.grids:
-        for path in view.coded_paths():
-            if not path.startswith(f"/grids/{meta.position}/"):
-                continue
-            dataset, _ = view._dataset(path)
-            shape = dataset.shape
-            if path.endswith(("/mag", "mag_level0")) and "/vol" in path:
-                ni, nj, nk = shape[1:]
-                for index in (
-                    (0, 0, 0),
-                    (ni // 2, nj // 3, nk - 1),
-                    (ni - 1, nj - 1, nk // 2),
-                ):
-                    points.append(_point(view, path, frame, index))
-            else:
-                ni, nj, nk = shape
-                points.append(_point(view, path, None, (ni // 2, nj // 2, nk - 1)))
+        if not meta.level0_nk:
+            continue
+        level = meta.volume_finest_level
+        f = meta.layout.factors[level]
+        i, j = meta.shape[0] // 2, meta.shape[1] // 3
+        out.append(
+            {
+                "grid": meta.position,
+                "level0_nk": meta.level0_nk,
+                "level0_last": _point(
+                    view,
+                    fmt.GRIDS_VOLUME.format(grid=meta.position, level=0, field="mag"),
+                    frame,
+                    (i, j, meta.level0_nk - 1),
+                ),
+                "finest_below": _point(
+                    view,
+                    fmt.GRIDS_VOLUME.format(
+                        grid=meta.position, level=level, field="mag"
+                    ),
+                    frame,
+                    (i // f[0], j // f[1], meta.level0_nk // f[2]),
+                ),
+            }
+        )
+    return out
+
+
+def _interface_points(view: ViewStore, frame: int) -> list[dict[str, object]]:
+    """Codes at one (x, y) on both sides of each grid interface."""
     interface = []
     for upper, lower in zip(view.grids, view.grids[1:], strict=False):
-        ratio = round(lower.h_m / upper.h_m)
         # A lateral node of the lower grid that is also a node of the upper one.
         x = lower.origin_m[0] + 4 * lower.h_m
         y = lower.origin_m[1] + 3 * lower.h_m
         iu = round((x - upper.origin_m[0]) / upper.h_m)
         ju = round((y - upper.origin_m[1]) / upper.h_m)
-        lu = upper.volume_finest_level
-        fu = upper.layout.factors[lu]
-        ll = lower.volume_finest_level
-        fl = lower.layout.factors[ll]
+        lu, ll = upper.volume_finest_level, lower.volume_finest_level
+        fu, fl = upper.layout.factors[lu], lower.layout.factors[ll]
         up = fmt.GRIDS_VOLUME.format(grid=upper.position, level=lu, field="mag")
         low = fmt.GRIDS_VOLUME.format(grid=lower.position, level=ll, field="mag")
+        last = view.level_shape(lu, upper.position)[2] - 1
         interface.append(
             {
                 "upper_grid": upper.position,
                 "lower_grid": lower.position,
-                "ratio": ratio,
+                "ratio": round(lower.h_m / upper.h_m),
                 "xy_m": [x, y],
                 "upper_last_layer": _point(
-                    view,
-                    up,
-                    frame,
-                    (
-                        iu // fu[0],
-                        ju // fu[1],
-                        view.level_shape(lu, upper.position)[2] - 1,
-                    ),
+                    view, up, frame, (iu // fu[0], ju // fu[1], last)
                 ),
                 "lower_first_layer": _point(
                     view, low, frame, (4 // fl[0], 3 // fl[1], 0)
                 ),
             }
         )
+    return interface
+
+
+def _depth_to_grid(view: ViewStore) -> list[dict[str, object]]:
+    """`ViewStore.locate_depth` around every grid's bounds."""
     depths = []
     for meta in view.grids:
         for z in (
@@ -325,32 +300,36 @@ def _multigrid_sidecar(view: ViewStore, store: Path) -> dict[str, object]:
         ):
             grid, k = view.locate_depth(z)
             depths.append({"z_m": z, "grid": grid, "k": k})
-    with h5py.File(store, "r") as file:
-        grids = []
-        for meta in view.grids:
-            attrs = file[fmt.GRIDS_GROUP.format(grid=meta.position)].attrs
-            record = {}
-            for key in sorted(attrs):
-                value = attrs[key]
-                if isinstance(value, np.ndarray):
-                    value = value.tolist()
-                elif isinstance(value, np.generic):
-                    value = value.item()
-                if isinstance(value, float) and not np.isfinite(value):
-                    value = None
-                record[key] = value
-            grids.append(record)
-    return {
-        "grids": grids,
-        "points": points,
-        "interface_points": interface,
-        "depth_to_grid": depths,
-        "chunk_rows": _grid_chunk_rows(view),
-    }
+    return depths
 
 
-def _grid_chunk_rows(view: ViewStore) -> list[dict[str, object]]:
-    """Chunk-table rows of frame 3 of every grid's stored volume levels."""
+def _jsonable(value: object) -> object:
+    """An HDF5 attribute value as JSON (non-finite floats as None)."""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    elif isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    return value
+
+
+def _grids(view: ViewStore) -> list[dict[str, object]]:
+    """Every grid group's attributes."""
+    with h5py.File(view.path, "r") as file:
+        return [
+            {
+                key: _jsonable(value)
+                for key, value in sorted(
+                    file[fmt.GRIDS_GROUP.format(grid=meta.position)].attrs.items()
+                )
+            }
+            for meta in view.grids
+        ]
+
+
+def _chunk_rows(view: ViewStore, frame: int) -> list[dict[str, object]]:
+    """Chunk-table rows of `frame` of every grid's stored volume levels."""
     rows: list[dict[str, object]] = []
     for path in view.coded_paths():
         if not path.startswith("/grids/") or "/vol" not in path:
@@ -363,13 +342,13 @@ def _grid_chunk_rows(view: ViewStore) -> list[dict[str, object]]:
             {
                 "dataset": path,
                 "table": lay.chunk_table_path(path),
-                "frame": 3,
+                "frame": frame,
                 "chunks": [list(dataset.chunks)],
                 "rows": [
                     {
-                        "chunk": [3, *map(int, coord)],
-                        "offset": int(table[3, n, 0]),
-                        "size": int(table[3, n, 1]),
+                        "chunk": [frame, *map(int, coord)],
+                        "offset": int(table[frame, n, 0]),
+                        "size": int(table[frame, n, 1]),
                     }
                     for n, coord in enumerate(coords)
                 ],
@@ -378,81 +357,71 @@ def _grid_chunk_rows(view: ViewStore) -> list[dict[str, object]]:
     return rows
 
 
-def generate_multigrid(directory: Path, name: str) -> dict[str, object]:
-    """Write the multi-grid fixture into `directory` and return its sidecar."""
-    case = fake_sw4.write_fake_allgrids_case(directory / f"case_{name}", zfp=True)
-    store = directory / f"{name}.svs.h5"
-    pp.prepare(
-        case.input_path,
-        case.ssi_path,
-        store,
-        options=dataclasses.replace(
-            pp.PrepareOptions(),
-            workers=1,
-            quantity_check_tail_s=1e6,
-            pyramid_max_values=1000,
-            volume_finest_level=VARIANTS[name],
-            slab_depth_m=MULTIGRID_SLAB_M,
-            code_step=1,
-            overwrite=True,
-        ),
-    )
-    with ViewStore(store) as view, h5py.File(store, "r") as file:
-        return {
-            "store": store.name,
-            "format_version": int(file.attrs[fmt.ATTR_FORMAT_VERSION]),
-            "generator": "scripts/make_fixture_store.py",
-            "grid_count": len(view.grids),
-            "interface_layer": str(file.attrs[fmt.ATTR_INTERFACE_LAYER]),
-            "vref": view.vref,
-            "vclip": view.vclip,
-            "decades": view.decades,
-            "surface_levels": view.layout.levels,
-            **_multigrid_sidecar(view, store),
-        }
+def _moment_rate(view: ViewStore) -> dict[str, object] | None:
+    """The first values and the peak of the stored moment rate."""
+    rupture = view.rupture()
+    if rupture is None:
+        return None
+    rate, time = rupture.moment_rate, rupture.moment_time_s
+    peak = int(np.argmax(rate))
+    return {
+        "dataset": fmt.MOMENT_RATE,
+        "length": int(rate.size),
+        "time_s": [float(t) for t in time[:8]],
+        "rate_n_m_s": [float(v) for v in rate[:8]],
+        "peak_index": peak,
+        "peak_time_s": float(time[peak]),
+        "peak_rate_n_m_s": float(rate[peak]),
+        "m0_generator_nm": rupture.m0_nm["generator"],
+        "m0_sw4_nm": rupture.m0_nm.get("sw4"),
+    }
 
 
 def generate(directory: Path, name: str) -> dict[str, object]:
     """Write fixture `name` into `directory` and return its sidecar."""
-    if name == MULTIGRID:
-        return generate_multigrid(directory, name)
-    case = fake_sw4.write_fake_case(directory / f"case_{name}")
-    fields = fake_rupture.write_fake_fields(directory / f"fields_{name}.h5")
     store = directory / f"{name}.svs.h5"
-    pp.prepare(
-        case.input_path,
-        case.ssi_path,
-        store,
-        rupture_fields=fields.path,
-        options=dataclasses.replace(
-            pp.PrepareOptions(),
-            workers=1,
-            quantity_check_tail_s=0.0,
-            pyramid_max_values=8000,
-            volume_finest_level=VARIANTS[name],
-            slab_depth_m=SLAB_M.get(name, 0.0),
-            overwrite=True,
-            **({"code_step": 1} | CODEC_OPTIONS.get(name, {})),  # type: ignore[arg-type]
-        ),
+    options = dataclasses.replace(
+        pp.PrepareOptions(),
+        workers=1,
+        pyramid_max_values=PYRAMID_MAX_VALUES[name],
+        overwrite=True,
     )
-    context = _synthetic_context(store)
-    with ViewStore(store) as view:
-        extra = {"level0_nk": view.slab_nk} if view.slab_nk else {}
+    fields = None
+    if name == SINGLE:
+        case = fake_sw4.write_fake_case(directory / f"case_{name}")
+        fields = fake_rupture.write_fake_fields(directory / f"fields_{name}.h5").path
+    else:
+        case = fake_sw4.write_fake_allgrids_case(directory / f"case_{name}", zfp=True)
+        options = dataclasses.replace(options, slab_depth_m=MULTIGRID_SLAB_M)
+    pp.prepare(
+        case.input_path, case.ssi_path, store, rupture_fields=fields, options=options
+    )
+    context = _synthetic_context(store) if name == SINGLE else None
+    with ViewStore(store) as view, h5py.File(store, "r") as file:
+        frame = int(np.argmax(view.frame_max()))
+        vol = file[fmt.GRIDS_VOLUME.format(grid=0, level=1, field="mag")]
         return {
             "store": store.name,
-            "format_version": fmt.FORMAT_VERSION_SINGLE_GRID,
-            **extra,
-            "volume_finest_level": view.volume_finest_level,
             "generator": "scripts/make_fixture_store.py",
+            "format_version": int(file.attrs[fmt.ATTR_FORMAT_VERSION]),
+            "grid_count": len(view.grids),
+            "interface_layer": str(file.attrs[fmt.ATTR_INTERFACE_LAYER]),
+            "volume_finest_level": view.volume_finest_level,
             "vref": view.vref,
             "vclip": view.vclip,
-            "levels": view.layout.levels,
-            "level_shapes": [
-                list(view.level_shape(L)) for L in range(view.layout.levels)
-            ],
-            "points": _points(view),
-            "chunk_rows": _chunk_rows(view),
+            "decades": view.decades,
+            "code_step": int(vol.attrs[fmt.ATTR_CODE_STEP]),
+            "volume_codec": str(vol.attrs[fmt.ATTR_CODEC]),
+            "surface_levels": view.layout.levels,
+            "strongest_frame": frame,
+            "grids": _grids(view),
+            "points": _points(view, frame),
+            "slab_points": _slab_points(view, frame),
+            "interface_points": _interface_points(view, frame),
+            "depth_to_grid": _depth_to_grid(view),
+            "chunk_rows": _chunk_rows(view, CHUNK_FRAME[name]),
             "context": context,
+            "moment_rate": _moment_rate(view),
         }
 
 
@@ -462,14 +431,14 @@ def _render(sidecar: dict[str, object]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Write or check the fixture; 1 if the check fails."""
+    """Write or check the fixtures; 1 if the check fails."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--out", type=Path, default=OUT)
-    parser.add_argument("--only", choices=list(VARIANTS), action="append")
+    parser.add_argument("--only", choices=FIXTURES, action="append")
     args = parser.parse_args(argv)
     stale = False
-    for name in args.only or VARIANTS:
+    for name in args.only or FIXTURES:
         store, sidecar_name = f"{name}.svs.h5", f"{name}.expected.json"
         with tempfile.TemporaryDirectory() as tmp:
             sidecar = _render(generate(Path(tmp), name))

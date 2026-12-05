@@ -1,25 +1,20 @@
-"""What waves, Vs and slip look like: scalars, normalisation and colour tables.
+"""What waves, Vs and slip look like: normalisation and colour tables.
 
-Every display kind (DESIGN.md §7) is a scalar computed from SW4 components
-(`display_scalar`), normalised to [0, 1] by a `Normaliser`, then looked up in
-a 256-entry sRGB table (`to_rgb`). Colours are fixed per case: each kind's
-vmax comes from the store's ``/display`` attributes (`normaliser_for`), and
-the tables are stored in ``/display/lut/{name}``, so a viewer in another
-language reads the tables rather than rebuilding them.
+Every display kind is a stored magnitude normalised to [0, 1] by a
+`Normaliser`, then looked up in a 256-entry sRGB table (`to_rgb`). Colours
+are fixed per case: each kind's vmax comes from the store's ``/display``
+attributes (`normaliser_for`), and the tables are stored in
+``/display/lut/{name}``, so the viewer reads the tables rather than
+rebuilding them.
 
 **Conventions a port to another language must reproduce exactly.**
 
-Each formula is evaluated in float64; the result is cast to float32. With
-``vmin = vmax * 10**-decades`` and ``v0 = vmin``:
+Each formula is evaluated in float64; the result is cast to float32.
 
-- `Scale.LINEAR`: unsigned ``s = v / vmax``; signed
-  ``s = 0.5 + 0.5 * (v / vmax)``.
-- `Scale.LOG` (unsigned only): ``s = 1 + log10(v / vmax) / decades``, and
-  ``s = 0`` for ``v <= 0``. The ratio is taken before the logarithm, so
-  ``v = vmax`` gives exactly 1.
-- `Scale.ASINH`: ``a = asinh(v / v0) / asinh(vmax / v0)``; unsigned ``s = a``,
-  signed ``s = 0.5 + 0.5 * a``. asinh is odd, so signed zero (either sign)
-  gives exactly 0.5 and ``-vmax`` exactly 0.
+- `Scale.LINEAR`: ``s = v / vmax``.
+- `Scale.LOG`: ``s = 1 + log10(v / vmax) / decades``, and ``s = 0`` for
+  ``v <= 0``. The ratio is taken before the logarithm, so ``v = vmax`` gives
+  exactly 1.
 - Then ``s`` is clamped to [0, 1]. NaN stays NaN.
 - **LUT index** ``floor(s * 255 + 0.5)`` (round half up), so entry n is the
   colour at ``s = n / 255``. On a GPU, sample a 256-texel 1D texture with
@@ -27,7 +22,7 @@ Each formula is evaluated in float64; the result is cast to float32. With
   filtering at the same ``u`` for a smooth ramp through the same entries.
 - **Masked** values (mask True, or a non-finite ``s``) are `MASKED_RGB`.
 
-Each kind's scale, sign, table and components are in `DISPLAY_SPECS`.
+Each kind's scale and table are in `DISPLAY_SPECS`.
 """
 
 import math
@@ -41,7 +36,6 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from sim_vis_3d.store import format as fmt
-from sim_vis_3d.store.api import Component
 
 LUT_SIZE: Final = 256
 """Entries in every colour table."""
@@ -50,8 +44,7 @@ MASKED_RGB: Final = (90, 90, 90)
 """sRGB colour of masked nodes (above the free surface, or not finite)."""
 
 DEFAULT_DECADES: Final = 2.0
-"""Decades below vmax that log and asinh scales resolve: the log floor and
-the asinh linear-zone half-width v0 are both ``vmax / 100``."""
+"""Decades below vmax that a log scale resolves: the floor is ``vmax / 100``."""
 
 
 class Scale(StrEnum):
@@ -60,40 +53,24 @@ class Scale(StrEnum):
     LINEAR = "linear"
     """Proportional to the value."""
     LOG = "log"
-    """log10 over `Normaliser.decades` decades below vmax; unsigned only."""
-    ASINH = "asinh"
-    """asinh: linear within v0 of zero, logarithmic beyond."""
+    """log10 over `Normaliser.decades` decades below vmax."""
 
 
 class DisplayKind(StrEnum):
-    """A scalar view of the wavefield (values match ``format.DISPLAY_KINDS``)."""
+    """A view of the wavefield (values match ``format.STORED_DISPLAY_KINDS``)."""
 
-    HMAG = "hmag"
-    """Horizontal speed sqrt(vx^2 + vy^2); the default."""
     MAG = "mag"
-    """Speed sqrt(vx^2 + vy^2 + vz^2)."""
-    UP = "up"
-    """Signed vertical velocity, -vz (up positive)."""
-    EAST = "east"
-    """Signed map-east velocity, vx sin(az) + vy cos(az)."""
-    NORTH = "north"
-    """Signed map-north velocity, vx cos(az) - vy sin(az)."""
-    PEAK_HMAG = "peak_hmag"
-    """Per-node peak over time of horizontal speed, read from the store's
-    ``/velocity/peak/hmag`` rather than computed from components."""
+    """Speed sqrt(vx^2 + vy^2 + vz^2) per frame."""
+    PEAK_MAG = "peak_mag"
+    """Per-node peak of the speed over time."""
 
 
 @dataclass(frozen=True)
 class DisplaySpec:
-    """How a display kind is computed and coloured."""
+    """How a display kind is coloured."""
 
-    components: tuple[Component, ...]
-    """SW4 components the scalar is computed from, in this order; empty for
-    `DisplayKind.PEAK_HMAG`, which is read from the store."""
     scale: Scale
     """Default scale."""
-    signed: bool
-    """Whether the scalar is signed (zero maps to 0.5)."""
     lut: str
     """Name of the colour table, one of ``format.LUT_NAMES``."""
     label: str
@@ -102,43 +79,11 @@ class DisplaySpec:
 
 DISPLAY_SPECS: Final[Mapping[DisplayKind, DisplaySpec]] = MappingProxyType(
     {
-        DisplayKind.HMAG: DisplaySpec(
-            (Component.X, Component.Y),
-            Scale.LOG,
-            False,
-            "magnitude",
-            "Horizontal speed",
-        ),
-        DisplayKind.MAG: DisplaySpec(
-            (Component.X, Component.Y, Component.Z),
-            Scale.LOG,
-            False,
-            "magnitude",
-            "Speed",
-        ),
-        DisplayKind.UP: DisplaySpec(
-            (Component.Z,), Scale.ASINH, True, "diverging", "Vertical velocity (up +)"
-        ),
-        DisplayKind.EAST: DisplaySpec(
-            (Component.X, Component.Y),
-            Scale.ASINH,
-            True,
-            "diverging",
-            "East velocity (east +)",
-        ),
-        DisplayKind.NORTH: DisplaySpec(
-            (Component.X, Component.Y),
-            Scale.ASINH,
-            True,
-            "diverging",
-            "North velocity (north +)",
-        ),
-        DisplayKind.PEAK_HMAG: DisplaySpec(
-            (), Scale.LOG, False, "magnitude", "Peak horizontal speed"
-        ),
+        DisplayKind.MAG: DisplaySpec(Scale.LOG, "magnitude", "Speed"),
+        DisplayKind.PEAK_MAG: DisplaySpec(Scale.LOG, "magnitude", "Peak speed"),
     }
 )
-"""Each display kind's components, default scale, sign, table and label."""
+"""Each display kind's default scale, table and label."""
 
 
 @dataclass(frozen=True)
@@ -148,12 +93,10 @@ class Normaliser:
     scale: Scale
     """The scale."""
     vmax: float
-    """The value mapped to 1 (and, if signed, minus it to 0); positive."""
+    """The value mapped to 1; positive."""
     decades: float = DEFAULT_DECADES
-    """Decades below vmax resolved by log and asinh scales: the log floor and
-    the asinh v0 are ``vmax * 10**-decades``. Unused by linear scales."""
-    signed: bool = False
-    """Whether values are signed: zero maps to 0.5."""
+    """Decades below vmax a log scale resolves: the floor is
+    ``vmax * 10**-decades``. Unused by linear scales."""
 
     def __post_init__(self) -> None:
         """Check the parameters."""
@@ -164,12 +107,10 @@ class Normaliser:
             raise ValueError(
                 f"decades must be positive and finite, not {self.decades}."
             )
-        if self.scale is Scale.LOG and self.signed:
-            raise ValueError("A log scale cannot be signed; use an asinh scale.")
 
     @property
     def vmin(self) -> float:
-        """The log floor and asinh v0, ``vmax * 10**-decades``.
+        """The log floor, ``vmax * 10**-decades``.
 
         Returns
         -------
@@ -199,11 +140,6 @@ class Normaliser:
                 with np.errstate(divide="ignore", invalid="ignore"):
                     s = 1.0 + np.log10(v / self.vmax) / self.decades
                 s = np.where(v <= 0, 0.0, s)
-            case Scale.ASINH:
-                v0 = self.vmin
-                s = np.arcsinh(v / v0) / np.arcsinh(self.vmax / v0)
-        if self.signed:
-            s = 0.5 + 0.5 * s
         return np.clip(s, 0.0, 1.0).astype(np.float32)
 
 
@@ -215,23 +151,6 @@ def _ramp(anchors: ArrayLike) -> NDArray[np.uint8]:
     rgb = np.stack([np.interp(shade, x, anchors[:, c]) for c in range(3)], axis=-1)
     return np.floor(rgb + 0.5).astype(np.uint8)
 
-
-_RDBU_R: Final = (
-    (0x05, 0x30, 0x61),
-    (0x21, 0x66, 0xAC),
-    (0x43, 0x93, 0xC3),
-    (0x92, 0xC5, 0xDE),
-    (0xD1, 0xE5, 0xF0),
-    (0xF7, 0xF7, 0xF7),
-    (0xFD, 0xDB, 0xC7),
-    (0xF4, 0xA5, 0x82),
-    (0xD6, 0x60, 0x4D),
-    (0xB2, 0x18, 0x2B),
-    (0x67, 0x00, 0x1F),
-)
-"""ColorBrewer's 11-class RdBu (Cynthia Brewer, Apache-2.0 licence), reversed:
-blue for negative, near-white at zero, red for positive. Matplotlib's
-``RdBu_r`` is exactly the linear interpolation of these."""
 
 _MAGMA_33: Final = (
     (26, 16, 66),
@@ -336,87 +255,15 @@ def _frozen(table: NDArray[np.uint8]) -> NDArray[np.uint8]:
 
 LUTS: Final[Mapping[str, NDArray[np.uint8]]] = MappingProxyType(
     {
-        "diverging": _frozen(_ramp(_RDBU_R)),
         "magnitude": _frozen(_ramp(_MAGMA_33)),
         "vs": _frozen(_ramp(_VIRIDIS_33)),
         "slip": _frozen(_hot()),
     }
 )
 """The colour tables, ``(256, 3)`` read-only u8 sRGB, keyed by
-``format.LUT_NAMES``: ``diverging`` (reversed ColorBrewer RdBu) for signed
-velocity, ``magnitude`` (magma from 0.12) for speeds, ``vs`` (viridis) for
+``format.LUT_NAMES``: ``magnitude`` (magma from 0.12) for speeds, ``vs`` (viridis) for
 shear-wave speed, ``slip`` (rupture_generator's hot) for slip. ``prepare``
 writes these to ``/display/lut/{name}``."""
-
-
-def components_for(kind: DisplayKind) -> tuple[Component, ...]:
-    """The SW4 components a display kind is computed from.
-
-    Parameters
-    ----------
-    kind : DisplayKind
-        The display kind.
-
-    Returns
-    -------
-    tuple[Component, ...]
-        The components, in the order `display_scalar` expects them; empty for
-        `DisplayKind.PEAK_HMAG`.
-    """
-    return DISPLAY_SPECS[DisplayKind(kind)].components
-
-
-def display_scalar(
-    kind: DisplayKind, comps: ArrayLike, azimuth_deg: float, *, component_axis: int = 0
-) -> NDArray[np.float32]:
-    """Compute a display kind's scalar from SW4 components.
-
-    Parameters
-    ----------
-    kind : DisplayKind
-        The display kind; not `DisplayKind.PEAK_HMAG`, which is read from the
-        store.
-    comps : ArrayLike
-        The components ``components_for(kind)``, in that order, stacked along
-        `component_axis`.
-    azimuth_deg : float
-        SW4's grid azimuth (degrees), used by east and north.
-    component_axis : int, optional
-        The axis of `comps` holding the components: 0 for a single
-        ``(ncomp, rows, cols)`` image or a volume; 1 for a
-        ``VolumeStore.plane`` result ``(nf, ncomp, rows, cols)``.
-
-    Returns
-    -------
-    NDArray[np.float32]
-        The scalar, with `component_axis` removed; computed in float64.
-
-    Raises
-    ------
-    ValueError
-        For `DisplayKind.PEAK_HMAG`, or if `comps` has the wrong number of
-        components.
-    """
-    kind = DisplayKind(kind)
-    if kind is DisplayKind.PEAK_HMAG:
-        raise ValueError("peak_hmag is read from the store's peaks, not computed.")
-    v = np.moveaxis(np.asarray(comps, dtype=np.float64), component_axis, 0)
-    expected = len(components_for(kind))
-    if v.shape[0] != expected:
-        raise ValueError(f"{kind} needs {expected} components, not {v.shape[0]}.")
-    az = math.radians(azimuth_deg)
-    match kind:
-        case DisplayKind.HMAG:
-            out = np.hypot(v[0], v[1])
-        case DisplayKind.MAG:
-            out = np.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
-        case DisplayKind.UP:
-            out = -v[0]
-        case DisplayKind.EAST:
-            out = v[0] * math.sin(az) + v[1] * math.cos(az)
-        case DisplayKind.NORTH:
-            out = v[0] * math.cos(az) - v[1] * math.sin(az)
-    return np.asarray(out, dtype=np.float32)
 
 
 def normaliser_for(
@@ -438,20 +285,19 @@ def normaliser_for(
         Use the free surface's own vmax (``format.SURFACE_DISPLAY_KEY``)
         rather than the volume's (``format.DISPLAY_KEY``).
     scale : Scale or None, optional
-        Override the kind's default scale; `Scale.LINEAR` suits every kind,
-        `Scale.LOG` only unsigned ones.
+        Override the kind's default scale.
 
     Returns
     -------
     Normaliser
-        The kind's scale and sign with its stored vmax and two decades.
+        The kind's scale with its stored vmax and two decades.
 
     Raises
     ------
     KeyError
         If the attributes lack the kind's vmax.
     ValueError
-        If the vmax is not positive, or a log scale is asked of a signed kind.
+        If the vmax is not positive.
     """
     kind = DisplayKind(kind)
     spec = DISPLAY_SPECS[kind]
@@ -462,7 +308,6 @@ def normaliser_for(
         scale=spec.scale if scale is None else Scale(scale),
         vmax=float(display_attrs[key]),
         decades=DEFAULT_DECADES,
-        signed=spec.signed,
     )
 
 
@@ -472,7 +317,7 @@ def vs_normaliser(p1: float, p99: float) -> Normaliser:
     Parameters
     ----------
     p1 : float
-        Vs mapped to 0 (m/s), the ``/material/vs`` ``p1`` attribute.
+        Vs mapped to 0 (m/s), the Vs codes' ``p1`` attribute.
     p99 : float
         Vs mapped to 1 (m/s), the ``p99`` attribute.
 
@@ -502,7 +347,7 @@ def slip_normaliser(slip_max_m: float) -> Normaliser:
     Returns
     -------
     Normaliser
-        An unsigned linear scale with ``vmax = slip_max_m``.
+        A linear scale with ``vmax = slip_max_m``.
     """
     return Normaliser(Scale.LINEAR, vmax=slip_max_m)
 
@@ -563,51 +408,3 @@ def to_rgb(
         masked = masked | np.broadcast_to(np.asarray(mask, dtype=bool), values.shape)
     rgb[masked] = MASKED_RGB
     return rgb
-
-
-def _format_value(value: float) -> str:
-    """A value to three significant figures."""
-    return f"{value:.3g}"
-
-
-def legend_markdown(
-    kind: DisplayKind, norm: Normaliser, *, surface: bool = False, units: str = "m/s"
-) -> str:
-    """A short Markdown legend for a display kind.
-
-    Parameters
-    ----------
-    kind : DisplayKind
-        The display kind.
-    norm : Normaliser
-        Its normaliser.
-    surface : bool, optional
-        Whether the normalisation comes from the free surface's statistics.
-    units : str, optional
-        The unit of the values.
-
-    Returns
-    -------
-    str
-        The kind's label, its range and scale, its colour table, and which
-        statistics set the range.
-    """
-    kind = DisplayKind(kind)
-    spec = DISPLAY_SPECS[kind]
-    vmax = _format_value(norm.vmax)
-    match norm.scale:
-        case Scale.LOG:
-            scale = f"log scale, {norm.decades:g} decades"
-            low = _format_value(norm.vmin)
-        case Scale.ASINH:
-            scale = f"asinh scale, linear within ±{_format_value(norm.vmin)} {units}"
-            low = f"-{vmax}" if norm.signed else "0"
-        case Scale.LINEAR:
-            scale = "linear scale"
-            low = f"-{vmax}" if norm.signed else "0"
-    source = "free-surface" if surface else "whole-volume"
-    return (
-        f"**{spec.label}** ({units})\n\n"
-        f"{low} to {vmax} {units}, {scale}; colours `{spec.lut}`.\n\n"
-        f"Range fixed for the whole run from {source} statistics."
-    )

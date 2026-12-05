@@ -1,4 +1,4 @@
-"""The schema JSON is current, covers `format.py`, and validates format-2 stores.
+"""The schema JSON is current, covers `format.py`, and validates stores.
 
 Stores come from ``prepare`` on the fake case (two pyramid levels, the fake
 two-segment rupture), copied per test before corrupting them.
@@ -34,15 +34,9 @@ SHAPE = (40, 36, 20)
 NT = 60
 """Frames of the fake case."""
 
-OPTIONS = pp.PrepareOptions(
-    workers=1,
-    quantity_check_tail_s=0.0,
-    pyramid_max_values=8000,
-    volume_finest_level=0,
-)
-"""In-process, V1 despite the short record, two pyramid levels, the
-full-resolution float-material form (the corruptions address /vol0 and
-/material/rho)."""
+OPTIONS = pp.PrepareOptions(workers=1, pyramid_max_values=8000, slab_depth_m=1e9)
+"""In-process, two pyramid levels, level 0 over the whole depth (the
+corruptions address the full-depth vol0)."""
 
 
 @pytest.fixture(scope="module")
@@ -74,11 +68,9 @@ def prepared(
         flat.input_path,
         flat.ssi_path,
         out["small"],
-        options=pp.PrepareOptions(
-            workers=1, quantity_check_tail_s=0.0, preset="small", volume_finest_level=0
-        ),
+        options=pp.PrepareOptions(workers=1, preset="small"),
     )
-    coded = dataclasses.replace(OPTIONS, volume_finest_level=1)
+    coded = dataclasses.replace(OPTIONS, slab_depth_m=3000.0)
     pp.prepare(
         flat.input_path,
         flat.ssi_path,
@@ -126,7 +118,7 @@ def test_render_is_canonical() -> None:
     )
     assert parsed["schema_version"] == schema.SCHEMA_VERSION == 1
     assert parsed["format_version"] == fmt.FORMAT_VERSION
-    assert parsed["readers_accept"] == list(fmt.READERS_ACCEPT)
+    assert parsed["readers_accept"] == [fmt.FORMAT_VERSION]
 
 
 def test_description_covers_top_level_keys() -> None:
@@ -147,18 +139,10 @@ def test_datasets_cover_format() -> None:
         assert entry["doc"]
         fields = {f for _, f, _, _ in string.Formatter().parse(entry["template"]) if f}
         assert set(entry["fields"]) == fields
-        if entry["units_values"] is None:
-            assert "{" not in entry["units"]
+        assert "{" not in entry["units"]
         units = {a["name"] for a in entry["attrs"]}
         assert fmt.ATTR_UNITS in units
         assert (fmt.ATTR_VREF in units) == (entry["template"] in fmt.CODED_DATASETS)
-
-
-def test_material_units_by_name() -> None:
-    """Material units come from DATASET_UNITS' full paths."""
-    entry = next(e for e in schema.build()["datasets"] if e["template"] == fmt.MATERIAL)
-    assert entry["units"] == "{name}"
-    assert entry["units_values"] == {"vs": "m/s", "vp": "m/s", "rho": "kg/m^3"}
 
 
 def test_every_attribute_typed_and_placed() -> None:
@@ -379,8 +363,9 @@ def _layout(**changes: object) -> Callable[[h5py.File], None]:
 
 GZIP = {"compression": "gzip", "compression_opts": 4}
 ZSTD = hdf5plugin.Zstd(clevel=3)
-V0 = "/vol0/mag"
-V1 = "/vol1/mag"
+V0 = "/grids/0/vol0/mag"
+V1 = "/grids/0/vol1/mag"
+PEAK = "/grids/0/peak/mag"
 S0 = "/surface0/mag"
 SEG = "/rupture/segments/alpha"
 NC = 23
@@ -402,8 +387,8 @@ CORRUPTIONS = {
         _set_attr("/", "dump_interval", True),
         "dump_interval is bool, not int",
     ),
-    "bad json": (_set_attr("/", "quantity_check", "{"), "is not valid JSON"),
-    "json list": (_set_attr("/", "quantity_check", "[]"), "is str, not json"),
+    "bad json": (_set_attr("/", "prepare_options", "{"), "is not valid JSON"),
+    "json list": (_set_attr("/", "prepare_options", "[]"), "is str, not json"),
     "bytes for str": (
         _set_attr("/", "projection", np.bytes_(b"x")),
         "projection is bytes_, not str",
@@ -422,8 +407,8 @@ CORRUPTIONS = {
     "layout stride": (_layout(time_stride=3), "time_stride"),
     "aggregate enum": (_set_attr("/", "time_aggregate", "mean"), "not one of"),
     "aggregate stride": (_layout(time_aggregate="max"), "time_aggregate"),
-    "decades above": (_set_attr("/vol0/mag", "decades", 4.5), "decades 4.5 is above 4"),
-    "decades differ": (_set_attr("/vol0/mag", "decades", 3.5), "differs from"),
+    "decades above": (_set_attr(V0, "decades", 4.5), "decades 4.5 is above 4"),
+    "decades differ": (_set_attr(V0, "decades", 3.5), "differs from"),
     "tolerance": (_set_attr("/", "input_tolerance_m_s", -1.0), "below 0"),
     "missing stats": (
         _del_attr("/stats", "mag_p99.9"),
@@ -431,7 +416,12 @@ CORRUPTIONS = {
     ),
     "missing display group": (_delete("/display"), "Group /display is missing"),
     "missing level": (_delete(V1), f"Dataset {V1} is missing"),
-    "missing peak": (_delete("/peak/mag"), "Dataset /peak/mag is missing"),
+    "missing peak": (_delete(PEAK), f"Dataset {PEAK} is missing"),
+    "missing grid group": (_delete("/grids/0"), "Group /grids/0 is missing"),
+    "grid count": (
+        _set_attr("/", "grid_count", 0),
+        "grid_count is np.int64(0), below 1",
+    ),
     "missing segments group": (
         _delete("/rupture/segments"),
         "Group /rupture/segments is missing",
@@ -442,12 +432,11 @@ CORRUPTIONS = {
     ),
     "units": (_set_attr(V0, "units", "m"), "units is 'm', not 'm/s'"),
     "material units": (
-        _set_attr("/material/rho", "units", "m/s"),
-        "is 'm/s', not 'kg/m^3'",
+        _set_attr("/material/surface_vs_code", "units", "m"),
+        "is 'm', not 'm/s'",
     ),
     "missing vref": (_del_attr(V0, "vref"), f"{V0} attribute vref is missing"),
     "unequal vclip": (_set_attr(V1, "vclip", 9.0), "vclip"),
-    "wrong predictor": (_set_attr(S0, "predictor", "k_difference"), "predictor"),
     "wrong factors": (_set_attr(V1, "factors", np.array([2, 2, 2])), "factors"),
     "frame count": (
         _replace("/time/frame_s", (np.arange(NT + 1) + 1) * 0.1, **GZIP),
@@ -458,7 +447,12 @@ CORRUPTIONS = {
         "has 2 axes, not 1",
     ),
     "level extent": (
-        _replace("/material/vol1/vs", np.ones((20, 18, 11), "<f4"), **GZIP),
+        _replace(
+            "/grids/0/material/vol1/vs_code",
+            np.ones((20, 18, 11), "u1"),
+            chunks=(20, 18, 11),
+            **ZSTD,
+        ),
         "axis 2 should be 20",
     ),
     "cell count": (
@@ -470,8 +464,8 @@ CORRUPTIONS = {
         f"axis 0 should be {4 * NC} (Nc = {NC})",
     ),
     "unexpected dataset": (
-        lambda f: f.create_dataset("/vol0/extra", data=[1]),
-        "Unexpected dataset /vol0/extra",
+        lambda f: f.create_dataset("/grids/0/extra", data=[1]),
+        "Unexpected dataset /grids/0/extra",
     ),
     "gzip for zstd": (
         _replace(V0, np.zeros((NT, *SHAPE), "u1"), chunks=(1, 40, 36, 20), **GZIP),
@@ -542,9 +536,8 @@ def test_missing_grid_dataset(prepared: dict[str, Path], tmp_path: Path) -> None
     shutil.copyfile(prepared["topo"], path)
     with h5py.File(path, "r+") as file:
         del file[fmt.GRID_SURFACE_ELEVATION_M]
-    assert schema.validate_store(path) == [
-        f"Dataset {fmt.GRID_SURFACE_ELEVATION_M} is missing."
-    ]
+    problems = schema.validate_store(path)
+    assert f"Dataset {fmt.GRID_SURFACE_ELEVATION_M} is missing." in problems
 
 
 def test_not_hdf5(tmp_path: Path) -> None:

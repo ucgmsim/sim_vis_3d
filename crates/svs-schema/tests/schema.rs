@@ -1,4 +1,4 @@
-//! WP-R1 acceptance for svs-schema (DESIGN.md §4.4, §19): the crate was generated from
+//! svs-schema (DESIGN.md §4.4, §19): the crate was generated from
 //! the real `schema/svs-format.json` (not the hand-written fallback), and the generated
 //! tables agree with that JSON.
 
@@ -8,22 +8,16 @@ use svs_schema::*;
 
 fn schema() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/svs-format.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{}: {e} (WP-S writes it)", path.display()));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
 }
 
 fn strings(v: &Value) -> Vec<String> {
-    v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_owned()).collect()
-}
-
-#[test]
-#[allow(clippy::assertions_on_constants)] // a failing test, not a failing build
-fn schema_is_not_the_fallback() {
-    assert!(
-        !SCHEMA_IS_FALLBACK,
-        "svs-schema was generated from fallback/svs-format.json: schema/svs-format.json is missing"
-    );
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().map_or_else(|| s.to_string(), str::to_owned))
+        .collect()
 }
 
 #[test]
@@ -46,7 +40,6 @@ fn typed_enums_match_the_json() {
     assert_eq!(names(Field::ALL), strings(&e["fields"]));
     assert_eq!(names(DisplayKind::ALL), strings(&e["display_kinds"]));
     assert_eq!(names(LutName::ALL), strings(&e["lut_names"]));
-    assert_eq!(names(MomentCurve::ALL), strings(&e["moment_rate_curves"]));
     // Parsing round-trips and rejects unknown names.
     for k in DisplayKind::ALL {
         assert_eq!(k.to_string().parse::<DisplayKind>().unwrap(), *k);
@@ -62,7 +55,8 @@ fn string_enums_and_keys_match_the_json() {
     let pairs: &[(&str, &[&str])] = &[
         ("stats_measures", enums::STATS_MEASURES),
         ("stats_statistics", enums::STATS_STATISTICS),
-        ("material_names", enums::MATERIAL_NAMES),
+        ("code_steps", enums::CODE_STEPS),
+        ("codecs", enums::CODECS),
         ("display_kinds", enums::DISPLAY_KINDS),
         ("fields", enums::FIELDS),
     ];

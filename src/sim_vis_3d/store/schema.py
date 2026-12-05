@@ -1,7 +1,7 @@
 """The scene store's machine-readable schema, and a validator built on it.
 
 `format.py` is the one human-edited description of the store. This module
-turns it into ``schema/svs-format.json`` (DESIGN.md §4.4), which is checked in
+turns it into ``schema/svs-format.json``, which is checked in
 and compiled into constants by the Rust viewer's build, so neither language
 hand-copies a path, attribute name, dtype, unit, shape rule or version.
 
@@ -12,7 +12,7 @@ hand-copies a path, attribute name, dtype, unit, shape rule or version.
 - `write` and `check` regenerate the checked-in file and test it for
   staleness (``sim-vis-3d schema`` and ``--check``).
 - `validate_store` checks a store file against the schema, interpreting the
-  JSON generically, as the Rust ``svs check-store`` command will.
+  JSON generically.
 
 ``schema_version`` versions the JSON's own structure and is independent of
 the store's ``format_version``: a new dataset bumps the format version only,
@@ -38,9 +38,8 @@ from sim_vis_3d.store import format as fmt
 SCHEMA_VERSION: Final = 1
 """Version of the schema JSON's structure (not of the store format)."""
 
-READERS_ACCEPT: Final = fmt.READERS_ACCEPT
-"""Store format versions a reader built from this schema accepts
-(`fmt.READERS_ACCEPT`)."""
+READERS_ACCEPT: Final = (fmt.FORMAT_VERSION,)
+"""Store format versions a reader built from this schema accepts."""
 
 DEFAULT_PATH: Final = Path("schema") / "svs-format.json"
 """Where the schema is checked in, relative to the repository root."""
@@ -56,13 +55,6 @@ presence rules."""
 
 _FIELD: Final = {"kind": "enum", "enum": "fields", "required": "all"}
 _LEVEL_FROM_0: Final = {"kind": "range", "start": 0, "stop": "levels"}
-_LEVEL_FROM_1: Final = {"kind": "range", "start": 1, "stop": "levels"}
-_LEVEL_FROM_N: Final = {
-    "kind": "range",
-    "start": fmt.ATTR_VOLUME_FINEST_LEVEL,
-    "stop": "levels",
-}
-_LEVEL_FROM_N_SLAB: Final = {**_LEVEL_FROM_N, "with_level0": fmt.ATTR_LEVEL0_NK}
 _GRID: Final = {"kind": "range", "start": 0, "stop": fmt.ATTR_GRID_COUNT}
 _CURVILINEAR_GRID: Final = {**_GRID, "where": fmt.ATTR_CURVILINEAR}
 _LOWER_CURVILINEAR_GRID: Final = {**_CURVILINEAR_GRID, "start": 1}
@@ -102,15 +94,9 @@ def _enum(name: str) -> dict[str, Any]:
 
 FIELD_DOMAINS: Final[Mapping[str, Mapping[str, Mapping[str, Any]]]] = {
     fmt.TIME_FRAME_S: {},
-    fmt.VOLUME: {"level": _LEVEL_FROM_N_SLAB, "field": _FIELD},
     fmt.SURFACE: {"level": _LEVEL_FROM_0, "field": _FIELD},
-    fmt.PEAK: {"field": _FIELD},
-    fmt.PEAK_LEVEL0: {"field": _FIELD},
     fmt.SURFACE_PEAK: {"field": _FIELD},
     fmt.FRAME_MAX: {},
-    fmt.MATERIAL: {"name": _enum("material_names")},
-    fmt.MATERIAL_VS_LEVEL: {"level": _LEVEL_FROM_1},
-    fmt.MATERIAL_VS_CODE: {"level": _LEVEL_FROM_N_SLAB},
     fmt.MATERIAL_VS_SURFACE_CODE: {},
     fmt.GRID_SURFACE_ELEVATION_M: {},
     fmt.GRID_LAYER_DEPTH_M: {},
@@ -131,13 +117,7 @@ FIELD_DOMAINS: Final[Mapping[str, Mapping[str, Mapping[str, Any]]]] = {
     fmt.SEGMENT_ONSET_S: {"segment": _SEGMENT},
     fmt.RUPTURE_SLIP_TIME_S: {},
     fmt.MOMENT_RATE_TIME_S: {},
-    fmt.MOMENT_RATE: {
-        "curve": {
-            "kind": "enum",
-            "enum": "moment_rate_curves",
-            "required": ["generator"],
-        }
-    },
+    fmt.MOMENT_RATE: {},
     fmt.ISOCHRONE_LEVEL_S: {"segment": _SEGMENT},
     fmt.ISOCHRONE_POLYLINES: {"segment": _SEGMENT},
     fmt.ISOCHRONE_OFFSETS: {"segment": _SEGMENT},
@@ -147,30 +127,17 @@ FIELD_DOMAINS: Final[Mapping[str, Mapping[str, Mapping[str, Any]]]] = {
 """The values each field of each dataset template takes. ``enum`` fields
 range over a schema enum (``required`` is ``"all"`` or the values that must be
 present; datasets of the other values are optional). ``range`` fields are integers from ``start`` to ``stop``
-(exclusive), a string meaning that root attribute (``"levels"``; an absent
-``volume_finest_level`` is 0), or with ``attrs_of`` that attribute of the
+(exclusive), a string meaning that root attribute (``"levels"``), or with ``attrs_of`` that attribute of the
 group the template names, filled with the fields bound so far (so fields
 are bound in order: ``grid`` before ``level``); ``where`` keeps only the
 values whose group (``/grids/{grid}``) has that attribute true (non-zero);
 ``with_level0`` adds level 0 before a start above 0 when that attribute
-(``level0_nk``, of the root or the ``attrs_of`` group) is present and positive.
+(``level0_nk`` of the ``attrs_of`` group) is present and positive.
 ``children`` fields
 range over the names of the members of a group, in creation order."""
 
 WHEN: Final[Mapping[str, str]] = {
-    fmt.VOLUME: "single_grid",
-    fmt.PEAK: "single_grid",
-    fmt.PEAK_LEVEL0: "slab_single_grid",
-    fmt.MATERIAL: "material_float",
-    fmt.MATERIAL_VS_LEVEL: "material_vs",
-    fmt.MATERIAL_VS_CODE: "material_codes_single_grid",
-    fmt.GRIDS_VOLUME: "multi_grid",
-    fmt.GRIDS_PEAK: "multi_grid",
-    fmt.GRIDS_PEAK_LEVEL0: "multi_grid",
-    fmt.GRIDS_MATERIAL_VS_CODE: "material_codes_multi_grid",
-    fmt.GRIDS_LAYER_DEPTH_M: "multi_grid",
-    fmt.GRIDS_LAYER_WEIGHT: "multi_grid",
-    fmt.GRIDS_SURFACE_ELEVATION_M: "multi_grid",
+    fmt.GRIDS_MATERIAL_VS_CODE: "material_codes",
     fmt.MATERIAL_VS_SURFACE_CODE: "material_codes",
     fmt.GRID_SURFACE_ELEVATION_M: "curvilinear",
     fmt.GRID_LAYER_DEPTH_M: "curvilinear",
@@ -196,21 +163,8 @@ CONDITIONS: Final[Mapping[str, str]] = {
     "curvilinear": "Present if and only if the root attribute curvilinear is true.",
     "rupture": "Present if and only if the /rupture group exists (a fields file "
     "was given to prepare).",
-    "material_float": "Present if and only if the /material group exists (prepare "
-    "found the volimages) and /material/surface_vs_code does not (a float-material "
-    "store, written before DESIGN.md §31).",
-    "material_codes": "Present if and only if /material/surface_vs_code exists (a "
-    "code-material store, DESIGN.md §31).",
-    "material_vs": "Present if and only if /material/vs exists.",
-    "single_grid": "Present if and only if the root attribute grid_count is absent "
-    "(a single-grid store).",
-    "multi_grid": "Present if and only if the root attribute grid_count exists (a "
-    "multi-grid store, format 3, DESIGN.md §32); per grid as the grid field's "
-    "domain says.",
-    "material_codes_single_grid": "material_codes and single_grid.",
-    "slab_single_grid": "single_grid and the root attribute level0_nk exists (a "
-    "level-0 slab, DESIGN.md §32.3).",
-    "material_codes_multi_grid": "material_codes and multi_grid.",
+    "material_codes": "Present if and only if /material/surface_vs_code exists "
+    "(prepare found the Vs volimages).",
     "context": "Present if and only if the /context group exists (geographic "
     "context was added). Line-kind datasets are optional per kind, but a kind "
     "present has all six.",
@@ -247,31 +201,6 @@ DIMENSIONS: Final[Mapping[str, Mapping[str, Any]]] = {
         "scope": "level",
         "source": {"level_of": "nj", "axis": 1},
         "doc": "Level-L nodes along SW4 y, ceil(nj / fj_L).",
-    },
-    "nk_L": {
-        "scope": "level",
-        "source": {"level_of": "nk", "axis": 2},
-        "doc": "Level-L nodes along SW4 z, ceil(nk / fk_L).",
-    },
-    "nkv_L": {
-        "scope": "level",
-        "source": {"level_of": "nk", "axis": 2, "level0_layout_key": "level0_nk"},
-        "doc": "k extent of /vol{L}: nk_L, except the layout's level0_nk at level 0.",
-    },
-    "ni_N": {
-        "scope": "file",
-        "source": {"level_of": "ni", "axis": 0, "level_attr": "volume_finest_level"},
-        "doc": "Nodes along SW4 x at the volume's finest level N.",
-    },
-    "nj_N": {
-        "scope": "file",
-        "source": {"level_of": "nj", "axis": 1, "level_attr": "volume_finest_level"},
-        "doc": "Nodes along SW4 y at the volume's finest level N.",
-    },
-    "nk_N": {
-        "scope": "file",
-        "source": {"level_of": "nk", "axis": 2, "level_attr": "volume_finest_level"},
-        "doc": "Nodes along SW4 z at the volume's finest level N (full depth).",
     },
     **{
         f"n{axis}_g": {
@@ -316,11 +245,6 @@ DIMENSIONS: Final[Mapping[str, Mapping[str, Any]]] = {
         },
         "doc": "k extent of a grid's vol{L} and Vs codes: nk_gL, except its layout's "
         "level0_nk at level 0.",
-    },
-    "nk_slab": {
-        "scope": "file",
-        "source": {"root_attr": fmt.ATTR_LEVEL0_NK},
-        "doc": "Level-0 slab layers (root attribute level0_nk).",
     },
     "nk_slab_g": {
         "scope": "grid",
@@ -384,7 +308,7 @@ symbol is constant: the whole file, one level (field ``level``) or one segment
 dataset (filled with the same fields), an element of a root attribute, the
 level-L extent ``ceil(n / f)`` of a level-0 symbol with the level's factor
 along ``axis`` (from the pyramid rule; the level is the ``level`` field, or
-the root attribute ``level_attr``, 0 when absent), optionally replaced at
+the root attribute ``level_attr``), optionally replaced at
 level 0 by a key of the layout attribute, or ``free`` (bound by the first dataset that
 uses it, then checked against the others). Per-grid symbols (scope ``grid``,
 or ``grid_level`` for one grid and level) read ``group_attr`` of the group
@@ -452,12 +376,11 @@ ATTR_CONSTRAINTS: Final[Mapping[str, Mapping[str, Any]]] = {
     fmt.ATTR_DECADES: {"exclusive_min": 0},
     fmt.ATTR_BITS: {"equals": fmt.BITS},
     fmt.ATTR_FORMULA: {"equals": fmt.COMPANDING_FORMULA},
-    fmt.ATTR_PREDICTOR: {"enum": "predictors"},
     fmt.ATTR_VREF: {"exclusive_min": 0},
     fmt.ATTR_FACTORS: {"min": 1},
     fmt.ATTR_CONTEXT_PLACE_MARGIN_KM: {"min": 0},
     fmt.ATTR_CONTEXT_TOLERANCE_KM: {"min": 0},
-    fmt.ATTR_GRID_COUNT: {"min": 2},
+    fmt.ATTR_GRID_COUNT: {"min": 1},
     fmt.ATTR_LEVEL0_NK: {"min": 1},
     fmt.ATTR_INTERFACE_LAYER: {"equals": fmt.INTERFACE_LAYER_UPPER},
     fmt.ATTR_SOURCE_K_DROPPED: {"min": 0},
@@ -482,21 +405,15 @@ ATTR_TYPE_GRAMMAR: Final[Mapping[str, str]] = {
 
 DATASET_CLASSES: Final[Mapping[str, str]] = {
     fmt.TIME_FRAME_S: "time",
-    fmt.VOLUME: "volume",
     fmt.SURFACE: "surface",
-    fmt.PEAK: "peak",
     fmt.SURFACE_PEAK: "surface_peak",
     fmt.FRAME_MAX: "frame_max",
-    fmt.MATERIAL: "material",
-    fmt.MATERIAL_VS_LEVEL: "material_level",
-    fmt.MATERIAL_VS_CODE: "material_code",
     fmt.MATERIAL_VS_SURFACE_CODE: "material_code",
     fmt.GRID_SURFACE_ELEVATION_M: "grid",
     fmt.GRID_LAYER_DEPTH_M: "grid",
     fmt.GRID_LAYER_WEIGHT: "grid",
     fmt.GRIDS_VOLUME: "volume",
     fmt.GRIDS_PEAK: "peak",
-    fmt.PEAK_LEVEL0: "peak_level0",
     fmt.GRIDS_PEAK_LEVEL0: "peak_level0",
     fmt.GRIDS_MATERIAL_VS_CODE: "material_code",
     fmt.GRIDS_LAYER_DEPTH_M: "grid",
@@ -574,21 +491,21 @@ schema's ``groups``."""
 
 TRACK_ORDER_GROUPS: Final = (fmt.RUPTURE_SEGMENTS, ISOCHRONES)
 """Groups created with ``track_order=True``, whose members iterate in
-creation order (DESIGN.md §4.1)."""
+creation order."""
 
 INVARIANTS: Final[Mapping[str, str]] = {
     "pyramid_levels": "levels equals the number of levels pyramid.rule gives "
     "the root shape with the layout's pyramid_max_values; level factors follow "
     "the same rule.",
     "layout": "The layout attribute's shape, factors, time_stride and "
-    "time_aggregate agree with the root attributes; level0_nk equals the root "
-    "attribute level0_nk when present (a slab), else nk; "
-    "time_aggregate none has time_stride 1.",
+    "time_aggregate agree with the root attributes; time_aggregate none has "
+    "time_stride 1.",
     "source_spacing": "h_m equals source_h_m x source_factors[0] (relative "
     "tolerance 1e-9); every source factor is a power of two.",
-    "volume_finest_level": "0 <= volume_finest_level < levels (absent: 0); "
-    "/vol{L}/mag and /material/vol{L}/vs_code exist for volume_finest_level <= L "
-    "< levels only, and /peak/mag has that level's extents and factors.",
+    "volume_finest_level": "0 <= volume_finest_level < levels; a grid's vol{L}/mag "
+    "and material/vol{L}/vs_code exist for volume_finest_level <= L < levels (and "
+    "level 0 over a slab) only, and its peak/mag has that level's extents and "
+    "factors.",
     "frame_dt": "frame_dt_s equals time_stride x dump_interval x solver_dt_s "
     "(relative tolerance 1e-12).",
     "frame_times": "/time/frame_s[n] equals (n + 1) x time_stride x "
@@ -601,10 +518,8 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "level's (fk = 1 "
     "for surfaces, (1, 1, 1) for the surface peak, volume_finest_level's for "
     "the peak), a codec valid for its class's spatial rank (layout.codec_stages, "
-    "no kdiff without a k axis), the predictor of that codec "
-    "(layout.legacy_predictors, else 'codec') and a code step of enums.code_steps "
-    "(absent means 1; the class's code_step if it has one). Vs codes have a valid "
-    "codec too (absent means zstd).",
+    "no kdiff without a k axis) and a code step of enums.code_steps (the class's "
+    "code_step if it has one). Vs codes have a valid codec too.",
     "isochrone_offsets": "Each segment's offsets start at 0, never decrease "
     "and end at P.",
     "triangle_indices": "Each segment's triangles index vertices below 4 Nc.",
@@ -626,19 +541,17 @@ INVARIANTS: Final[Mapping[str, str]] = {
     "sources; closed flags are 0 or 1.",
     "no_unexpected_datasets": "Every dataset in the file is an instance of a "
     "template of datasets, or a chunk table.",
-    "grids": "Multi-grid stores (grid_count present, format_version 3): every "
-    "/grids/{grid} group's levels and layout follow the pyramid rule for its "
+    "grids": "Every /grids/{grid} group's levels and layout follow the pyramid rule for its "
     "shape, 0 <= volume_finest_level < levels, h_m = source_h_m x "
     "source_factors[0]; grid 0's shape, h_m, levels, layout and "
     "volume_finest_level equal the root's; depth_top_m < depth_bottom_m and "
     "depth_top_m of grid n + 1 equals depth_bottom_m of grid n; source_k_dropped "
     "is 0 for grid 0 and 1 below; a curvilinear grid's surface_elevation names "
     "an existing (ni, nj) dataset of its shape; a grid's layout level0_nk equals "
-    "its level0_nk when present, else its nk. A single-grid store has "
-    "format_version 2.",
-    "slab": "level0_nk (root or grid) is at most nk and only present with "
-    "volume_finest_level > 0; vol0, the level-0 Vs codes and peak/{field}_level0 "
-    "then have level0_nk layers (checked through nkv_L, nkv_gL, nk_slab, nk_slab_g).",
+    "its level0_nk when present, else its nk.",
+    "slab": "A grid's level0_nk is at most its nk and only present with "
+    "volume_finest_level > 0; its vol0, level-0 Vs codes and peak/{field}_level0 "
+    "then have level0_nk layers (checked through nkv_gL and nk_slab_g).",
 }
 """Rules a valid store satisfies beyond names, types and shapes, by id;
 `validate_store` checks every one."""
@@ -739,12 +652,7 @@ def _attr_entry(
 ) -> dict[str, Any]:
     """The schema entry of one attribute."""
     constant = constants.get(name)
-    if constant:
-        doc = docs.get(constant, "")
-    elif name in fmt.MATERIAL_ATTRS:
-        doc = docs["MATERIAL_ATTRS"]
-    else:  # pragma: no cover (every attribute is named above)
-        doc = ""
+    doc = docs.get(constant, "") if constant else docs["MATERIAL_ATTRS"]
     return {
         "name": name,
         "constant": constant,
@@ -763,18 +671,11 @@ def _enums() -> dict[str, list[str] | list[int]]:
         "fields": list(fmt.FIELDS),
         "display_kinds": list(fmt.STORED_DISPLAY_KINDS),
         "lut_names": list(fmt.LUT_NAMES),
-        "moment_rate_curves": list(fmt.MOMENT_RATE_CURVES),
         "stats_measures": list(fmt.STATS_MEASURES),
         "stats_statistics": list(fmt.STATS_STATISTICS),
-        "material_names": list(fmt.MATERIAL_NAMES),
         "material_attrs": list(fmt.MATERIAL_ATTRS),
         "f_max_sources": list(fmt.F_MAX_SOURCES),
         "time_aggregates": list(fmt.TIME_AGGREGATES),
-        "predictors": [
-            fmt.PREDICTOR_K_DIFFERENCE,
-            fmt.PREDICTOR_NONE,
-            fmt.PREDICTOR_CODEC,
-        ],
         "codecs": list(fmt.CODECS),
         "codec_stages": list(fmt.CODEC_STAGES),
         "code_steps": list(fmt.CODE_STEPS),
@@ -784,22 +685,10 @@ def _enums() -> dict[str, list[str] | list[int]]:
     }
 
 
-def _units(template: str) -> tuple[str, dict[str, str] | None]:
-    """A dataset's units string and, if it depends on a field, its values."""
-    if template == fmt.MATERIAL:
-        values = {
-            name: fmt.DATASET_UNITS[template.format(name=name)]
-            for name in fmt.MATERIAL_NAMES
-        }
-        return "{name}", values
-    return fmt.DATASET_UNITS[template], None
-
-
 def _codec(template: str) -> str:
     """The codec of a dataset template."""
     zstd = (
         *fmt.CODED_DATASETS,
-        fmt.MATERIAL_VS_CODE,
         fmt.MATERIAL_VS_SURFACE_CODE,
         fmt.GRIDS_MATERIAL_VS_CODE,
     )
@@ -813,19 +702,11 @@ def _dataset_attrs(
     attrs = [_attr_entry(fmt.ATTR_UNITS, True, docs, constants)]
     if template in fmt.CODED_DATASETS:
         attrs += [_attr_entry(a, True, docs, constants) for a in fmt.CODED_ATTRS]
-        attrs.append(_attr_entry(fmt.ATTR_CODE_STEP, False, docs, constants))
-    if template == fmt.MATERIAL:
-        attrs += [_attr_entry(a, True, docs, constants) for a in fmt.MATERIAL_ATTRS]
-    if template in (
-        fmt.MATERIAL_VS_CODE,
-        fmt.MATERIAL_VS_SURFACE_CODE,
-        fmt.GRIDS_MATERIAL_VS_CODE,
-    ):
+    if template in (fmt.MATERIAL_VS_SURFACE_CODE, fmt.GRIDS_MATERIAL_VS_CODE):
         attrs += [
             _attr_entry(a, True, docs, constants)
-            for a in (*fmt.MATERIAL_ATTRS, fmt.ATTR_VP_MAX)
+            for a in (*fmt.MATERIAL_ATTRS, fmt.ATTR_VP_MAX, fmt.ATTR_CODEC)
         ]
-        attrs.append(_attr_entry(fmt.ATTR_CODEC, False, docs, constants))
     return attrs
 
 
@@ -835,7 +716,6 @@ def _datasets(
     """The schema's dataset entries, in format.py's table order."""
     entries = []
     for template, dtype in fmt.DATASET_DTYPES.items():
-        units, units_values = _units(template)
         shape = fmt.DATASET_SHAPES[template]
         constant = constants[template]
         entries.append(
@@ -846,8 +726,7 @@ def _datasets(
                 "fields": _jsonable(FIELD_DOMAINS[template]),
                 "when": WHEN.get(template, "always"),
                 "dtype": dtype,
-                "units": units,
-                "units_values": units_values,
+                "units": fmt.DATASET_UNITS[template],
                 "shape": list(shape),
                 "shape_terms": [shape_term(d) for d in shape],
                 "codec": _codec(template),
@@ -871,7 +750,7 @@ def _group_attrs(
         fmt.GRIDS_GROUP: {
             "constant": "GRIDS_GROUP",
             "fields": {"grid": _jsonable(_GRID)},
-            "when": "multi_grid",
+            "when": "always",
             "attrs": [_attr_entry(a, True, docs, constants) for a in fmt.GRID_ATTRS]
             + [_attr_entry(a, False, docs, constants) for a in fmt.GRID_ATTRS_OPTIONAL]
             + [_attr_entry(fmt.STATS_KEY, True, docs, constants, stats_fields)],
@@ -920,15 +799,7 @@ def _root_attrs(
     docs: Mapping[str, str], constants: Mapping[str, str]
 ) -> list[dict[str, Any]]:
     """The root attribute entries, required first in format.py order."""
-    optional = (
-        fmt.ATTR_PREPARE_OPTIONS,
-        fmt.ATTR_COMPRESSION_RATIO,
-        fmt.ATTR_VOLUME_FINEST_LEVEL,
-        fmt.ATTR_GRID_COUNT,
-        fmt.ATTR_INTERFACE_LAYER,
-        fmt.ATTR_LEVEL0_NK,
-        fmt.ATTR_SLAB_DEPTH_M,
-    )
+    optional = (fmt.ATTR_PREPARE_OPTIONS, fmt.ATTR_COMPRESSION_RATIO)
     return [_attr_entry(a, True, docs, constants) for a in fmt.ROOT_ATTRS] + [
         _attr_entry(a, False, docs, constants) for a in optional
     ]
@@ -949,7 +820,7 @@ _DESCRIPTION: Final = {
     "units": "Named unit strings of format.py.",
     "attr_types": "The attribute type vocabulary and how each is stored in HDF5.",
     "enums": "Closed sets of names: fields, stored display kinds, LUT names, "
-    "moment-rate curves, statistics, materials, predictors.",
+    "statistics, material attributes, codecs.",
     "groups": "format.py constants naming groups, by constant name: their path "
     "templates.",
     "keys": "Attribute-name templates of the statistics and display groups.",
@@ -961,9 +832,8 @@ _DESCRIPTION: Final = {
     "free, bound by first use).",
     "pyramid": "The pyramid rule: per-axis halving while the axis keeps "
     "min_extent nodes, up to the first level with at most max_values nodes "
-    "(the store's layout records the bound it used); a grid below the top of a "
-    "multi-grid store also halves until its volume_finest_level exists "
-    "(DESIGN.md §33.3).",
+    "(the store's layout records the bound it used); a grid below the top also "
+    "halves until its volume_finest_level exists.",
     "companding": "The log companding of every coded dataset: decades, bits, "
     "formula, and how vref and vclip are chosen.",
     "root_attrs": "Root attributes: name, format.py constant, type, required, "
@@ -972,13 +842,11 @@ _DESCRIPTION: Final = {
     "of the template, presence ('when'), attributes. An attribute name with "
     "fields is a template expanded over them.",
     "datasets": "Every dataset template: format.py constant, class, fields and "
-    "their domains, presence ('when'), dtype (NumPy string), units (a string, "
-    "or '{field}' with units_values giving the unit per field value), symbolic "
+    "their domains, presence ('when'), dtype (NumPy string), units, symbolic "
     "shape and its parsed shape_terms (const, or factor x symbol + offset), "
     "codec, attributes, doc.",
     "invariants": "Rules beyond names, types and shapes, by id.",
-    "layout": "Physical layout: codecs, chunk rules and predictor of each coded "
-    "class, chunk tables.",
+    "layout": "Physical layout: codecs, chunk rules of each coded class, chunk tables.",
 }
 
 
@@ -1061,17 +929,11 @@ def build() -> dict[str, Any]:
                 "gzip": {"filter_id": fmt.GZIP_FILTER_ID, "level": fmt.GZIP_LEVEL},
             },
             "coded_classes": _jsonable(CODED_CLASSES),
-            "predictors": {
-                fmt.PREDICTOR_K_DIFFERENCE: docs["PREDICTOR_K_DIFFERENCE"],
-                fmt.PREDICTOR_NONE: docs["PREDICTOR_NONE"],
-                fmt.PREDICTOR_CODEC: docs["PREDICTOR_CODEC"],
-            },
             "codec_stages": {
                 "stages": list(fmt.CODEC_STAGES),
                 "entropy": fmt.CODEC_ENTROPY,
                 "doc": docs["CODEC_STAGES"],
             },
-            "legacy_predictors": dict(fmt.LEGACY_PREDICTORS),
             "code_step_doc": docs["ATTR_CODE_STEP"],
             "chunk_table": {
                 "prefix": fmt.CHUNK_TABLE_PREFIX,
@@ -1326,15 +1188,13 @@ class _Validator:
                 "(invariant pyramid_levels)."
             )
             return False
-        self.finest_level = int(self.root.get(fmt.ATTR_VOLUME_FINEST_LEVEL, 0))
+        self.finest_level = int(self.root.get(fmt.ATTR_VOLUME_FINEST_LEVEL, -1))
         if not 0 <= self.finest_level < len(self.factors):
             self.problem(
                 f"/ attribute volume_finest_level is {self.finest_level}, not in"
                 f" [0, {len(self.factors)}) (invariant volume_finest_level)."
             )
             return False
-        level0_nk = self.layout.get("level0_nk")
-        slab = self.root.get(fmt.ATTR_LEVEL0_NK)
         expected = {
             "shape": shape,
             "factors": [list(f) for f in self.factors],
@@ -1353,51 +1213,21 @@ class _Validator:
             self.problem(
                 "/ attribute time_aggregate none needs time_stride 1 (invariant layout)."
             )
-        expected_nk = shape[2] if slab is None else int(slab)
-        if level0_nk != expected_nk:
-            self.problem(
-                f"/ attribute layout level0_nk {level0_nk!r} is not {expected_nk}"
-                " (nk, or level0_nk with a slab)."
-            )
-            return False
-        if slab is not None and not (int(slab) <= shape[2] and self.finest_level > 0):
-            self.problem(
-                f"/ attribute level0_nk {slab} needs volume_finest_level > 0 and at"
-                f" most nk = {shape[2]} (invariant slab)."
-            )
         return True
 
     # --- presence and field expansion ---------------------------------------
 
     def present(self, when: str) -> bool:
         """Whether a presence condition holds in this file."""
-        multi = fmt.ATTR_GRID_COUNT in self.root
         match when:
             case "always":
                 return True
-            case "single_grid":
-                return not multi
-            case "slab_single_grid":
-                return not multi and fmt.ATTR_LEVEL0_NK in self.root
-            case "multi_grid":
-                return multi
-            case "material_codes_single_grid":
-                return fmt.MATERIAL_VS_SURFACE_CODE in self.file and not multi
-            case "material_codes_multi_grid":
-                return fmt.MATERIAL_VS_SURFACE_CODE in self.file and multi
             case "curvilinear":
                 return bool(self.root.get("curvilinear", False))
             case "rupture":
                 return "/rupture" in self.file
-            case "material_float":
-                return (
-                    "/material" in self.file
-                    and fmt.MATERIAL_VS_SURFACE_CODE not in self.file
-                )
             case "material_codes":
                 return fmt.MATERIAL_VS_SURFACE_CODE in self.file
-            case "material_vs":
-                return "/material/vs" in self.file
             case "context":
                 return fmt.CONTEXT in self.file
         raise ValueError(f"Unknown presence condition {when!r}.")
@@ -1649,7 +1479,7 @@ class _Validator:
     def check_coded_attrs(
         self, dataset: h5py.Dataset, entry: Mapping, binding: dict
     ) -> None:
-        """Check a coded dataset's factors, predictor and companding parameters."""
+        """Check a coded dataset's factors, codec, code step and companding."""
         spec = self.schema["layout"]["coded_classes"].get(entry["class"])
         if spec is None:
             return
@@ -1678,17 +1508,11 @@ class _Validator:
             self.problem(
                 f"{dataset.name} factors are {found}, not {factors} (invariant coded_attrs)."
             )
-        codec = attrs.get("codec")
-        if self.check_codec_attr(dataset.name, codec, int(spec["spatial_rank"])):
-            layout = self.schema["layout"]
-            predictor = layout["legacy_predictors"].get(codec, fmt.PREDICTOR_CODEC)
-            if attrs.get("predictor") != predictor:
-                self.problem(
-                    f"{dataset.name} predictor is {attrs.get('predictor')!r}, not "
-                    f"{predictor!r} for codec {codec!r} (invariant coded_attrs)."
-                )
-        step = attrs.get("code_step", 1)
-        if "code_step" in spec and step != spec["code_step"]:
+        self.check_codec_attr(
+            dataset.name, attrs.get("codec"), int(spec["spatial_rank"])
+        )
+        step = attrs.get("code_step")
+        if "code_step" in spec and step is not None and step != spec["code_step"]:
             self.problem(
                 f"{dataset.name} code_step is {step!r}, not {spec['code_step']} "
                 "(invariant coded_attrs)."
@@ -1754,11 +1578,7 @@ class _Validator:
             return
         if dataset.dtype.str != entry["dtype"]:
             self.problem(f"{path} has dtype {dataset.dtype.str}, not {entry['dtype']}.")
-        units = entry["units"]
-        if entry["units_values"] is not None:
-            field = units.strip("{}")
-            units = entry["units_values"][binding[field]]
-        self.check_attrs(dataset, entry["attrs"], units)
+        self.check_attrs(dataset, entry["attrs"], entry["units"])
         self.check_shape(dataset, entry["shape_terms"], binding)
         self.check_codec(dataset, entry["codec"])
         self.check_chunks(dataset, entry)
@@ -1870,31 +1690,16 @@ class _Validator:
                         "dump_interval x solver_dt_s, the last window possibly "
                         "partial (invariant frame_times)."
                     )
-        if self.present("multi_grid"):
+        if fmt.ATTR_GRID_COUNT in root:
             self.check_grid_invariants()
-        elif root.get(fmt.ATTR_FORMAT_VERSION) not in (
-            None,
-            fmt.FORMAT_VERSION_SINGLE_GRID,
-        ):
-            self.problem(
-                f"A single-grid store has format_version {root.get('format_version')},"
-                f" not {fmt.FORMAT_VERSION_SINGLE_GRID} (invariant grids)."
-            )
         if self.present("rupture"):
             self.check_rupture_invariants()
         if self.present("context"):
             self.check_context_invariants()
 
     def check_grid_invariants(self) -> None:
-        """Check the multi-grid invariants (DESIGN.md §32)."""
+        """Check the per-grid invariants."""
         count = int(self.root[fmt.ATTR_GRID_COUNT])
-        if self.root.get(fmt.ATTR_FORMAT_VERSION) != fmt.FORMAT_VERSION:
-            self.problem(
-                f"A multi-grid store has format_version {self.root.get('format_version')},"
-                f" not {fmt.FORMAT_VERSION} (invariant grids)."
-            )
-        if fmt.ATTR_INTERFACE_LAYER not in self.root:
-            self.problem("/ attribute interface_layer is missing (invariant grids).")
         previous_bottom = None
         for n in range(count):
             group = self.grid_group(n)

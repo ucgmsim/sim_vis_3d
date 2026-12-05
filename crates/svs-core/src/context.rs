@@ -1,4 +1,4 @@
-//! WP-CTX2: geographic context (towns, seismic stations, coast, lakes, rivers, roads and
+//! Geographic context (towns, seismic stations, coast, lakes, rivers, roads and
 //! named basin outlines) in world km, as the converter writes it under the store's
 //! `/context` group (`sim_vis_3d.store.format`, `CONTEXT*`). Read once at open; drawn
 //! draped on the relief and labelled in the overlay pass. Display only.
@@ -7,19 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Kind of a place (`/context/places/kind`: 0 town, 1 station).
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlaceKind {
     /// A town or locality.
@@ -30,7 +18,7 @@ pub enum PlaceKind {
 
 impl PlaceKind {
     /// From the stored code.
-    pub fn from_code(c: u8) -> Option<PlaceKind> {
+    pub(crate) fn from_code(c: u8) -> Option<PlaceKind> {
         match c {
             0 => Some(PlaceKind::Town),
             1 => Some(PlaceKind::Station),
@@ -48,19 +36,7 @@ impl PlaceKind {
 }
 
 /// Kind of a context polyline (`/context/lines/{kind}`).
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LineKind {
     /// Coastline.
@@ -171,7 +147,7 @@ pub enum ContextError {
 
 /// Checks that `offsets` (n + 1 entries, starting at 0, non-decreasing) partitions `len`
 /// items into `n` pieces.
-pub fn check_offsets(
+pub(crate) fn check_offsets(
     what: &str,
     offsets: &[u32],
     n: usize,
@@ -299,7 +275,7 @@ pub fn lines_from(
 }
 
 /// What `/info` reports about the context.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextSummary {
     /// Number of towns.
     pub towns: u32,

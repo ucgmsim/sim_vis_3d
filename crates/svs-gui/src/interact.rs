@@ -4,14 +4,14 @@
 //! in world km, testable without a window.
 //!
 //! The faces repeat `svs_engine::visible_faces`' rule (the engine is not a dependency of
-//! this wasm-safe crate): a face is visible when its outward normal points at the eye
+//! this crate): a face is visible when its outward normal points at the eye
 //! (orthographic: against the view direction) by more than [`FRONT_EPS`]. The block box runs
 //! between node positions, as the engine clips its faces.
 
 use glam::DVec3;
 use svs_core::{Axis, Camera, NodeGrid, Projection, Ray, SceneInfo};
 use svs_render::geom;
-use svs_session::{BlockState, CutAxis, CutSide, Orientation, PickHit, PickTarget, ViewState};
+use svs_session::{BlockState, CutAxis, CutSide, Orientation, ViewState};
 
 /// As `svs_engine::FRONT_EPS`.
 pub const FRONT_EPS: f64 = 1e-9;
@@ -62,18 +62,6 @@ impl Face {
         (axis, if self.is_hi() { CutSide::Hi } else { CutSide::Lo })
     }
 
-    /// The face of a cut axis and side.
-    pub fn of_cut(axis: CutAxis, side: CutSide) -> Face {
-        match (axis, side) {
-            (CutAxis::EastWest, CutSide::Lo) => Face::ILo,
-            (CutAxis::EastWest, CutSide::Hi) => Face::IHi,
-            (CutAxis::NorthSouth, CutSide::Lo) => Face::JLo,
-            (CutAxis::NorthSouth, CutSide::Hi) => Face::JHi,
-            (CutAxis::Depth, CutSide::Lo) => Face::Top,
-            (CutAxis::Depth, CutSide::Hi) => Face::Bottom,
-        }
-    }
-
     /// Outward unit normal (world).
     pub fn outward_normal(self) -> DVec3 {
         match self {
@@ -99,13 +87,13 @@ impl Face {
     }
 
     /// What the face's position means ("grid north", "grid east", "depth").
-    pub fn position_meaning(self) -> &'static str {
+    pub(crate) fn position_meaning(self) -> &'static str {
         axis_meaning(self.axis())
     }
 }
 
 /// What an axis plane's user position means (§3).
-pub fn axis_meaning(axis: Axis) -> &'static str {
+pub(crate) fn axis_meaning(axis: Axis) -> &'static str {
     match axis {
         Axis::X => "grid north",
         Axis::Y => "grid east",
@@ -115,7 +103,7 @@ pub fn axis_meaning(axis: Axis) -> &'static str {
 
 /// World component along an axis plane's normal: X (fixed i) is world Y, Y (fixed j) is
 /// world X, Z is world Z.
-pub fn world_component(axis: Axis) -> usize {
+pub(crate) fn world_component(axis: Axis) -> usize {
     match axis {
         Axis::X => 1,
         Axis::Y => 0,
@@ -131,7 +119,7 @@ pub fn user_position_of(axis: Axis, p: DVec3) -> f64 {
 }
 
 /// The block box between node positions: `(lo, hi)` world km and the clamped cuts.
-pub fn block_box(grid: &NodeGrid, block: &BlockState) -> (DVec3, DVec3, [[u32; 2]; 3]) {
+pub(crate) fn block_box(grid: &NodeGrid, block: &BlockState) -> (DVec3, DVec3, [[u32; 2]; 3]) {
     let cuts = block.clamped(grid.shape);
     let a = grid.node_world_km(cuts.map(|c| c[0] as usize));
     let b = grid.node_world_km(cuts.map(|c| c[1] as usize));
@@ -225,24 +213,17 @@ fn hit_rect(ray: &Ray, c: &[DVec3; 4]) -> Option<f64> {
     ((-eps..=1.0 + eps).contains(&a) && (-eps..=1.0 + eps).contains(&b)).then_some(t)
 }
 
-/// The quad of a free slice (world km): an axis slice's plane spans the cell box; an
-/// oblique slice's bounding quad clipped to the box.
-pub fn slice_outline(grid: &NodeGrid, o: &Orientation) -> Option<[DVec3; 4]> {
-    match geom::axis_of(o) {
-        Some((axis, index)) => Some(geom::axis_quad(grid, axis, index).corners()),
-        None => {
-            let plane = geom::oblique_of(o)?;
-            let (_, q) = geom::oblique_polygon(grid, &plane)?;
-            Some(q.corners())
-        }
-    }
+/// The quad of a free slice (world km): its plane spans the cell box.
+pub(crate) fn slice_outline(grid: &NodeGrid, o: &Orientation) -> [DVec3; 4] {
+    let (axis, index) = geom::axis_of(o);
+    geom::axis_quad(grid, axis, index).corners()
 }
 
 /// The nearest visible face or free slice under `ray`. Within a hair of each other (a
 /// slice lying on a face) the slice wins, so it can be dragged off the face.
-pub fn hit_test(scene: &SceneInfo, state: &ViewState, ray: &Ray) -> Option<Hit> {
+pub(crate) fn hit_test(scene: &SceneInfo, state: &ViewState, ray: &Ray) -> Option<Hit> {
     let grid = &scene.grid;
-    // WP-TOPO: on a curvilinear store faces and slices are drawn displaced by the relief;
+    // On a curvilinear store faces and slices are drawn displaced by the relief;
     // hits are found by ray-marching the displaced surfaces (`svs_render::pick::march`)
     // and `point_km` is the displayed point (see [`flat_point`]).
     let hit_rect = |ray: &Ray, c: &[DVec3; 4]| match scene.topography.as_deref() {
@@ -273,27 +254,18 @@ pub fn hit_test(scene: &SceneInfo, state: &ViewState, ray: &Ray) -> Option<Hit> 
         }
     }
     for s in state.slices.iter().filter(|s| s.visible) {
-        let Some(outline) = slice_outline(grid, &s.orientation) else { continue };
+        let outline = slice_outline(grid, &s.orientation);
         if let Some(t) = hit_rect(ray, &outline) {
             let p = ray.origin_km + ray.dir * t;
-            // Oblique quads overhang the box: only hits inside it count.
-            if geom::axis_of(&s.orientation).is_none() {
-                let (lo, hi) = geom::cell_box_km(grid);
-                let eps = DVec3::splat(1e-9);
-                let p = flat_point(scene, p);
-                if !(p.cmpge(lo - eps).all() && p.cmple(hi + eps).all()) {
-                    continue;
-                }
-            }
             consider(t, 1, Hit { target: Target::Slice(s.id), point_km: p, outline });
         }
     }
     best.map(|b| b.2)
 }
 
-/// WP-TOPO: the flat index-space point of a displayed world point (km, true scale): the
+/// The flat index-space point of a displayed world point (km, true scale): the
 /// inverse of the relief displacement on a curvilinear store, the point itself otherwise.
-/// Cut and slice positions, and pick nodes, are index-space quantities.
+/// Cut and slice positions are index-space quantities.
 pub fn flat_point(scene: &SceneInfo, p: DVec3) -> DVec3 {
     scene.topography.as_deref().map_or(p, |t| t.undisplace_km(p))
 }
@@ -311,7 +283,7 @@ pub fn unexaggerate(camera: &Camera, p: DVec3) -> DVec3 {
 /// The world displacement `s` (km, along the unit world direction `n`) of the point on the
 /// line `grab + s·n` closest to `ray`, computed in the exaggerated frame (where the screen
 /// is), so the grabbed point follows the pointer. `None` when the ray runs along the line.
-pub fn drag_along(camera: &Camera, ray: &Ray, grab: DVec3, n: DVec3) -> Option<f64> {
+pub(crate) fn drag_along(camera: &Camera, ray: &Ray, grab: DVec3, n: DVec3) -> Option<f64> {
     let e = camera.exaggeration();
     let g = exaggerate(camera, grab);
     let ne = exaggerate(camera, n);
@@ -333,7 +305,7 @@ pub fn drag_along(camera: &Camera, ray: &Ray, grab: DVec3, n: DVec3) -> Option<f
 }
 
 /// km per physical pixel at the target's depth.
-pub fn km_per_pixel(camera: &Camera, height_px: u32) -> f64 {
+pub(crate) fn km_per_pixel(camera: &Camera, height_px: u32) -> f64 {
     let h = f64::from(height_px.max(1));
     match camera.projection {
         Projection::Perspective { fov_y_deg } => {
@@ -343,7 +315,7 @@ pub fn km_per_pixel(camera: &Camera, height_px: u32) -> f64 {
     }
 }
 
-/// R6: orbit sensitivity (degrees per logical point).
+/// Orbit sensitivity (degrees per logical point).
 pub const ORBIT_DEG_PER_POINT: f64 = 0.3;
 
 /// Orbit from `start` by a pointer move of `(dx, dy)` points: dragging right decreases yaw
@@ -368,7 +340,7 @@ pub fn pan(start: &Camera, dx_px: f64, dy_px: f64, height_px: u32) -> [f64; 3] {
 /// Zoom by `factor` (< 1 closer) about the point under the pointer on the plane through
 /// the target facing the camera: a homothety about that point, so it stays under the
 /// pointer. Returns the new target, distance and projection.
-pub fn zoom_towards(camera: &Camera, ray: &Ray, factor: f64) -> ([f64; 3], f64, Projection) {
+pub(crate) fn zoom_towards(camera: &Camera, ray: &Ray, factor: f64) -> ([f64; 3], f64, Projection) {
     let (_, _, f) = camera.basis();
     let t = exaggerate(camera, DVec3::from_array(camera.target_km));
     let o = exaggerate(camera, ray.origin_km);
@@ -385,61 +357,22 @@ pub fn zoom_towards(camera: &Camera, ray: &Ray, factor: f64) -> ([f64; 3], f64, 
     (unexaggerate(camera, t2).to_array(), camera.distance_km * factor, projection)
 }
 
-/// The map-view yaw: map north up on screen (§17.2 `m`; R6 fix of the end-to-end review).
-/// At pitch 90° the screen's up is (−sin yaw, −cos yaw, 0) and map north is
-/// (−sin az, cos az, 0), so yaw = 180° − azimuth.
-pub fn map_view_yaw(scene: &SceneInfo) -> f64 {
-    (180.0 - scene.georef.azimuth_deg).rem_euclid(360.0)
+/// The normal (unit world direction) a slice moves along, and its axis.
+pub(crate) fn slice_normal(o: &Orientation) -> (DVec3, Axis) {
+    let (axis, _) = geom::axis_of(o);
+    let mut n = DVec3::ZERO;
+    n[world_component(axis)] = 1.0;
+    (n, axis)
 }
 
-/// A pick at a hit (§26.2: a marker with a position label): the snapped level-0 node.
-pub fn pick_hit(scene: &SceneInfo, state: &ViewState, hit: &Hit) -> PickHit {
-    let grid = &scene.grid;
-    let p = hit.point_km;
-    let flat = flat_point(scene, p);
-    let node = [Axis::X, Axis::Y, Axis::Z]
-        .map(|a| grid.plane_index(a, flat.to_array()).unwrap_or(0) as u32);
-    let target = match hit.target {
-        Target::Slice(id) => PickTarget::Slice { id },
-        Target::Face(Face::Top)
-            if state.layers.surface
-                && state.block.clamped(grid.shape)[2][0] == 0
-                && state.display.face_layer.is_wave() =>
-        {
-            PickTarget::Surface
-        }
-        Target::Face(_) => PickTarget::World,
-    };
-    PickHit {
-        target,
-        hit_km: p.to_array(),
-        node,
-        node_km: grid.node_world_km(node.map(|n| n as usize)).to_array(),
-        rupture: None,
-        grid: svs_session::PickGrid::locate(scene, node, p.to_array()),
-    }
-}
-
-/// The normal (unit world direction) a slice moves along, and its axis if axis-aligned.
-pub fn slice_normal(o: &Orientation) -> Option<(DVec3, Option<Axis>)> {
-    match geom::axis_of(o) {
-        Some((axis, _)) => {
-            let mut n = DVec3::ZERO;
-            n[world_component(axis)] = 1.0;
-            Some((n, Some(axis)))
-        }
-        None => geom::oblique_of(o).map(|p| (p.axes()[2], None)),
-    }
-}
-
-/// WP-TOPO2: segments per edge of a highlight outline drawn on the relief.
+/// Segments per edge of a highlight outline drawn on the relief.
 pub const OUTLINE_SEGMENTS: usize = 96;
 
-/// WP-TOPO2: a flat outline (world km, index space) as drawn: on a curvilinear store each
+/// A flat outline (world km, index space) as drawn: on a curvilinear store each
 /// edge is cut into [`OUTLINE_SEGMENTS`] pieces and displaced by the relief, so the hover
 /// highlight follows the displaced face edges; otherwise the corners as they are. The
 /// polyline is closed by the caller (first point not repeated).
-pub fn shown_outline(scene: &SceneInfo, corners: &[DVec3]) -> Vec<DVec3> {
+pub(crate) fn shown_outline(scene: &SceneInfo, corners: &[DVec3]) -> Vec<DVec3> {
     let Some(t) = scene.topography.as_deref() else { return corners.to_vec() };
     let n = corners.len();
     let mut out = Vec::with_capacity(n * OUTLINE_SEGMENTS);

@@ -1,24 +1,7 @@
-"""The scene store (``*.svs.h5``): its format, Python interface and writers.
+"""The display store (``*.svs.h5``): its format, writer and reader.
 
 - `sim_vis_3d.store.format`: dataset paths, attribute names, units, version.
-- `sim_vis_3d.store.api`: the frozen dataclasses and `VolumeStore` protocol.
-- ``store.viewstore``, ``store.ssi_store``, ``store.prepare``: implementations.
+- `sim_vis_3d.store.layout`: chunk shapes, codecs and the pyramid.
+- `sim_vis_3d.store.api`: data types shared by the reader and the rupture.
+- `sim_vis_3d.store.prepare`: the converter; `sim_vis_3d.store.viewstore`: the reader.
 """
-
-from sim_vis_3d.store.api import (
-    Component,
-    Quantity,
-    RuptureProducts,
-    SegmentQuads,
-    StoreMeta,
-    VolumeStore,
-)
-
-__all__ = [
-    "Component",
-    "Quantity",
-    "RuptureProducts",
-    "SegmentQuads",
-    "StoreMeta",
-    "VolumeStore",
-]

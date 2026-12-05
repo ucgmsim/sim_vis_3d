@@ -1,9 +1,9 @@
-//! `svs serve`: the session with no window (WP-R8a): open the store, headless device
+//! `svs serve`: the session with no window: open the store, headless device
 //! (`svs_engine::headless_gpu`), `Engine::start`, `svs_server::serve` on a 2-worker tokio
 //! runtime; print the URL, token and discovery file as one JSON line; stop cleanly on
 //! SIGINT/SIGTERM (discovery file removed).
 //!
-//! `// R8:` decisions: `--bind` defaults to 127.0.0.1 and `--port` to 7878 (0 = free
+//! `--bind` defaults to 127.0.0.1 and `--port` to 7878 (0 = free
 //! port); without a GPU adapter the server still starts (screenshots are `503
 //! unavailable`) and says so on stderr; `--synthetic` serves the analytic
 //! `SyntheticStore` (tests) and then needs no store path.
@@ -19,7 +19,7 @@ use svs_store::SceneStore;
 
 /// `svs serve` arguments.
 #[derive(Debug, Args)]
-pub struct ServeArgs {
+pub(crate) struct ServeArgs {
     /// Store (`*.svs.h5`); omitted with `--synthetic`.
     #[arg(required_unless_present = "synthetic")]
     pub store: Option<PathBuf>,
@@ -38,13 +38,13 @@ pub struct ServeArgs {
     /// Serve the analytic synthetic store instead of a file.
     #[arg(long)]
     pub synthetic: bool,
-    /// Initial view (a saved view or a `GET /state` body).
+    /// Initial view (a `ViewState` JSON or a `GET /state` body).
     #[arg(long)]
     pub state: Option<PathBuf>,
 }
 
 /// Parses `WxH`.
-pub fn parse_size(s: &str) -> Result<[u32; 2], String> {
+pub(crate) fn parse_size(s: &str) -> Result<[u32; 2], String> {
     let (w, h) = s.split_once(['x', 'X']).ok_or_else(|| format!("{s:?}: expected WxH"))?;
     let w: u32 = w.trim().parse().map_err(|e| format!("{s:?}: {e}"))?;
     let h: u32 = h.trim().parse().map_err(|e| format!("{s:?}: {e}"))?;
@@ -78,21 +78,26 @@ pub(crate) fn open_store(
     }
 }
 
-/// Reads `--state` (a saved view or a `GET /state` body). Shared with `svs view`.
+/// Reads `--state`: a `ViewState` JSON, or a `GET /state` body (its `state` is taken).
+/// Shared with `svs view`.
 pub(crate) fn load_view(
     path: Option<&std::path::Path>,
-) -> Result<Option<svs_session::SavedView>, String> {
+) -> Result<Option<svs_session::ViewState>, String> {
     let Some(p) = path else { return Ok(None) };
     std::fs::read_to_string(p)
         .map_err(|e| e.to_string())
-        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string()))
+        .and_then(|mut v| {
+            let v = v.get_mut("state").map(serde_json::Value::take).unwrap_or(v);
+            serde_json::from_value(v).map_err(|e| e.to_string())
+        })
         .map(Some)
         .map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// Serves until interrupted.
-pub fn run(args: ServeArgs) -> ExitCode {
-    // WP-L1: open the store while the device is created (each ~0.2 s at production scale).
+pub(crate) fn run(args: ServeArgs) -> ExitCode {
+    // Open the store while the device is created (each ~0.2 s at production scale).
     let (synthetic, path) = (args.synthetic, args.store.clone());
     let opening = std::thread::spawn(move || open_store(synthetic, path.as_deref()));
     let gpu = match svs_engine::headless_gpu() {

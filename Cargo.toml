@@ -1,7 +1,7 @@
 # The Rust viewer `svs` (DESIGN.md Part II). Workspace root next to pyproject.toml;
 # uv_build packages only src/sim_vis_3d, so the two toolchains do not interact (§2).
 #
-# Version policy (§11.1): the egui family, wgpu and rmcp are exact-pinned and upgraded
+# Version policy (§11.1): the egui family and wgpu are exact-pinned and upgraded
 # together, deliberately. Everything else is caret-pinned. Cargo.lock is committed.
 [workspace]
 resolver = "3"
@@ -29,7 +29,7 @@ publish = false
 svs-schema = { path = "crates/svs-schema" }
 svs-core = { path = "crates/svs-core" }
 svs-session = { path = "crates/svs-session" }
-svs-store = { path = "crates/svs-store", default-features = false }
+svs-store = { path = "crates/svs-store" }
 svs-render = { path = "crates/svs-render" }
 svs-engine = { path = "crates/svs-engine" }
 svs-gui = { path = "crates/svs-gui" }
@@ -43,10 +43,8 @@ egui-wgpu = "=0.38.0"
 egui_plot = "=0.39.0"
 glam = "0.34.3"
 
-# Store reader (native only, behind svs-store's `hdf5` feature).
-hdf5 = { package = "hdf5-metno", version = "=0.15.3", features = ["zfp"] }
-hdf5-sys = { package = "hdf5-metno-sys", version = "=0.12.7" }
-zfp-sys = { version = "=0.4.3", features = ["static"] }
+# Store reader.
+hdf5 = { package = "hdf5-metno", version = "=0.15.3" }
 memmap2 = "0.9"
 zstd = { version = "0.13", default-features = false }
 rayon = "1.12"
@@ -55,14 +53,12 @@ rayon = "1.12"
 axum = "0.8.9"
 tokio = "1.54"
 tower-http = "0.7.1"
-rmcp = { version = "=3.12.1", features = ["server", "transport-io"] }
 clap = { version = "4.6", features = ["derive"] }
 ureq = { version = "3.5.2", default-features = false, features = ["json"] }
 
 # Data and serialisation.
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }  # golden vectors: exact f64 parsing
-schemars = "1"                 # the major rmcp 3.12.1 requires (schemars 1.x)
 half = { version = "2", features = ["bytemuck", "serde"] }
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -73,22 +69,16 @@ pollster = "1"
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
 
-[workspace.lints.clippy]
-# R0 skeletons: `todo!()` bodies are expected until the owning work package lands; each
-# crate lifts this when its WP is done (clippy::todo is allow-by-default anyway, listed
-# here so nobody turns it on workspace-wide by accident).
-todo = "allow"
-
 [profile.dev]
 opt-level = 1
 
-# Dependencies (wgpu, egui, zfp, decoders) optimised even in dev builds: the spike's
-# 12-minute first build is paid once, and the viewer stays usable in debug.
+# Dependencies (wgpu, egui, decoders) optimised even in dev builds: the
+# first build is slow once, and the viewer stays usable in debug.
 [profile.dev.package."*"]
 opt-level = 3
 
 [profile.release]
-# WP-L1: no debug info in the shipped binary (it was most of its size).
+# No debug info in the shipped binary.
 debug = 0
 strip = "debuginfo"
 

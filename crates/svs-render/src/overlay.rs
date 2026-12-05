@@ -1,10 +1,10 @@
 //! Screen-space overlays painted with egui (§15.6): colour bar, compass, time label, slice
 //! labels. Shared by the GUI and the screenshot worker so both draw the same pixels.
 //!
-//! R4 layout (design silent): colour bar bottom-right (256 one-entry rects, 16 × 200 pt),
+//! Layout: colour bar bottom-right (256 one-entry rects, 16 × 200 pt),
 //! compass top-right, time top-left, slice labels at each slice's top-left corner.
 //!
-//! R6 changes (end-to-end review): the compass sits further in from the corner and puts
+//! The compass sits further in from the corner and puts
 //! each label beyond its arrowhead ([`compass_layout`]); with "surface own range" on and
 //! the surface shown, the colour bar carries two tick scales, "surface" on the left and
 //! "volume" on the right; a Vs bar is added whenever a visible face or slice shows Vs
@@ -31,7 +31,7 @@ pub struct OverlayFlags {
     pub labels: bool,
 }
 
-/// What the overlays need to know beyond the scene and state (R6).
+/// What the overlays need to know beyond the scene and state.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct OverlayExtras {
     /// `Some(window_s)` for an envelope store (`time_aggregate = "max"`, §30.2): each
@@ -55,8 +55,8 @@ impl OverlayExtras {
 
 /// Tick values of a colour bar (§15.6): log, each decade from vmin to vmax; asinh, 0, v0,
 /// vmax and the decades between; linear, 5 ticks from 0. Returned with their s in [0, 1].
-/// R9: unsigned only (§26.3).
-pub fn colour_bar_ticks(n: &Normaliser) -> Vec<(f64, f32)> {
+/// Unsigned only (§26.3).
+pub(crate) fn colour_bar_ticks(n: &Normaliser) -> Vec<(f64, f32)> {
     let mut v: Vec<f64> = Vec::new();
     let v0 = n.vmin();
     match n.scale {
@@ -86,21 +86,12 @@ const MAG_UNIT: &str = "m/s";
 /// The generated label of a slice ("E–W section 2, grid north 18.0 km").
 pub fn slice_label(scene: &SceneInfo, id: u32, o: &Orientation) -> String {
     let g = &scene.grid;
-    match geom::axis_of(o) {
-        Some((axis, index)) => {
-            let pos = g.user_position_km(axis, index);
-            match axis {
-                svs_core::Axis::Z => format!("depth slice {id}, depth {pos:.1} km"),
-                svs_core::Axis::X => format!("E–W section {id}, grid north {pos:.1} km"),
-                svs_core::Axis::Y => format!("N–S section {id}, grid east {pos:.1} km"),
-            }
-        }
-        None => match *o {
-            Orientation::Oblique { strike_deg, dip_deg, .. } => {
-                format!("oblique slice {id}, strike {strike_deg:.0}°, dip {dip_deg:.0}°")
-            }
-            _ => unreachable!(),
-        },
+    let (axis, index) = geom::axis_of(o);
+    let pos = g.user_position_km(axis, index);
+    match axis {
+        svs_core::Axis::Z => format!("depth slice {id}, depth {pos:.1} km"),
+        svs_core::Axis::X => format!("E–W section {id}, grid north {pos:.1} km"),
+        svs_core::Axis::Y => format!("N–S section {id}, grid east {pos:.1} km"),
     }
 }
 
@@ -119,17 +110,17 @@ pub struct ColourBar {
 
 /// Whether the free surface is drawn with its own dataset (and so its own range): the
 /// surface layer is on, the top face is not cut down and the faces show the wavefield.
-pub fn surface_shown(state: &ViewState) -> bool {
+pub(crate) fn surface_shown(state: &ViewState) -> bool {
     state.layers.surface && state.block.cuts[2][0] == 0 && state.display.face_layer.is_wave()
 }
 
 /// Whether any visible face or slice shows Vs (alone or under the wave).
-pub fn vs_shown(state: &ViewState) -> bool {
+pub(crate) fn vs_shown(state: &ViewState) -> bool {
     let vs = |l: &SliceLayer| matches!(l, SliceLayer::Vs | SliceLayer::WaveOverVs { .. });
     vs(&state.display.face_layer) || state.slices.iter().any(|s| s.visible && vs(&s.layer))
 }
 
-/// The colour bars for a state (R6, §15.6): the wavefield bar (with the surface's own
+/// The colour bars for a state (§15.6): the wavefield bar (with the surface's own
 /// range on its left when that differs and the surface is shown), then a Vs bar when Vs
 /// is shown and the store has a Vs range.
 pub fn colour_bars(scene: &SceneInfo, state: &ViewState) -> Vec<ColourBar> {
@@ -142,7 +133,7 @@ pub fn colour_bars(scene: &SceneInfo, state: &ViewState) -> Vec<ColourBar> {
         right: (colour_bar_ticks(&wave), own.then_some("volume")),
         left: own.then(|| (colour_bar_ticks(&surface), "surface")),
     }];
-    // WP-TOPO: no wavefield bar when nothing shows the wavefield (bare relief faces and no
+    // No wavefield bar when nothing shows the wavefield (bare relief faces and no
     // wave slices).
     let wave_slices = state
         .slices
@@ -193,15 +184,15 @@ pub struct CompassArrow {
     pub visible: bool,
 }
 
-/// R6: compass centre inset from the top-right corner (points).
-pub const COMPASS_INSET: Vec2 = Vec2::new(-100.0, 80.0);
-/// R6: compass arrow length (points).
-pub const COMPASS_ARROW: f32 = 34.0;
+/// Compass centre inset from the top-right corner (points).
+pub(crate) const COMPASS_INSET: Vec2 = Vec2::new(-100.0, 80.0);
+/// Compass arrow length (points).
+pub(crate) const COMPASS_ARROW: f32 = 34.0;
 
 /// Where the compass's two arrows ("map N", "map E") and their labels go for `label_size`
 /// (the larger label's size, points): each label sits beyond its arrowhead with a 6 pt gap
 /// whichever way the arrow points, so labels never overlap arrowheads and stay inside
-/// `rect` (§15.6; R6 fix of the end-to-end review).
+/// `rect` (§15.6).
 pub fn compass_layout(
     rect: Rect,
     scene: &SceneInfo,
@@ -284,7 +275,7 @@ pub fn paint_with(
         let (w, h) = (16.0, 200.0);
         let mut right_edge = rect.right() - 74.0;
         for bar in colour_bars(scene, state) {
-            let Some(lut) = luts.get(bar.lut).map(|l| &l.rgb) else { continue };
+            let lut = &luts.get(bar.lut).rgb;
             let left_room = if bar.left.is_some() { 64.0 } else { 0.0 };
             let r = Rect::from_min_size(
                 Pos2::new(right_edge - w, rect.bottom() - h - 40.0),
@@ -362,16 +353,9 @@ pub fn paint_with(
     if flags.labels {
         let size = [rect.width().max(1.0) as u32, rect.height().max(1.0) as u32];
         for s in state.slices.iter().filter(|s| s.visible) {
-            let corner = if let Some((axis, index)) = geom::axis_of(&s.orientation) {
-                let q = geom::axis_quad(&scene.grid, axis, index);
-                q.corner + q.edge_y
-            } else if let Some(p) = geom::oblique_of(&s.orientation)
-                && let Some((_, q)) = geom::oblique_polygon(&scene.grid, &p)
-            {
-                q.corner + q.edge_y
-            } else {
-                continue;
-            };
+            let (axis, index) = geom::axis_of(&s.orientation);
+            let q = geom::axis_quad(&scene.grid, axis, index);
+            let corner = q.corner + q.edge_y;
             let (px, visible) = state.camera.project(size, corner.to_array());
             if !visible {
                 continue;
@@ -386,7 +370,7 @@ pub fn paint_with(
     paint_context(painter, rect, scene, state);
 }
 
-/// WP-CTX2: text with a dark halo (eight offset copies), legible on any background.
+/// Text with a dark halo (eight offset copies), legible on any background.
 fn halo_text(
     painter: &egui::Painter,
     pos: Pos2,
@@ -411,7 +395,7 @@ fn halo_text(
     painter.text(pos, align, s, font.clone(), c);
 }
 
-/// WP-CTX2: the context labels of a view of `size` px ([`crate::context::layout_labels`]
+/// The context labels of a view of `size` px ([`crate::context::layout_labels`]
 /// over [`crate::context::label_candidates`]), measured with `painter`'s fonts.
 pub fn context_labels(
     painter: &egui::Painter,
@@ -434,7 +418,7 @@ pub fn context_labels(
     v
 }
 
-/// WP-L1: what label placement depends on. Placement (projection, occlusion against the
+/// What label placement depends on. Placement (projection, occlusion against the
 /// relief, layout) cost 1–2 ms of CPU every painted frame although only the camera, the
 /// layers, cuts and display settings, the viewport and the fonts change it — never the
 /// time. The scene's context and relief are held (not just compared by address), so a new
@@ -489,7 +473,7 @@ thread_local! {
     static LABEL_CACHE_STATS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-/// WP-L1: (hits, misses) of this thread's label-placement cache ([`context_labels`]).
+/// (hits, misses) of this thread's label-placement cache ([`context_labels`]).
 pub fn label_cache_stats() -> (u64, u64) {
     LABEL_CACHE_STATS.with(|s| s.get())
 }
@@ -519,7 +503,7 @@ fn place_context_labels(
     )
 }
 
-/// WP-CTX2: context labels (with a leader line when displaced) and the attribution line
+/// Context labels (with a leader line when displaced) and the attribution line
 /// (bottom-left), whenever a context layer is on.
 pub fn paint_context(painter: &egui::Painter, rect: Rect, scene: &SceneInfo, state: &ViewState) {
     use crate::context as cx;

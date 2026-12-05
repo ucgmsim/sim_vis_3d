@@ -13,7 +13,7 @@ use svs_session::{BlockState, Orientation};
 /// which the reducer hands out from 1).
 pub const FACE_ID_BASE: u32 = 0xFFFF_FF00;
 
-/// R5: a face is front-facing when (eye − p)·n exceeds this (km), or for orthographic
+/// A face is front-facing when (eye − p)·n exceeds this (km), or for orthographic
 /// views when −forward·n exceeds it, so a face seen exactly edge-on (map view, pitch 90°,
 /// where cos 90° rounds to 6e-17) is not drawn.
 pub const FRONT_EPS: f64 = 1e-9;
@@ -67,7 +67,7 @@ impl Face {
     }
 
     /// The id the face is drawn under.
-    pub fn render_id(self) -> u32 {
+    pub(crate) fn render_id(self) -> u32 {
         FACE_ID_BASE + self as u32
     }
 
@@ -96,7 +96,7 @@ pub struct BlockBox {
 }
 
 impl BlockBox {
-    /// The block of `block` on `grid`. R5: the box runs between node positions (not the
+    /// The block of `block` on `grid`. The box runs between node positions (not the
     /// cell box), so the faces close exactly.
     pub fn of(grid: &NodeGrid, block: &BlockState) -> BlockBox {
         let cuts = block.clamped(grid.shape);
@@ -111,7 +111,7 @@ impl BlockBox {
     }
 
     /// Whether the block covers the whole grid along `[i, j, k]` axis `a`.
-    pub fn full_along(&self, a: usize, shape: [usize; 3]) -> bool {
+    pub(crate) fn full_along(&self, a: usize, shape: [usize; 3]) -> bool {
         self.cuts[a][0] == 0 && self.cuts[a][1] as usize + 1 >= shape[a]
     }
 }
@@ -191,7 +191,7 @@ fn face_corners(face: Face, lo: DVec3, hi: DVec3) -> [DVec3; 4] {
 }
 
 /// Whether a free slice lies entirely inside the closed block, so the opaque faces hide it
-/// from a camera outside (§27.8: never requested). Oblique slices are never hidden (R5).
+/// from a camera outside (§27.8: never requested).
 pub fn slice_hidden_by_block(
     grid: &NodeGrid,
     block: &BlockState,
@@ -207,7 +207,6 @@ pub fn slice_hidden_by_block(
         Orientation::EastWest { i } => (0, i),
         Orientation::NorthSouth { j } => (1, j),
         Orientation::Depth { k } => (2, k),
-        Orientation::Oblique { .. } => return false,
     };
     let index = index.min(grid.shape[a].saturating_sub(1) as u32);
     (b.cuts[a][0]..=b.cuts[a][1]).contains(&index)

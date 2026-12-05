@@ -52,7 +52,6 @@ fn some_id(r: &mut Rng, ids: &[u32]) -> u32 {
 
 fn random_command(r: &mut Rng, scene: &SceneInfo, other: &SceneInfo, s: &ViewState) -> Command {
     let slices: Vec<u32> = s.slices.iter().map(|x| x.id).collect();
-    let picks: Vec<u32> = s.picks.iter().map(|x| x.id).collect();
     let nt = scene.nt() as u32;
     match r.below(28) {
         0 => Command::SetTime { time_s: r.float(-2.0, 12.0) },
@@ -64,15 +63,10 @@ fn random_command(r: &mut Rng, scene: &SceneInfo, other: &SceneInfo, s: &ViewSta
         6 => Command::SetSpeed { speed: r.float(0.0, 10.0) },
         7 => Command::SetLooping { looping: r.chance(0.5) },
         8 | 9 => {
-            let spec = match r.below(4) {
+            let spec = match r.below(3) {
                 0 => SliceSpec::Depth { depth_km: r.float(-1.0, 6.0) },
                 1 => SliceSpec::EastWest { north_km: r.float(-1.0, 10.0) },
-                2 => SliceSpec::NorthSouth { east_km: r.float(-1.0, 10.0) },
-                _ => SliceSpec::Oblique {
-                    point_km: [r.float(-1.0, 9.0), r.float(-1.0, 9.0), r.float(-5.0, 1.0)],
-                    strike_deg: r.float(-400.0, 400.0),
-                    dip_deg: r.float(-5.0, 95.0),
-                },
+                _ => SliceSpec::NorthSouth { east_km: r.float(-1.0, 10.0) },
             };
             Command::AddSlice { spec, label: r.chance(0.3).then(|| "x".into()) }
         }
@@ -85,14 +79,7 @@ fn random_command(r: &mut Rng, scene: &SceneInfo, other: &SceneInfo, s: &ViewSta
             };
             Command::MoveSlice { id: some_id(r, &slices), to }
         }
-        12 => Command::SetOblique {
-            id: some_id(r, &slices),
-            point_km: r
-                .chance(0.5)
-                .then(|| [r.float(0.0, 7.0), r.float(0.0, 8.0), r.float(-4.0, 0.0)]),
-            strike_deg: r.chance(0.5).then(|| r.float(0.0, 360.0)),
-            dip_deg: r.chance(0.5).then(|| r.float(-10.0, 100.0)),
-        },
+        12 => Command::ResetCuts,
         13 => Command::RemoveSlice { id: some_id(r, &slices) },
         14 => Command::SetSliceVisible { id: some_id(r, &slices), visible: r.chance(0.5) },
         15 => Command::SetSliceLayer {
@@ -133,29 +120,21 @@ fn random_command(r: &mut Rng, scene: &SceneInfo, other: &SceneInfo, s: &ViewSta
             },
         },
         20 => r.pick(&[Command::ResetCamera, Command::FrameAll]),
-        21 | 22 => {
-            let shape = scene.grid.shape;
-            let node = [0, 1, 2].map(|a| r.below(shape[a] as u64 + 2) as u32);
-            let target = match r.below(4) {
-                0 => PickTarget::Slice { id: some_id(r, &slices) },
-                1 => PickTarget::Rupture {
-                    segment: r.pick(&["seg0".to_string(), "nope".to_string()]),
-                    cell: [r.below(12) as u32, r.below(22) as u32],
-                },
-                2 => PickTarget::Surface,
-                _ => PickTarget::World,
-            };
-            let node_km =
-                [0.2 * f64::from(node[1]), 0.2 * f64::from(node[0]), -0.2 * f64::from(node[2])];
-            Command::AddPick {
-                hit: PickHit { target, hit_km: node_km, node, node_km, rupture: None, grid: None },
-            }
-        }
-        23 => Command::RemovePick { id: some_id(r, &picks) },
-        24 => Command::ClearPicks,
-        25 => Command::SetPlot {
-            plot: PlotPatch { moment_curve: r.chance(0.5).then(|| r.pick(MomentCurve::ALL)) },
+        21 | 22 => Command::SetCut {
+            axis: r.pick(&[CutAxis::Depth, CutAxis::EastWest, CutAxis::NorthSouth]),
+            side: r.pick(&[CutSide::Lo, CutSide::Hi]),
+            to: SlicePosition::Index(r.below(50) as u32),
         },
+        23 | 24 => Command::SetView {
+            view: r.pick(&[
+                ViewPreset::Map,
+                ViewPreset::Default,
+                ViewPreset::X,
+                ViewPreset::Y,
+                ViewPreset::Z,
+            ]),
+        },
+        25 => Command::FrameAll,
         26 => Command::SetLod {
             lod: LodPolicy {
                 play_level: if r.chance(0.5) {
@@ -174,12 +153,8 @@ fn random_command(r: &mut Rng, scene: &SceneInfo, other: &SceneInfo, s: &ViewSta
                 Command::Advance
             } else {
                 // A view of this session, or of the other store's initial state.
-                let view = if r.chance(0.5) {
-                    SavedView::capture(scene, s)
-                } else {
-                    SavedView::capture(other, &ViewState::with_sections(other))
-                };
-                Command::LoadView { view: Box::new(view), strict: r.chance(0.3) }
+                let view = if r.chance(0.5) { s.clone() } else { ViewState::with_sections(other) };
+                Command::LoadView { view: Box::new(view) }
             }
         }
     }
@@ -189,7 +164,6 @@ fn run_sequences(scene: &SceneInfo, other: &SceneInfo, seed: u64, steps: usize) 
     let mut r = Rng(seed);
     let mut s = snap(scene);
     let mut issued_slices: BTreeSet<u32> = s.state.slices.iter().map(|x| x.id).collect();
-    let mut issued_picks: BTreeSet<u32> = BTreeSet::new();
     let (mut accepted, mut refused) = (0, 0);
     for _ in 0..steps {
         let n = 1 + r.below(4) as usize;
@@ -212,12 +186,8 @@ fn run_sequences(scene: &SceneInfo, other: &SceneInfo, seed: u64, steps: usize) 
                 for id in &a.created.slices {
                     assert!(issued_slices.insert(*id), "slice id {id} reused");
                 }
-                for id in &a.created.picks {
-                    assert!(issued_picks.insert(*id), "pick id {id} reused");
-                }
                 if loads {
                     issued_slices.extend(s1.state.slices.iter().map(|x| x.id));
-                    issued_picks.extend(s1.state.picks.iter().map(|x| x.id));
                 }
                 assert!(a.notes.iter().all(|n| n.command < b.commands.len()));
                 assert!(a.changed.windows(2).all(|w| w[0] < w[1]), "changed sorted, unique");
@@ -289,7 +259,6 @@ fn batch_equals_sequential() {
                 Ok((next, a)) => {
                     seq = next;
                     created.slices.extend(a.created.slices);
-                    created.picks.extend(a.created.picks);
                     notes.extend(a.notes.into_iter().map(|n| (i, n.message)));
                 }
                 Err(e) => {

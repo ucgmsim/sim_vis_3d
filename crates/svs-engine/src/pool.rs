@@ -65,23 +65,17 @@ pub(crate) struct Pool {
 
 fn fetch(store: &dyn SceneStore, key: &DataKey) -> Result<TexFrame, StoreError> {
     let (l, f, g) = (key.level, key.frame as usize, key.grid);
-    // WP-MG2: grid 0 through the single-grid calls (what every store implements).
-    match (key.source, g) {
-        (Source::Volume, 0) => store.read_frame(l, f),
-        (Source::Plane { axis, index, crop: Some(c) }, g) => {
+    match key.source {
+        Source::Volume => store.read_grid_frame(g, l, f),
+        Source::Plane { axis, index, crop: Some(c) } => {
             store.read_grid_plane_crop(g, axis, index as usize, f, l, c)
         }
-        (Source::Plane { axis, index, crop: None }, 0) => {
-            store.read_plane(axis, index as usize, f, l)
-        }
-        (Source::Static(what), 0) => store.read_static(what, l),
-        (Source::Volume, g) => store.read_grid_frame(g, l, f),
-        (Source::Plane { axis, index, crop: None }, g) => {
+        Source::Plane { axis, index, crop: None } => {
             store.read_grid_plane(g, axis, index as usize, f, l)
         }
-        (Source::Static(what), g) => store.read_grid_static(g, what, l),
-        (Source::Surface { crop: Some(c) }, _) => store.read_surface_crop(f, l, c),
-        (Source::Surface { crop: None }, _) => store.read_surface(f, l),
+        Source::Static(what) => store.read_grid_static(g, what, l),
+        Source::Surface { crop: Some(c) } => store.read_surface_crop(f, l, c),
+        Source::Surface { crop: None } => store.read_surface(f, l),
     }
 }
 
@@ -124,7 +118,7 @@ fn worker(shared: Arc<Shared>, store: Arc<dyn SceneStore>, tx: Sender<Done>) {
 }
 
 impl Pool {
-    pub fn new(store: Arc<dyn SceneStore>, threads: usize) -> Pool {
+    pub(crate) fn new(store: Arc<dyn SceneStore>, threads: usize) -> Pool {
         let shared = Arc::new(Shared {
             q: Mutex::new(Queue::default()),
             cv: Condvar::new(),
@@ -151,7 +145,7 @@ impl Pool {
     /// (`have`) nor running; returns the finished requests delivered so far. Consistent:
     /// a key is always exactly one of queued, running, delivered (returned here or
     /// earlier) or absent.
-    pub fn replan(&self, wanted: &[DataKey], have: impl Fn(&DataKey) -> bool) -> Vec<Done> {
+    pub(crate) fn replan(&self, wanted: &[DataKey], have: impl Fn(&DataKey) -> bool) -> Vec<Done> {
         let mut q = self.shared.q.lock().expect("pool lock");
         let done: Vec<Done> = self.rx.lock().expect("rx lock").try_iter().collect();
         let delivered: HashSet<DataKey> = done.iter().map(|d| d.key).collect();
@@ -174,19 +168,19 @@ impl Pool {
     }
 
     /// Whether a key is queued or running.
-    pub fn pending(&self) -> usize {
+    pub(crate) fn pending(&self) -> usize {
         let q = self.shared.q.lock().expect("pool lock");
         q.jobs.len() + q.in_flight.len()
     }
 
     /// Waits until a request finishes or `timeout` passes.
-    pub fn wait_progress(&self, timeout: std::time::Duration) {
+    pub(crate) fn wait_progress(&self, timeout: std::time::Duration) {
         let g = self.shared.progress_m.lock().expect("progress lock");
         let n = *g;
         let _ = self.shared.progress.wait_timeout_while(g, timeout, |c| *c == n);
     }
 
-    pub fn counters(&self) -> PoolCounters {
+    pub(crate) fn counters(&self) -> PoolCounters {
         PoolCounters {
             started: self.shared.started.load(Ordering::Relaxed),
             dropped: self.shared.dropped.load(Ordering::Relaxed),
@@ -194,7 +188,7 @@ impl Pool {
         }
     }
 
-    pub fn shutdown(&self) {
+    pub(crate) fn shutdown(&self) {
         {
             let mut q = self.shared.q.lock().expect("pool lock");
             q.shutdown = true;

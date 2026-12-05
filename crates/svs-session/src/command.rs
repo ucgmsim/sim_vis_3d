@@ -3,24 +3,19 @@
 //! JSON: `{"op": "move_slice", "id": 2, "to": {"position_km": 18.0}}` (§13.2). Unknown ops
 //! and unknown fields are refused (`400 bad_request`, §13.3).
 
-use crate::api::PickHit;
 use crate::error::{CommandError, ErrorCode};
-use crate::saved::SavedView;
 use crate::state::{CutAxis, CutSide, LodPolicy, SliceLayer, Snapshot, ViewState};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use svs_core::DisplayKind;
 use svs_core::{Projection, Scale, SceneInfo};
-use svs_schema::MomentCurve;
 
 /// One change to the session. Applied only through [`reduce`] (§12.2).
 //
-// R3: `remote = "Self"` makes the derives inherent functions, wrapped by the trait impls
+// `remote = "Self"` makes the derives inherent functions, wrapped by the trait impls
 // below: serde's internally tagged enums ignore unknown keys beside a *unit* variant's
 // tag (`{"op": "play", "x": 1}` parsed as `play`), and §13.3 wants every unknown field
-// refused. The JSON shape is unchanged. (A `//` comment: doc comments become the JSON
-// Schema's descriptions.)
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+// refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self", tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Go to the frame nearest `time_s` (floor(u + 0.5) on the frame index).
@@ -74,20 +69,6 @@ pub enum Command {
         /// New position.
         to: SlicePosition,
     },
-    /// Change an oblique slice; absent fields stay.
-    SetOblique {
-        /// Slice id (must be oblique).
-        id: u32,
-        /// New point, world km.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        point_km: Option<[f64; 3]>,
-        /// New strike (degrees).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        strike_deg: Option<f64>,
-        /// New dip (degrees, 0..=90).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        dip_deg: Option<f64>,
-    },
     /// Remove a slice.
     RemoveSlice {
         /// Slice id.
@@ -128,30 +109,13 @@ pub enum Command {
     ResetCamera,
     /// Frame the whole domain from the current direction.
     FrameAll,
-    /// WP-TOPO2: a named view, framed on the whole domain: `map` (orthographic, straight
+    /// A named view, framed on the whole domain: `map` (orthographic, straight
     /// down, map north up), `default` (the initial camera), `x` / `y` (horizontal, looking
     /// along world +X / +Y) or `z` (straight down, world +Y up). The GUI keys `m`, `1`–`3`
     /// send the same command.
     SetView {
         /// The view.
         view: ViewPreset,
-    },
-    /// Add an already resolved pick (§12.3: picking happens before the reducer).
-    AddPick {
-        /// The hit.
-        hit: PickHit,
-    },
-    /// Remove a pick.
-    RemovePick {
-        /// Pick id.
-        id: u32,
-    },
-    /// Remove all picks.
-    ClearPicks,
-    /// Change the plot panel; only the given fields change.
-    SetPlot {
-        /// The changes.
-        plot: PlotPatch,
     },
     /// Replace the level-of-detail policy.
     SetLod {
@@ -172,20 +136,17 @@ pub enum Command {
     },
     /// Restore the uncut block.
     ResetCuts,
-    /// Replace the whole state from a saved view (§12.5).
+    /// Replace the whole state (validated against the scene; indices clamp, §12.5).
     LoadView {
-        /// The view. R0: boxed (clippy `large_enum_variant`); the JSON is unchanged.
-        view: Box<SavedView>,
-        /// Refuse (`409 conflict`) a view saved on another store.
-        #[serde(default)]
-        strict: bool,
+        /// The state (boxed: clippy `large_enum_variant`).
+        view: Box<ViewState>,
     },
     /// Playback driver only: next frame in the playback direction.
     Advance,
 }
 
-/// WP-TOPO2: the named views of [`Command::SetView`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The named views of [`Command::SetView`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewPreset {
     /// Orthographic, straight down, map north up, east right.
@@ -202,7 +163,7 @@ pub enum ViewPreset {
 
 /// Ops whose variant has no fields: their JSON object may hold only `"op"`.
 /// (`tests/examples.rs` checks this list against the variants.)
-pub const UNIT_OPS: [&str; 9] = [
+pub const UNIT_OPS: [&str; 8] = [
     "reset_cuts",
     "play",
     "pause",
@@ -210,7 +171,6 @@ pub const UNIT_OPS: [&str; 9] = [
     "reset_display",
     "reset_camera",
     "frame_all",
-    "clear_picks",
     "advance",
 ];
 
@@ -236,7 +196,7 @@ impl<'de> Deserialize<'de> for Command {
 }
 
 impl Command {
-    /// The `op` name, as in JSON and in `state` events' `ops` (§12.4).
+    /// The `op` name, as in JSON.
     pub fn op_name(&self) -> &'static str {
         match self {
             Command::SetTime { .. } => "set_time",
@@ -250,7 +210,6 @@ impl Command {
             Command::SetDirection { .. } => "set_direction",
             Command::AddSlice { .. } => "add_slice",
             Command::MoveSlice { .. } => "move_slice",
-            Command::SetOblique { .. } => "set_oblique",
             Command::RemoveSlice { .. } => "remove_slice",
             Command::SetSliceVisible { .. } => "set_slice_visible",
             Command::SetSliceLayer { .. } => "set_slice_layer",
@@ -261,10 +220,6 @@ impl Command {
             Command::ResetCamera => "reset_camera",
             Command::FrameAll => "frame_all",
             Command::SetView { .. } => "set_view",
-            Command::AddPick { .. } => "add_pick",
-            Command::RemovePick { .. } => "remove_pick",
-            Command::ClearPicks => "clear_picks",
-            Command::SetPlot { .. } => "set_plot",
             Command::SetLod { .. } => "set_lod",
             Command::SetCut { .. } => "set_cut",
             Command::ResetCuts => "reset_cuts",
@@ -275,7 +230,7 @@ impl Command {
 }
 
 /// Where to add a slice, in user positions (§13.1).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SliceSpec {
     /// Depth slice at a depth (km, positive down from z = 0).
@@ -293,35 +248,25 @@ pub enum SliceSpec {
         /// World X, km.
         east_km: f64,
     },
-    /// Oblique plane.
-    Oblique {
-        /// A point on the plane, world km.
-        point_km: [f64; 3],
-        /// Strike, degrees clockwise from world +Y.
-        strike_deg: f64,
-        /// Dip, degrees in [0, 90].
-        dip_deg: f64,
-    },
 }
 
 /// A slice move (§12.2). `PositionKm` is depth for a depth slice, world Y for E–W, world
-/// X for N–S; for an oblique slice, R0: the signed offset of its point along its normal
-/// from the plane through the domain centre (design silent).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// X for N–S.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlicePosition {
     /// Absolute user position, km.
     PositionKm(f64),
     /// Relative move, km.
     DeltaKm(f64),
-    /// Absolute level-0 node index (axis slices only).
+    /// Absolute level-0 node index.
     Index(u32),
-    /// Relative move in nodes (axis slices only).
+    /// Relative move in nodes.
     DeltaNodes(i32),
 }
 
 /// Partial [`crate::Layers`]: only present fields change.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 #[allow(missing_docs)]
 pub struct LayersPatch {
@@ -333,8 +278,6 @@ pub struct LayersPatch {
     pub hypocentre: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub isochrones: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pick_markers: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_box: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -357,14 +300,14 @@ pub struct LayersPatch {
     pub roads: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub basins: Option<bool>,
-    /// WP-MG2: grid depth-range outlines.
+    /// Grid depth-range outlines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grid_outlines: Option<bool>,
 }
 
 /// Partial [`crate::DisplayState`]. A missing key leaves a field alone; for the fields that
 /// are `Option` in the state, `null` resets to the default (see [`crate::patch`]).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DisplayPatch {
     /// Display kind.
@@ -372,41 +315,36 @@ pub struct DisplayPatch {
     pub kind: Option<DisplayKind>,
     /// Scale; `null` = the kind's default.
     #[serde(skip_serializing_if = "Option::is_none", with = "crate::patch::double_option")]
-    #[schemars(with = "Option<Scale>")]
     pub scale: Option<Option<Scale>>,
     /// vmax; `null` = store default; ≤ 0 is `422 invalid`.
     #[serde(skip_serializing_if = "Option::is_none", with = "crate::patch::double_option")]
-    #[schemars(with = "Option<f64>")]
     pub vmax: Option<Option<f64>>,
     /// Decades; `null` = 2.
     #[serde(skip_serializing_if = "Option::is_none", with = "crate::patch::double_option")]
-    #[schemars(with = "Option<f64>")]
     pub decades: Option<Option<f64>>,
     /// Surface own range.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface_own_range: Option<bool>,
     /// Vs range (m/s); `null` = store default.
     #[serde(skip_serializing_if = "Option::is_none", with = "crate::patch::double_option")]
-    #[schemars(with = "Option<[f64; 2]>")]
     pub vs_range_m_s: Option<Option<[f64; 2]>>,
     /// Slip range top (m); `null` = store default.
     #[serde(skip_serializing_if = "Option::is_none", with = "crate::patch::double_option")]
-    #[schemars(with = "Option<f64>")]
     pub slip_max_m: Option<Option<f64>>,
-    /// What the block's faces show (R6: the GUI's Vs overlay).
+    /// What the block's faces show.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub face_layer: Option<SliceLayer>,
-    /// WP-TOPO: hill-shading strength, 0..=1.
+    /// Hill-shading strength, 0..=1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relief_shading: Option<f32>,
-    /// WP-CTX2: context label density, 0..=2.
+    /// Context label density, 0..=2.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label_density: Option<f32>,
 }
 
 /// Partial [`svs_core::Camera`]: only present fields change. Also the screenshot
 /// request's camera override (§13.5), merged onto the session camera.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 #[allow(missing_docs)]
 pub struct CameraPatch {
@@ -424,17 +362,8 @@ pub struct CameraPatch {
     pub vertical_exaggeration: Option<f64>,
 }
 
-/// Partial [`crate::PlotState`]: only present fields change.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, default)]
-#[allow(missing_docs)]
-pub struct PlotPatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub moment_curve: Option<MomentCurve>,
-}
-
 /// A list of commands applied atomically (all or nothing), with optimistic concurrency.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandBatch {
     /// The commands, in order.
@@ -445,7 +374,7 @@ pub struct CommandBatch {
 }
 
 /// Who submitted a batch. JSON `"gui"`, `{"api": {"client": "claude"}}`, `"playback"`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     /// The window.
@@ -453,18 +382,16 @@ pub enum Origin {
     Gui,
     /// An HTTP client.
     Api {
-        /// Client name. R0: from the optional `X-Svs-Client` request header; `"api"` when
-        /// the header is absent (design silent).
+        /// Client name, from the optional `X-Svs-Client` request header; `"api"` when
+        /// the header is absent.
         client: String,
     },
     /// The residency thread's playback driver.
     Playback,
 }
 
-/// A top-level part of [`ViewState`], for `state` events' `changed` (§12.4).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
+/// A top-level part of [`ViewState`], for [`Applied::changed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(missing_docs)]
 pub enum StateField {
@@ -473,17 +400,13 @@ pub enum StateField {
     Layers,
     Display,
     Camera,
-    Picks,
-    Plot,
     Lod,
     Block,
 }
 
 /// A note about an accepted batch: a clamp, a snap, a `LoadView` adjustment (§12.2, §12.5).
-///
-/// R0: the design says only "reported in `Applied.notes`"; a note names the command it
-/// came from by its index in the batch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// It names the command it came from by its index in the batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     /// Index of the command in its batch.
     pub command: usize,
@@ -493,15 +416,12 @@ pub struct Note {
 
 /// Something the reducer reports besides the new state.
 ///
-/// R0: §12.2 names `Effect` without defining it. The host turns effects into
-/// [`Applied`] and the `state` event; residency reacts to the new snapshot, not to effects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The host turns effects into [`Applied`]; residency reacts to the new snapshot, not to effects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
     /// A slice was added with this id.
     SliceCreated(u32),
-    /// A pick was added with this id.
-    PickCreated(u32),
     /// A clamp, snap or adjustment.
     Note(Note),
     /// A part of the state changed.
@@ -509,16 +429,14 @@ pub enum Effect {
 }
 
 /// Ids created by a batch (`created` of `POST /commands`, §13.2).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Created {
     /// New slice ids, in command order.
     pub slices: Vec<u32>,
-    /// New pick ids, in command order.
-    pub picks: Vec<u32>,
 }
 
 /// The outcome of an accepted batch, returned by [`crate::SessionHandle::submit`].
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Applied {
     /// The new revision.
     pub revision: u64,
@@ -526,7 +444,7 @@ pub struct Applied {
     pub created: Created,
     /// Clamps and adjustments.
     pub notes: Vec<Note>,
-    /// The ops of the batch, in order (for the `state` event).
+    /// The ops of the batch, in order.
     pub ops: Vec<String>,
     /// Parts of the state that changed (sorted, unique).
     pub changed: Vec<StateField>,
@@ -539,7 +457,7 @@ pub struct Applied {
 /// [`apply`], which takes the snapshot). `TimeState::time_s` of the result equals
 /// `scene.frame_times_s[frame]`.
 ///
-/// Effects, in order: per command, `SliceCreated`/`PickCreated`/`Note` as they happen;
+/// Effects, in order: per command, `SliceCreated`/`Note` as they happen;
 /// then one `Changed` per top-level part of the state that differs (sorted).
 pub fn reduce(
     scene: &SceneInfo,
@@ -554,7 +472,7 @@ pub fn reduce(
 /// snapshot (revision + 1, `last_origin = origin`) and the [`Applied`] report. What
 /// `SessionHandle::submit` does under its lock, minus publishing.
 ///
-/// R3: an empty batch is accepted and still makes a new revision (every accepted batch
+/// An empty batch is accepted and still makes a new revision (every accepted batch
 /// does, §12.2), so an agent can use `{"commands": []}` with `wait=ready` as a barrier.
 pub fn apply(
     scene: &SceneInfo,
@@ -581,7 +499,11 @@ pub fn apply(
 
 impl Applied {
     /// The report of an accepted batch at `revision`, from the reducer's effects.
-    pub fn from_effects(revision: u64, commands: &[Command], effects: Vec<Effect>) -> Applied {
+    pub(crate) fn from_effects(
+        revision: u64,
+        commands: &[Command],
+        effects: Vec<Effect>,
+    ) -> Applied {
         let mut a = Applied {
             revision,
             ops: commands.iter().map(|c| c.op_name().to_string()).collect(),
@@ -590,7 +512,6 @@ impl Applied {
         for e in effects {
             match e {
                 Effect::SliceCreated(id) => a.created.slices.push(id),
-                Effect::PickCreated(id) => a.created.picks.push(id),
                 Effect::Note(n) => a.notes.push(n),
                 Effect::Changed(f) => a.changed.push(f),
             }

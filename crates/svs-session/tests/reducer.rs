@@ -1,5 +1,5 @@
 //! Table-driven reducer tests (DESIGN.md §18.3): each command's success, its clamping
-//! notes and each of its errors; batches, revisions, ids, the pick cap, time snapping.
+//! notes and each of its errors; batches, revisions, ids, time snapping.
 
 mod common;
 
@@ -46,13 +46,6 @@ fn depth(km: f64) -> Command {
     Command::AddSlice { spec: SliceSpec::Depth { depth_km: km }, label: None }
 }
 
-fn obl(point: [f64; 3], strike: f64, dip: f64) -> Command {
-    Command::AddSlice {
-        spec: SliceSpec::Oblique { point_km: point, strike_deg: strike, dip_deg: dip },
-        label: None,
-    }
-}
-
 fn mv(id: u32, to: SlicePosition) -> Command {
     Command::MoveSlice { id, to }
 }
@@ -63,10 +56,6 @@ fn disp(p: DisplayPatch) -> Command {
 
 fn cam(p: CameraPatch) -> Command {
     Command::SetCamera { camera: p }
-}
-
-fn pick(node: [u32; 3], target: PickTarget) -> Command {
-    Command::AddPick { hit: hit(node, target) }
 }
 
 fn cases() -> Vec<Case> {
@@ -388,59 +377,6 @@ fn cases() -> Vec<Case> {
             vec![C::AddSlice { spec: SliceSpec::NorthSouth { east_km: f64::NAN }, label: None }],
             no(Invalid),
         ),
-        case(
-            "add_slice oblique",
-            vec![],
-            vec![obl([3.0, 4.0, -2.0], 59.0, 60.0)],
-            yes(|s, a| {
-                assert_eq!(
-                    orient(s, 4),
-                    Orientation::Oblique {
-                        point_km: [3.0, 4.0, -2.0],
-                        strike_deg: 59.0,
-                        dip_deg: 60.0
-                    }
-                );
-                assert!(a.notes.is_empty());
-            }),
-        ),
-        case(
-            "add_slice oblique strike wraps",
-            vec![],
-            vec![obl([3.0, 4.0, -2.0], -30.0, 90.0)],
-            yes(|s, _| {
-                let Orientation::Oblique { strike_deg, .. } = orient(s, 4) else { panic!() };
-                assert_eq!(strike_deg, 330.0);
-            }),
-        ),
-        case(
-            "add_slice oblique point outside clamps",
-            vec![],
-            vec![obl([30.0, 4.0, 1.0], 0.0, 45.0)],
-            yes(|s, a| {
-                let Orientation::Oblique { point_km, .. } = orient(s, 4) else { panic!() };
-                assert_eq!(point_km, [7.0, 4.0, 0.0]);
-                assert_eq!(n_notes(a), 1);
-            }),
-        ),
-        case(
-            "add_slice oblique dip > 90",
-            vec![],
-            vec![obl([3.0, 4.0, -2.0], 0.0, 95.0)],
-            no(Invalid),
-        ),
-        case(
-            "add_slice oblique dip < 0",
-            vec![],
-            vec![obl([3.0, 4.0, -2.0], 0.0, -1.0)],
-            no(Invalid),
-        ),
-        case(
-            "add_slice oblique NaN point",
-            vec![],
-            vec![obl([f64::NAN, 4.0, -2.0], 0.0, 45.0)],
-            no(Invalid),
-        ),
         // ---- move_slice ---------------------------------------------------------------
         case(
             "move_slice position_km",
@@ -499,67 +435,6 @@ fn cases() -> Vec<Case> {
         ),
         case("move_slice unknown id", vec![], vec![mv(9, P::Index(1))], no(NotFound)),
         case("move_slice NaN", vec![], vec![mv(1, P::PositionKm(f64::NAN))], no(Invalid)),
-        case(
-            "move_slice oblique position_km",
-            vec![obl([3.5, 4.0, -2.0], 0.0, 0.0)],
-            vec![mv(4, P::PositionKm(-1.0))],
-            yes(|s, a| {
-                // Horizontal plane (dip 0): normal +Z; centre Z = -2 km; offset -1 → Z = -3.
-                let Orientation::Oblique { point_km, .. } = orient(s, 4) else { panic!() };
-                assert!((point_km[2] + 3.0).abs() < 1e-12, "{point_km:?}");
-                assert!(a.notes.is_empty());
-            }),
-        ),
-        case(
-            "move_slice oblique delta_km clamps",
-            vec![obl([3.5, 4.0, -2.0], 0.0, 0.0)],
-            vec![mv(4, P::DeltaKm(100.0))],
-            yes(|s, a| {
-                let Orientation::Oblique { point_km, .. } = orient(s, 4) else { panic!() };
-                assert!(point_km[2].abs() < 1e-12, "{point_km:?}");
-                assert_eq!(n_notes(a), 1);
-            }),
-        ),
-        case(
-            "move_slice oblique by index",
-            vec![obl([3.5, 4.0, -2.0], 0.0, 0.0)],
-            vec![mv(4, P::Index(3))],
-            no(Invalid),
-        ),
-        // ---- set_oblique --------------------------------------------------------------
-        case(
-            "set_oblique",
-            vec![obl([3.0, 4.0, -2.0], 59.0, 60.0)],
-            vec![C::SetOblique { id: 4, point_km: None, strike_deg: Some(10.0), dip_deg: None }],
-            yes(|s, _| {
-                assert_eq!(
-                    orient(s, 4),
-                    Orientation::Oblique {
-                        point_km: [3.0, 4.0, -2.0],
-                        strike_deg: 10.0,
-                        dip_deg: 60.0
-                    }
-                )
-            }),
-        ),
-        case(
-            "set_oblique bad dip",
-            vec![obl([3.0, 4.0, -2.0], 59.0, 60.0)],
-            vec![C::SetOblique { id: 4, point_km: None, strike_deg: None, dip_deg: Some(91.0) }],
-            no(Invalid),
-        ),
-        case(
-            "set_oblique on an axis slice",
-            vec![],
-            vec![C::SetOblique { id: 1, point_km: None, strike_deg: Some(1.0), dip_deg: None }],
-            no(Invalid),
-        ),
-        case(
-            "set_oblique unknown id",
-            vec![],
-            vec![C::SetOblique { id: 77, point_km: None, strike_deg: Some(1.0), dip_deg: None }],
-            no(NotFound),
-        ),
         // ---- remove / visible / layer ----------------------------------------------------
         case(
             "remove_slice",
@@ -635,7 +510,7 @@ fn cases() -> Vec<Case> {
             }),
         ),
         case(
-            "WP-CTX2 context layers default and toggle",
+            "context layers default and toggle",
             vec![],
             vec![C::SetLayers {
                 layers: LayersPatch {
@@ -653,13 +528,13 @@ fn cases() -> Vec<Case> {
             }),
         ),
         case(
-            "WP-CTX2 label density in range",
+            "label density in range",
             vec![],
             vec![disp(DisplayPatch { label_density: Some(0.5), ..Default::default() })],
             yes(|s, _| assert_eq!(s.state.display.label_density, 0.5)),
         ),
         case(
-            "WP-CTX2 label density out of range",
+            "label density out of range",
             vec![],
             vec![disp(DisplayPatch { label_density: Some(2.5), ..Default::default() })],
             no(Invalid),
@@ -708,7 +583,7 @@ fn cases() -> Vec<Case> {
             vec![disp(DisplayPatch { decades: Some(Some(-1.0)), ..Default::default() })],
             no(Invalid),
         ),
-        // R9: every kind is unsigned (§26.3), so a log scale is always accepted and is kept
+        // Every kind is unsigned (§26.3), so a log scale is always accepted and is kept
         // when the kind changes.
         case(
             "set_display log on peak_mag",
@@ -841,7 +716,7 @@ fn cases() -> Vec<Case> {
             vec![C::ResetCamera],
             yes(|s, _| assert_eq!(s.state.camera, ViewState::initial(&scene()).camera)),
         ),
-        // WP-TOPO2: `set_view map` (the GUI's `m`) is orthographic, straight down, map
+        // `set_view map` (the GUI's `m`) is orthographic, straight down, map
         // north up and east right whatever the camera was; `set_camera pitch 90` alone
         // keeps the yaw (the cause of the "map E up" report).
         case(
@@ -894,128 +769,7 @@ fn cases() -> Vec<Case> {
                 assert_eq!(s.state.camera.target_km, [3.5, 4.0, -2.0]);
             }),
         ),
-        // ---- picks -------------------------------------------------------------------------
-        case(
-            "add_pick on a slice",
-            vec![],
-            vec![pick([10, 15, 10], PickTarget::Slice { id: 1 })],
-            yes(|s, a| {
-                assert_eq!(a.created.picks, vec![1]);
-                let p = &s.state.picks[0];
-                assert_eq!(p.label, "1: depth 2.0 km, node (10, 15, 10)");
-                assert_eq!(p.colour, PICK_PALETTE[0]);
-                assert_eq!(p.node_km, [3.0, 2.0, -2.0]);
-                assert_eq!(s.state.next_pick_id, 2);
-            }),
-        ),
-        case(
-            "add_pick on the rupture",
-            vec![],
-            vec![pick([20, 15, 12], PickTarget::Rupture { segment: "seg0".into(), cell: [3, 4] })],
-            yes(|s, _| {
-                assert_eq!(s.state.picks[0].label, "1: seg0 cell (3, 4), node (20, 15, 12)")
-            }),
-        ),
-        case(
-            "add_pick slice, world and surface",
-            vec![],
-            vec![
-                pick([20, 20, 0], PickTarget::Slice { id: 2 }),
-                pick([0, 0, 0], PickTarget::World),
-                pick([0, 0, 0], PickTarget::Surface),
-            ],
-            yes(|s, a| {
-                assert_eq!(a.created.picks, vec![1, 2, 3]);
-                let colours: Vec<_> = s.state.picks.iter().map(|p| p.colour).collect();
-                assert_eq!(colours, PICK_PALETTE[..3].to_vec());
-            }),
-        ),
-        case(
-            "add_pick fixes a wrong node_km with a note",
-            vec![],
-            vec![Command::AddPick {
-                hit: PickHit { node_km: [9.0, 9.0, 9.0], ..hit([1, 1, 1], PickTarget::World) },
-            }],
-            yes(|s, a| {
-                assert_eq!(s.state.picks[0].node_km, [0.2, 0.2, -0.2]);
-                assert_eq!(n_notes(a), 1);
-            }),
-        ),
-        case(
-            "the ninth pick drops the oldest",
-            (0..8).map(|n| pick([n, 0, 0], PickTarget::World)).collect(),
-            vec![pick([9, 0, 0], PickTarget::World)],
-            yes(|s, a| {
-                assert_eq!(s.state.picks.len(), MAX_PICKS);
-                assert_eq!(s.state.picks[0].id, 2);
-                assert_eq!(s.state.picks[7].id, 9);
-                assert_eq!(a.created.picks, vec![9]);
-                assert_eq!(n_notes(a), 1);
-                // The dropped pick's colour is reused, so colours stay distinct.
-                let mut c: Vec<_> = s.state.picks.iter().map(|p| p.colour).collect();
-                c.sort();
-                c.dedup();
-                assert_eq!(c.len(), MAX_PICKS);
-            }),
-        ),
-        case(
-            "add_pick node outside the grid",
-            vec![],
-            vec![pick([41, 0, 0], PickTarget::World)],
-            no(Invalid),
-        ),
-        case(
-            "add_pick unknown slice",
-            vec![],
-            vec![pick([0, 0, 0], PickTarget::Slice { id: 9 })],
-            no(NotFound),
-        ),
-        case(
-            "add_pick unknown segment",
-            vec![],
-            vec![pick([0, 0, 0], PickTarget::Rupture { segment: "segX".into(), cell: [0, 0] })],
-            no(NotFound),
-        ),
-        case(
-            "add_pick cell outside the segment",
-            vec![],
-            vec![pick([0, 0, 0], PickTarget::Rupture { segment: "seg0".into(), cell: [10, 0] })],
-            no(Invalid),
-        ),
-        case(
-            "add_pick NaN hit",
-            vec![],
-            vec![Command::AddPick {
-                hit: PickHit { hit_km: [f64::NAN, 0.0, 0.0], ..hit([1, 1, 1], PickTarget::World) },
-            }],
-            no(Invalid),
-        ),
-        case(
-            "remove_pick",
-            vec![pick([1, 0, 0], PickTarget::World), pick([2, 0, 0], PickTarget::World)],
-            vec![C::RemovePick { id: 1 }],
-            yes(|s, _| assert_eq!(s.state.picks.iter().map(|p| p.id).collect::<Vec<_>>(), vec![2])),
-        ),
-        case("remove_pick unknown", vec![], vec![C::RemovePick { id: 1 }], no(NotFound)),
-        case(
-            "clear_picks keeps ids moving",
-            vec![pick([1, 0, 0], PickTarget::World)],
-            vec![C::ClearPicks, pick([2, 0, 0], PickTarget::World)],
-            yes(|s, a| {
-                assert_eq!(a.created.picks, vec![2]);
-                assert_eq!(s.state.picks.len(), 1);
-            }),
-        ),
-        // ---- plot and lod --------------------------------------------------------------
-        case(
-            "set_plot",
-            vec![],
-            vec![C::SetPlot { plot: PlotPatch { moment_curve: Some(MomentCurve::Generator) } }],
-            yes(|s, a| {
-                assert_eq!(s.state.plot.moment_curve, MomentCurve::Generator);
-                assert_eq!(a.changed, vec![StateField::Plot]);
-            }),
-        ),
+        // ---- lod --------------------------------------------------------------
         case(
             "set_lod",
             vec![],
@@ -1106,7 +860,6 @@ fn table() {
         "set_direction",
         "add_slice",
         "move_slice",
-        "set_oblique",
         "remove_slice",
         "set_slice_visible",
         "set_slice_layer",
@@ -1117,10 +870,6 @@ fn table() {
         "reset_camera",
         "frame_all",
         "set_view",
-        "add_pick",
-        "remove_pick",
-        "clear_picks",
-        "set_plot",
         "set_lod",
         "advance",
     ] {
@@ -1218,7 +967,7 @@ fn refused_batch_leaves_state_alone() {
     let e = run(
         &scene,
         &s0,
-        vec![Command::SetFrame { frame: 5 }, Command::ClearPicks, Command::SetFrame { frame: 999 }],
+        vec![Command::SetFrame { frame: 5 }, Command::Pause, Command::SetFrame { frame: 999 }],
     )
     .unwrap_err();
     assert_eq!(e.code, ErrorCode::Invalid);
@@ -1247,20 +996,19 @@ fn reduce_effects() {
     let s0 = snap(&scene);
     let b = batch(vec![
         Command::AddSlice { spec: SliceSpec::Depth { depth_km: 99.0 }, label: None },
-        Command::AddPick { hit: hit([0, 0, 0], PickTarget::World) },
+        Command::SetFrame { frame: 2 },
     ]);
     let (_, effects) = reduce(&scene, &s0.state, &b).unwrap();
     assert!(matches!(effects[0], Effect::Note(Note { command: 0, .. })));
     assert_eq!(effects[1], Effect::SliceCreated(4));
-    assert_eq!(effects[2], Effect::PickCreated(1));
     assert_eq!(
-        effects[3..],
-        [Effect::Changed(StateField::Slices), Effect::Changed(StateField::Picks)]
+        effects[2..],
+        [Effect::Changed(StateField::Time), Effect::Changed(StateField::Slices)]
     );
 }
 
-/// R9 (§26.3): every display kind is unsigned with a log default, so a log scale is
-/// accepted on each (the signed-kind rules of §7 no longer apply).
+/// Every display kind is unsigned with a log default, so a log scale is
+/// accepted on each.
 #[test]
 fn every_kind_takes_a_log_scale() {
     use svs_core::colour::display_spec;

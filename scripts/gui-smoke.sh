@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# GUI smoke test (WP-R6, DESIGN.md §18): `svs view --synthetic` in a real window under Xvfb
+# GUI smoke test: `svs view --synthetic` in a real window under Xvfb
 # on Mesa lavapipe. Waits for the discovery file, takes a screenshot through the API,
 # drags the block's west face with xdotool, checks through `svs ctl state` that a cut
 # changed, then closes the window and checks the process exits cleanly and removes its

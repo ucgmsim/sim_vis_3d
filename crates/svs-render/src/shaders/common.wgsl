@@ -11,7 +11,7 @@
 // R9 (§24.2, §26): the wavefield is one scalar, `mag`, stored as 8-bit log codes in
 // R8Unorm textures. A decode vector q = (a, c, max_code, 1) gives v = exp(a·u + c) for a
 // sample u = code/max_code (`Companding::shader_params`); q.w = 0 means an f16 texture
-// read as is (Vs, mask). Display kinds: 0 mag, 1 peak_mag; all unsigned.
+// read as is (Vs). Display kinds: 0 mag, 1 peak_mag; all unsigned.
 
 struct Frame {
     view_proj: mat4x4<f32>,   // exaggerated world km -> clip
@@ -22,13 +22,12 @@ struct Frame {
 
 struct Display {
     mode: vec4<u32>,          // kind (0 mag, 1 peak_mag), scale (0 linear, 1 log, 2 asinh), -, LUT row
-    flags: vec4<u32>,         // has peak, has Vs, has mask, -
+    flags: vec4<u32>,         // has peak, has Vs, -, -
     norm: vec4<f32>,          // 1/vmax, 1/v0, 1/asinh(vmax/v0), log10(2)/decades
     surface_norm: vec4<f32>,  // the same with surface_vmax
     vsn: vec4<f32>,           // -, -, log10(Vs p1), 1/log10(p99/p1)
     peak_r0: vec4<f32>, peak_r1: vec4<f32>, peak_r2: vec4<f32>, peak_q: vec4<f32>,
     vs_r0: vec4<f32>, vs_r1: vec4<f32>, vs_r2: vec4<f32>, vs_q: vec4<f32>,
-    mask_r0: vec4<f32>, mask_r1: vec4<f32>, mask_r2: vec4<f32>, mask_q: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -37,7 +36,6 @@ struct Display {
 @group(0) @binding(3) var samp: sampler;
 @group(0) @binding(4) var peak_tex: texture_3d<f32>;
 @group(0) @binding(5) var vs_tex: texture_3d<f32>;
-@group(0) @binding(6) var mask_tex: texture_3d<f32>;
 
 // colour.MASKED_RGB = (90, 90, 90).
 const MASKED: vec3<f32> = vec3<f32>(0.35294117647058826, 0.35294117647058826, 0.35294117647058826);
@@ -100,11 +98,3 @@ fn decode(raw: f32, q: vec4<f32>) -> f32 {
     return exp(q.x * max(raw, 1.0 / q.z) + q.y);
 }
 
-fn masked_at(p: vec3<f32>) -> bool {
-    if disp.flags.z == 0u {
-        return false;
-    }
-    let t = affine(disp.mask_r0, disp.mask_r1, disp.mask_r2, p);
-    let m = decode(textureSampleLevel(mask_tex, samp, t, 0.0).r, disp.mask_q);
-    return m > 0.5;
-}

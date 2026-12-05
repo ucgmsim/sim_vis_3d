@@ -1,5 +1,5 @@
 //! `Companding` against `testdata/golden/companding.json` (`format.compand`/`expand`,
-//! RESULTS.md §0.1; R9).
+//! RESULTS.md §0.1).
 //!
 //! Tolerances, as the golden file's description states: codes exact, except values with a
 //! `boundary_n` (just below or above a rounding boundary, where another libm may round

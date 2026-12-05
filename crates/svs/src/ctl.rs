@@ -3,9 +3,8 @@
 //! Exit codes: 0 ok; 1 API error (the server's error JSON on stderr); 2 no running
 //! session found.
 //!
-//! `// R8:` decisions: the verb set is the WP-R8a minimum (info, state, status,
-//! screenshot, cmd, time, frame, play, pause, cut, reset-cuts, camera, layer, display,
-//! wait-ready); command verbs print `{"revision", "created", "notes", "ready"}` (the full
+//! Verbs: health, info, state, status, screenshot, cmd, time, frame, play, pause, cut,
+//! reset-cuts, camera, view, layer, display, wait-ready. Command verbs print `{"revision", "created", "notes", "ready"}` (the full
 //! response with `--full`); `--wait` makes a command verb wait for readiness (`wait:
 //! ready`); `cut` takes a user position in km (as `/info`'s grid gives) or `--index`.
 
@@ -17,7 +16,7 @@ use std::time::Duration;
 
 /// `svs ctl` arguments.
 #[derive(Debug, Args)]
-pub struct CtlArgs {
+pub(crate) struct CtlArgs {
     /// Base URL including `/api/v1` (default: from the discovery file).
     #[arg(long, global = true)]
     pub url: Option<String>,
@@ -43,7 +42,7 @@ pub struct CtlArgs {
 
 /// A `svs ctl` verb.
 #[derive(Debug, Subcommand)]
-pub enum Verb {
+pub(crate) enum Verb {
     /// `GET /health` (no token needed).
     Health,
     /// `GET /info`: store summary.
@@ -112,7 +111,7 @@ pub enum Verb {
         #[arg(long, allow_hyphen_values = true)]
         target: Option<String>,
     },
-    /// WP-TOPO2: a named view framed on the domain (the GUI keys): `map` (orthographic,
+    /// A named view framed on the domain (the GUI keys): `map` (orthographic,
     /// straight down, map north up), `default`, `x`, `y` (horizontal along world +X / +Y)
     /// or `z` (straight down).
     View {
@@ -122,9 +121,8 @@ pub enum Verb {
     },
     /// Turn a layer on or off: `layer rupture on`.
     Layer {
-        /// Layer name (`surface`, `rupture`, `hypocentre`, `isochrones`, ...; WP-CTX2:
-        /// `towns`, `stations`, `lakes`, `coast`, `rivers`, `roads`, `basins`; WP-MG2:
-        /// `grid_outlines`).
+        /// Layer name (`surface`, `rupture`, `hypocentre`, `isochrones`, `towns`, `stations`,
+        /// `lakes`, `coast`, `rivers`, `roads`, `basins`, `grid_outlines`, ...).
         name: String,
         /// `on` or `off`.
         state: String,
@@ -137,10 +135,10 @@ pub enum Verb {
         /// Decades shown below vmax.
         #[arg(long)]
         decades: Option<f64>,
-        /// WP-TOPO: hill-shading strength of the relief, 0..1.
+        /// Hill-shading strength of the relief, 0..1.
         #[arg(long)]
         relief_shading: Option<f32>,
-        /// WP-CTX2: context label density, 0..2 (1 = up to 40 labels).
+        /// Context label density, 0..2 (1 = up to 40 labels).
         #[arg(long)]
         label_density: Option<f32>,
         /// What the block faces show: `wave`, `vs`, `relief` or `wave_over_vs:<opacity>`.
@@ -297,8 +295,7 @@ fn verb(c: &Client, args: &CtlArgs) -> Result<(), Fail> {
             }
             if *no_overlays {
                 body["overlays"] = json!({
-                    "colour_bar": false, "compass": false, "time": false,
-                    "labels": false, "picks": false
+                    "colour_bar": false, "compass": false, "time": false, "labels": false
                 });
             }
             let resp = c.post("/screenshot", &body)?;
@@ -418,7 +415,7 @@ fn verb(c: &Client, args: &CtlArgs) -> Result<(), Fail> {
 }
 
 /// Runs one verb.
-pub fn run(args: CtlArgs) -> ExitCode {
+pub(crate) fn run(args: CtlArgs) -> ExitCode {
     let res = connect(&args).and_then(|c| verb(&c, &args));
     match res {
         Ok(()) => ExitCode::SUCCESS,

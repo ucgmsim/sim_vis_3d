@@ -11,7 +11,7 @@
   "companding": {
     "bits": 8,
     "decades": 4,
-    "decades_doc": "Decades below vref of the noise-aware floor (DESIGN.md §30.3). The floor is ``max(vref 10^-DECADES, input_tolerance)``, so no codes are spent below the ``.ssi``'s own compression noise; the result is ``log10(vref / floor)``, at most `DECADES` (exactly `DECADES`, an integer-valued float, when the tolerance is at or below vref 10^-DECADES).",
+    "decades_doc": "Decades below vref of the noise-aware floor. The floor is ``max(vref 10^-DECADES, input_tolerance)``, so no codes are spent below the ``.ssi``'s own compression noise; the result is ``log10(vref / floor)``, at most `DECADES` (exactly `DECADES`, an integer-valued float, when the tolerance is at or below vref 10^-DECADES).",
     "doc": "Turn magnitudes into 8-bit log codes (the one definition). With ``lo = log10(vref) - decades`` and ``span = decades + log10(vclip / vref)``, a value v has ``x = (log10 v - lo) / span`` and code ``q = 0`` if not ``x > 0`` (v at or below the floor ``vref 10^-decades``, zero, negative or NaN), else ``q = 1 + rint(min(x, 1) (2^BITS - 2))``: codes 1..255 span floor..vclip logarithmically, values above vclip (and +inf) get 255. ``rint`` rounds half to even. Arithmetic is binary64 (``log10`` from NumPy).",
     "formula": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)",
     "kind": "log",
@@ -22,15 +22,8 @@
     "always": "Always present.",
     "context": "Present if and only if the /context group exists (geographic context was added). Line-kind datasets are optional per kind, but a kind present has all six.",
     "curvilinear": "Present if and only if the root attribute curvilinear is true.",
-    "material_codes": "Present if and only if /material/surface_vs_code exists (a code-material store, DESIGN.md §31).",
-    "material_codes_multi_grid": "material_codes and multi_grid.",
-    "material_codes_single_grid": "material_codes and single_grid.",
-    "material_float": "Present if and only if the /material group exists (prepare found the volimages) and /material/surface_vs_code does not (a float-material store, written before DESIGN.md §31).",
-    "material_vs": "Present if and only if /material/vs exists.",
-    "multi_grid": "Present if and only if the root attribute grid_count exists (a multi-grid store, format 3, DESIGN.md §32); per grid as the grid field's domain says.",
-    "rupture": "Present if and only if the /rupture group exists (a fields file was given to prepare).",
-    "single_grid": "Present if and only if the root attribute grid_count is absent (a single-grid store).",
-    "slab_single_grid": "single_grid and the root attribute level0_nk exists (a level-0 slab, DESIGN.md §32.3)."
+    "material_codes": "Present if and only if /material/surface_vs_code exists (prepare found the Vs volimages).",
+    "rupture": "Present if and only if the /rupture group exists (a fields file was given to prepare)."
   },
   "datasets": [
     {
@@ -64,7 +57,6 @@
       ],
       "template": "/time/frame_s",
       "units": "s",
-      "units_values": null,
       "when": "always"
     },
     {
@@ -84,7 +76,7 @@
           "constraint": {
             "rule": "codec"
           },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`).",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -130,7 +122,7 @@
           "constraint": {
             "exclusive_min": 0
           },
-          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`), or a forced value; the same on every coded dataset.",
+          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`); the same on every coded dataset.",
           "fields": {},
           "name": "decades",
           "required": true,
@@ -162,18 +154,6 @@
           "units": null
         },
         {
-          "constant": "ATTR_PREDICTOR",
-          "constraint": {
-            "enum": "predictors"
-          },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
-          "fields": {},
-          "name": "predictor",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
           "constant": "ATTR_FACTORS",
           "constraint": {
             "min": 1
@@ -190,192 +170,10 @@
           "constraint": {
             "enum": "code_steps"
           },
-          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "doc": "Coded-dataset attribute: the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
           "fields": {},
           "name": "code_step",
-          "required": false,
-          "type": "int",
-          "units": null
-        }
-      ],
-      "class": "volume",
-      "codec": "zstd",
-      "constant": "VOLUME",
-      "doc": "Dataset ``(nt, ni_L, nj_L, nkv_L)`` u1, coded: the field at pyramid level L, every level at full depth (``nkv_L = nk_L``) except level 0 of a store with a shallow slab (`ATTR_LEVEL0_NK`), which holds layers k < level0_nk only. With time_aggregate ``max`` frame n is the per-node maximum over its window of SW4 frames, taken on the ``.ssi``'s nodes before the decimation and the pyramid.",
-      "dtype": "|u1",
-      "fields": {
-        "field": {
-          "enum": "fields",
-          "kind": "enum",
-          "required": "all"
-        },
-        "level": {
-          "kind": "range",
-          "start": "volume_finest_level",
-          "stop": "levels",
-          "with_level0": "level0_nk"
-        }
-      },
-      "shape": [
-        "nt",
-        "ni_L",
-        "nj_L",
-        "nkv_L"
-      ],
-      "shape_terms": [
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nt"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "ni_L"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nj_L"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nkv_L"
-        }
-      ],
-      "template": "/vol{level}/{field}",
-      "units": "m/s",
-      "units_values": null,
-      "when": "single_grid"
-    },
-    {
-      "attrs": [
-        {
-          "constant": "ATTR_UNITS",
-          "constraint": null,
-          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
-          "fields": {},
-          "name": "units",
           "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_CODEC",
-          "constraint": {
-            "rule": "codec"
-          },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
-          "fields": {},
-          "name": "codec",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_COMPANDING",
-          "constraint": {
-            "equals": "log"
-          },
-          "doc": "Coded-dataset attribute: `COMPANDING_LOG` (str).",
-          "fields": {},
-          "name": "companding",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_VREF",
-          "constraint": {
-            "exclusive_min": 0
-          },
-          "doc": "Coded-dataset attribute: companding vref (m/s, float).",
-          "fields": {},
-          "name": "vref",
-          "required": true,
-          "type": "float",
-          "units": "m/s"
-        },
-        {
-          "constant": "ATTR_VCLIP",
-          "constraint": null,
-          "doc": "Coded-dataset attribute: companding vclip (m/s, float).",
-          "fields": {},
-          "name": "vclip",
-          "required": true,
-          "type": "float",
-          "units": "m/s"
-        },
-        {
-          "constant": "ATTR_DECADES",
-          "constraint": {
-            "exclusive_min": 0
-          },
-          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`), or a forced value; the same on every coded dataset.",
-          "fields": {},
-          "name": "decades",
-          "required": true,
-          "type": "float",
-          "units": "1"
-        },
-        {
-          "constant": "ATTR_BITS",
-          "constraint": {
-            "equals": 8
-          },
-          "doc": "Coded-dataset attribute: `BITS` (int).",
-          "fields": {},
-          "name": "bits",
-          "required": true,
-          "type": "int",
-          "units": null
-        },
-        {
-          "constant": "ATTR_FORMULA",
-          "constraint": {
-            "equals": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)"
-          },
-          "doc": "Coded-dataset attribute: `COMPANDING_FORMULA` (str).",
-          "fields": {},
-          "name": "formula",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_PREDICTOR",
-          "constraint": {
-            "enum": "predictors"
-          },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
-          "fields": {},
-          "name": "predictor",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_FACTORS",
-          "constraint": {
-            "min": 1
-          },
-          "doc": "Coded-dataset attribute: cumulative per-axis factors (fi, fj, fk) of the dataset's level relative to level 0 (int[3]; fk = 1 for surfaces and peaks).",
-          "fields": {},
-          "name": "factors",
-          "required": true,
-          "type": "int[3]",
-          "units": null
-        },
-        {
-          "constant": "ATTR_CODE_STEP",
-          "constraint": {
-            "enum": "code_steps"
-          },
-          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
-          "fields": {},
-          "name": "code_step",
-          "required": false,
           "type": "int",
           "units": null
         }
@@ -421,7 +219,6 @@
       ],
       "template": "/surface{level}/{field}",
       "units": "m/s",
-      "units_values": null,
       "when": "always"
     },
     {
@@ -441,7 +238,7 @@
           "constraint": {
             "rule": "codec"
           },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`).",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -487,7 +284,7 @@
           "constraint": {
             "exclusive_min": 0
           },
-          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`), or a forced value; the same on every coded dataset.",
+          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`); the same on every coded dataset.",
           "fields": {},
           "name": "decades",
           "required": true,
@@ -519,18 +316,6 @@
           "units": null
         },
         {
-          "constant": "ATTR_PREDICTOR",
-          "constraint": {
-            "enum": "predictors"
-          },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
-          "fields": {},
-          "name": "predictor",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
           "constant": "ATTR_FACTORS",
           "constraint": {
             "min": 1
@@ -547,180 +332,10 @@
           "constraint": {
             "enum": "code_steps"
           },
-          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "doc": "Coded-dataset attribute: the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
           "fields": {},
           "name": "code_step",
-          "required": false,
-          "type": "int",
-          "units": null
-        }
-      ],
-      "class": "peak",
-      "codec": "zstd",
-      "constant": "PEAK",
-      "doc": "Dataset ``(ni_N, nj_N, nk_N)`` u1, coded: per-node maximum over all SW4 frames of the field at the volume's finest level N (`ATTR_VOLUME_FINEST_LEVEL`, level 0 when absent), the block mean of the level-0 peaks with level N's factors.",
-      "dtype": "|u1",
-      "fields": {
-        "field": {
-          "enum": "fields",
-          "kind": "enum",
-          "required": "all"
-        }
-      },
-      "shape": [
-        "ni_N",
-        "nj_N",
-        "nk_N"
-      ],
-      "shape_terms": [
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "ni_N"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nj_N"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nk_N"
-        }
-      ],
-      "template": "/peak/{field}",
-      "units": "m/s",
-      "units_values": null,
-      "when": "single_grid"
-    },
-    {
-      "attrs": [
-        {
-          "constant": "ATTR_UNITS",
-          "constraint": null,
-          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
-          "fields": {},
-          "name": "units",
           "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_CODEC",
-          "constraint": {
-            "rule": "codec"
-          },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
-          "fields": {},
-          "name": "codec",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_COMPANDING",
-          "constraint": {
-            "equals": "log"
-          },
-          "doc": "Coded-dataset attribute: `COMPANDING_LOG` (str).",
-          "fields": {},
-          "name": "companding",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_VREF",
-          "constraint": {
-            "exclusive_min": 0
-          },
-          "doc": "Coded-dataset attribute: companding vref (m/s, float).",
-          "fields": {},
-          "name": "vref",
-          "required": true,
-          "type": "float",
-          "units": "m/s"
-        },
-        {
-          "constant": "ATTR_VCLIP",
-          "constraint": null,
-          "doc": "Coded-dataset attribute: companding vclip (m/s, float).",
-          "fields": {},
-          "name": "vclip",
-          "required": true,
-          "type": "float",
-          "units": "m/s"
-        },
-        {
-          "constant": "ATTR_DECADES",
-          "constraint": {
-            "exclusive_min": 0
-          },
-          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`), or a forced value; the same on every coded dataset.",
-          "fields": {},
-          "name": "decades",
-          "required": true,
-          "type": "float",
-          "units": "1"
-        },
-        {
-          "constant": "ATTR_BITS",
-          "constraint": {
-            "equals": 8
-          },
-          "doc": "Coded-dataset attribute: `BITS` (int).",
-          "fields": {},
-          "name": "bits",
-          "required": true,
-          "type": "int",
-          "units": null
-        },
-        {
-          "constant": "ATTR_FORMULA",
-          "constraint": {
-            "equals": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)"
-          },
-          "doc": "Coded-dataset attribute: `COMPANDING_FORMULA` (str).",
-          "fields": {},
-          "name": "formula",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_PREDICTOR",
-          "constraint": {
-            "enum": "predictors"
-          },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
-          "fields": {},
-          "name": "predictor",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_FACTORS",
-          "constraint": {
-            "min": 1
-          },
-          "doc": "Coded-dataset attribute: cumulative per-axis factors (fi, fj, fk) of the dataset's level relative to level 0 (int[3]; fk = 1 for surfaces and peaks).",
-          "fields": {},
-          "name": "factors",
-          "required": true,
-          "type": "int[3]",
-          "units": null
-        },
-        {
-          "constant": "ATTR_CODE_STEP",
-          "constraint": {
-            "enum": "code_steps"
-          },
-          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
-          "fields": {},
-          "name": "code_step",
-          "required": false,
           "type": "int",
           "units": null
         }
@@ -755,7 +370,6 @@
       ],
       "template": "/peak/surface_{field}",
       "units": "m/s",
-      "units_values": null,
       "when": "always"
     },
     {
@@ -789,7 +403,6 @@
       ],
       "template": "/stats/frame_max",
       "units": "m/s",
-      "units_values": null,
       "when": "always"
     },
     {
@@ -807,7 +420,7 @@
         {
           "constant": null,
           "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "doc": "Attributes of every Vs code dataset: 1st and 99th percentile of level-0 Vs, and the code range (min, max; the same on every Vs code dataset of a store) (float, m/s).",
           "fields": {},
           "name": "p1",
           "required": true,
@@ -817,7 +430,7 @@
         {
           "constant": null,
           "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "doc": "Attributes of every Vs code dataset: 1st and 99th percentile of level-0 Vs, and the code range (min, max; the same on every Vs code dataset of a store) (float, m/s).",
           "fields": {},
           "name": "p99",
           "required": true,
@@ -827,7 +440,7 @@
         {
           "constant": null,
           "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "doc": "Attributes of every Vs code dataset: 1st and 99th percentile of level-0 Vs, and the code range (min, max; the same on every Vs code dataset of a store) (float, m/s).",
           "fields": {},
           "name": "min",
           "required": true,
@@ -837,155 +450,7 @@
         {
           "constant": null,
           "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
-          "fields": {},
-          "name": "max",
-          "required": true,
-          "type": "float",
-          "units": "{dataset}"
-        }
-      ],
-      "class": "material",
-      "codec": "gzip",
-      "constant": "MATERIAL",
-      "doc": "Dataset ``(ni, nj, nk)`` f32 gzip: a level-0 material property on the store's nodes (index space for a curvilinear run), with attributes `MATERIAL_ATTRS`.",
-      "dtype": "<f4",
-      "fields": {
-        "name": {
-          "enum": "material_names",
-          "kind": "enum",
-          "required": "all"
-        }
-      },
-      "shape": [
-        "ni",
-        "nj",
-        "nk"
-      ],
-      "shape_terms": [
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "ni"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nj"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nk"
-        }
-      ],
-      "template": "/material/{name}",
-      "units": "{name}",
-      "units_values": {
-        "rho": "kg/m^3",
-        "vp": "m/s",
-        "vs": "m/s"
-      },
-      "when": "material_float"
-    },
-    {
-      "attrs": [
-        {
-          "constant": "ATTR_UNITS",
-          "constraint": null,
-          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
-          "fields": {},
-          "name": "units",
-          "required": true,
-          "type": "str",
-          "units": null
-        }
-      ],
-      "class": "material_level",
-      "codec": "gzip",
-      "constant": "MATERIAL_VS_LEVEL",
-      "doc": "Dataset ``(ni_L, nj_L, nk_L)`` f32 gzip, for 1 <= L < levels: the Vs pyramid with the wavefield's factors, the block mean of log10 Vs, stored as Vs (m/s). Float-material stores only (written before DESIGN.md §31).",
-      "dtype": "<f4",
-      "fields": {
-        "level": {
-          "kind": "range",
-          "start": 1,
-          "stop": "levels"
-        }
-      },
-      "shape": [
-        "ni_L",
-        "nj_L",
-        "nk_L"
-      ],
-      "shape_terms": [
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "ni_L"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nj_L"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nk_L"
-        }
-      ],
-      "template": "/material/vol{level}/vs",
-      "units": "m/s",
-      "units_values": null,
-      "when": "material_vs"
-    },
-    {
-      "attrs": [
-        {
-          "constant": "ATTR_UNITS",
-          "constraint": null,
-          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
-          "fields": {},
-          "name": "units",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": null,
-          "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
-          "fields": {},
-          "name": "p1",
-          "required": true,
-          "type": "float",
-          "units": "{dataset}"
-        },
-        {
-          "constant": null,
-          "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
-          "fields": {},
-          "name": "p99",
-          "required": true,
-          "type": "float",
-          "units": "{dataset}"
-        },
-        {
-          "constant": null,
-          "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
-          "fields": {},
-          "name": "min",
-          "required": true,
-          "type": "float",
-          "units": "{dataset}"
-        },
-        {
-          "constant": null,
-          "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "doc": "Attributes of every Vs code dataset: 1st and 99th percentile of level-0 Vs, and the code range (min, max; the same on every Vs code dataset of a store) (float, m/s).",
           "fields": {},
           "name": "max",
           "required": true,
@@ -1007,125 +472,10 @@
           "constraint": {
             "rule": "codec"
           },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`).",
           "fields": {},
           "name": "codec",
-          "required": false,
-          "type": "str",
-          "units": null
-        }
-      ],
-      "class": "material_code",
-      "codec": "zstd",
-      "constant": "MATERIAL_VS_CODE",
-      "doc": "Dataset ``(ni_L, nj_L, nkv_L)`` u1 zstd, chunked like the volume (`PEAK_CHUNK`), for N <= L < levels (N = `ATTR_VOLUME_FINEST_LEVEL`) and for level 0 over the slab layers k < level0_nk of a slab store (`ATTR_LEVEL0_NK`): the Vs pyramid (block mean of log10 Vs with the wavefield's factors) as `vs_encode` codes, with attributes `MATERIAL_ATTRS` (min and max are the code range, the same on every Vs code dataset; p1 and p99 are over the level-0 nodes) and `ATTR_VP_MAX`. Code-material stores (DESIGN.md §31) hold these instead of `MATERIAL` and `MATERIAL_VS_LEVEL`.",
-      "dtype": "|u1",
-      "fields": {
-        "level": {
-          "kind": "range",
-          "start": "volume_finest_level",
-          "stop": "levels",
-          "with_level0": "level0_nk"
-        }
-      },
-      "shape": [
-        "ni_L",
-        "nj_L",
-        "nkv_L"
-      ],
-      "shape_terms": [
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "ni_L"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nj_L"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nkv_L"
-        }
-      ],
-      "template": "/material/vol{level}/vs_code",
-      "units": "m/s",
-      "units_values": null,
-      "when": "material_codes_single_grid"
-    },
-    {
-      "attrs": [
-        {
-          "constant": "ATTR_UNITS",
-          "constraint": null,
-          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
-          "fields": {},
-          "name": "units",
           "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": null,
-          "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
-          "fields": {},
-          "name": "p1",
-          "required": true,
-          "type": "float",
-          "units": "{dataset}"
-        },
-        {
-          "constant": null,
-          "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
-          "fields": {},
-          "name": "p99",
-          "required": true,
-          "type": "float",
-          "units": "{dataset}"
-        },
-        {
-          "constant": null,
-          "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
-          "fields": {},
-          "name": "min",
-          "required": true,
-          "type": "float",
-          "units": "{dataset}"
-        },
-        {
-          "constant": null,
-          "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
-          "fields": {},
-          "name": "max",
-          "required": true,
-          "type": "float",
-          "units": "{dataset}"
-        },
-        {
-          "constant": "ATTR_VP_MAX",
-          "constraint": null,
-          "doc": "Attribute of the Vs code datasets: the maximum P-wave speed over level-0 nodes (m/s, float; NaN without a P volimage). Vp itself is not stored.",
-          "fields": {},
-          "name": "vp_max",
-          "required": true,
-          "type": "float",
-          "units": "m/s"
-        },
-        {
-          "constant": "ATTR_CODEC",
-          "constraint": {
-            "rule": "codec"
-          },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
-          "fields": {},
-          "name": "codec",
-          "required": false,
           "type": "str",
           "units": null
         }
@@ -1133,7 +483,7 @@
       "class": "material_code",
       "codec": "zstd",
       "constant": "MATERIAL_VS_SURFACE_CODE",
-      "doc": "Dataset ``(ni, nj)`` u1 zstd, chunked `SURFACE_PEAK_CHUNK`: level-0 Vs on the free surface (k = 0) as `vs_encode` codes, with the attributes of `MATERIAL_VS_CODE`, so the top face stays at full resolution.",
+      "doc": "Dataset ``(ni, nj)`` u1 zstd, chunked `SURFACE_PEAK_CHUNK`: level-0 Vs on the free surface (k = 0) as `vs_encode` codes, with the attributes of `GRIDS_MATERIAL_VS_CODE`, so the top face stays at full resolution.",
       "dtype": "|u1",
       "fields": {},
       "shape": [
@@ -1154,7 +504,6 @@
       ],
       "template": "/material/surface_vs_code",
       "units": "m/s",
-      "units_values": null,
       "when": "material_codes"
     },
     {
@@ -1194,7 +543,6 @@
       ],
       "template": "/grid/surface_elevation_m",
       "units": "m",
-      "units_values": null,
       "when": "curvilinear"
     },
     {
@@ -1228,7 +576,6 @@
       ],
       "template": "/grid/layer_depth_m",
       "units": "m",
-      "units_values": null,
       "when": "curvilinear"
     },
     {
@@ -1262,7 +609,6 @@
       ],
       "template": "/grid/layer_weight",
       "units": "1",
-      "units_values": null,
       "when": "curvilinear"
     },
     {
@@ -1282,7 +628,7 @@
           "constraint": {
             "rule": "codec"
           },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`).",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -1328,7 +674,7 @@
           "constraint": {
             "exclusive_min": 0
           },
-          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`), or a forced value; the same on every coded dataset.",
+          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`); the same on every coded dataset.",
           "fields": {},
           "name": "decades",
           "required": true,
@@ -1360,18 +706,6 @@
           "units": null
         },
         {
-          "constant": "ATTR_PREDICTOR",
-          "constraint": {
-            "enum": "predictors"
-          },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
-          "fields": {},
-          "name": "predictor",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
           "constant": "ATTR_FACTORS",
           "constraint": {
             "min": 1
@@ -1388,180 +722,10 @@
           "constraint": {
             "enum": "code_steps"
           },
-          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "doc": "Coded-dataset attribute: the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
           "fields": {},
           "name": "code_step",
-          "required": false,
-          "type": "int",
-          "units": null
-        }
-      ],
-      "class": "peak_level0",
-      "codec": "zstd",
-      "constant": "PEAK_LEVEL0",
-      "doc": "Dataset ``(ni, nj, nk_slab)`` u1, coded, slab stores only (`ATTR_LEVEL0_NK`, nk_slab = level0_nk): the level-0 per-node peaks of the slab layers k < nk_slab (factors (1, 1, 1)); `PEAK` keeps the whole grid at level N.",
-      "dtype": "|u1",
-      "fields": {
-        "field": {
-          "enum": "fields",
-          "kind": "enum",
-          "required": "all"
-        }
-      },
-      "shape": [
-        "ni",
-        "nj",
-        "nk_slab"
-      ],
-      "shape_terms": [
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "ni"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nj"
-        },
-        {
-          "factor": 1,
-          "offset": 0,
-          "symbol": "nk_slab"
-        }
-      ],
-      "template": "/peak/{field}_level0",
-      "units": "m/s",
-      "units_values": null,
-      "when": "slab_single_grid"
-    },
-    {
-      "attrs": [
-        {
-          "constant": "ATTR_UNITS",
-          "constraint": null,
-          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
-          "fields": {},
-          "name": "units",
           "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_CODEC",
-          "constraint": {
-            "rule": "codec"
-          },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
-          "fields": {},
-          "name": "codec",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_COMPANDING",
-          "constraint": {
-            "equals": "log"
-          },
-          "doc": "Coded-dataset attribute: `COMPANDING_LOG` (str).",
-          "fields": {},
-          "name": "companding",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_VREF",
-          "constraint": {
-            "exclusive_min": 0
-          },
-          "doc": "Coded-dataset attribute: companding vref (m/s, float).",
-          "fields": {},
-          "name": "vref",
-          "required": true,
-          "type": "float",
-          "units": "m/s"
-        },
-        {
-          "constant": "ATTR_VCLIP",
-          "constraint": null,
-          "doc": "Coded-dataset attribute: companding vclip (m/s, float).",
-          "fields": {},
-          "name": "vclip",
-          "required": true,
-          "type": "float",
-          "units": "m/s"
-        },
-        {
-          "constant": "ATTR_DECADES",
-          "constraint": {
-            "exclusive_min": 0
-          },
-          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`), or a forced value; the same on every coded dataset.",
-          "fields": {},
-          "name": "decades",
-          "required": true,
-          "type": "float",
-          "units": "1"
-        },
-        {
-          "constant": "ATTR_BITS",
-          "constraint": {
-            "equals": 8
-          },
-          "doc": "Coded-dataset attribute: `BITS` (int).",
-          "fields": {},
-          "name": "bits",
-          "required": true,
-          "type": "int",
-          "units": null
-        },
-        {
-          "constant": "ATTR_FORMULA",
-          "constraint": {
-            "equals": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)"
-          },
-          "doc": "Coded-dataset attribute: `COMPANDING_FORMULA` (str).",
-          "fields": {},
-          "name": "formula",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_PREDICTOR",
-          "constraint": {
-            "enum": "predictors"
-          },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
-          "fields": {},
-          "name": "predictor",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
-          "constant": "ATTR_FACTORS",
-          "constraint": {
-            "min": 1
-          },
-          "doc": "Coded-dataset attribute: cumulative per-axis factors (fi, fj, fk) of the dataset's level relative to level 0 (int[3]; fk = 1 for surfaces and peaks).",
-          "fields": {},
-          "name": "factors",
-          "required": true,
-          "type": "int[3]",
-          "units": null
-        },
-        {
-          "constant": "ATTR_CODE_STEP",
-          "constraint": {
-            "enum": "code_steps"
-          },
-          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
-          "fields": {},
-          "name": "code_step",
-          "required": false,
           "type": "int",
           "units": null
         }
@@ -1569,7 +733,7 @@
       "class": "volume",
       "codec": "zstd",
       "constant": "GRIDS_VOLUME",
-      "doc": "Dataset ``(nt, ni_L, nj_L, nkv_L)`` u1 of one grid: as `VOLUME`, with the grid's own levels ``volume_finest_level <= L < levels`` and level 0 over its slab when the group has `ATTR_LEVEL0_NK` (group attributes).",
+      "doc": "Dataset ``(nt, ni_L, nj_L, nkv_L)`` u1, coded: one grid's field at pyramid level L, for the grid's levels ``volume_finest_level <= L < levels`` at full depth, and level 0 over its slab layers k < level0_nk when the group has `ATTR_LEVEL0_NK`. With time_aggregate ``max`` frame n is the per-node maximum over its window of SW4 frames, taken on the ``.ssi``'s nodes before the decimation and the pyramid.",
       "dtype": "|u1",
       "fields": {
         "field": {
@@ -1620,8 +784,7 @@
       ],
       "template": "/grids/{grid}/vol{level}/{field}",
       "units": "m/s",
-      "units_values": null,
-      "when": "multi_grid"
+      "when": "always"
     },
     {
       "attrs": [
@@ -1640,7 +803,7 @@
           "constraint": {
             "rule": "codec"
           },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`).",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -1686,7 +849,7 @@
           "constraint": {
             "exclusive_min": 0
           },
-          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`), or a forced value; the same on every coded dataset.",
+          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`); the same on every coded dataset.",
           "fields": {},
           "name": "decades",
           "required": true,
@@ -1718,18 +881,6 @@
           "units": null
         },
         {
-          "constant": "ATTR_PREDICTOR",
-          "constraint": {
-            "enum": "predictors"
-          },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
-          "fields": {},
-          "name": "predictor",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
           "constant": "ATTR_FACTORS",
           "constraint": {
             "min": 1
@@ -1746,10 +897,10 @@
           "constraint": {
             "enum": "code_steps"
           },
-          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "doc": "Coded-dataset attribute: the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
           "fields": {},
           "name": "code_step",
-          "required": false,
+          "required": true,
           "type": "int",
           "units": null
         }
@@ -1757,7 +908,7 @@
       "class": "peak",
       "codec": "zstd",
       "constant": "GRIDS_PEAK",
-      "doc": "Dataset ``(ni_N, nj_N, nk_N)`` u1: as `PEAK`, at the grid's own volume_finest_level.",
+      "doc": "Dataset ``(ni_gN, nj_gN, nk_gN)`` u1, coded: per-node maximum over all SW4 frames of the field at the grid's volume_finest_level N, the block mean of the level-0 peaks with level N's factors.",
       "dtype": "|u1",
       "fields": {
         "field": {
@@ -1795,8 +946,7 @@
       ],
       "template": "/grids/{grid}/peak/{field}",
       "units": "m/s",
-      "units_values": null,
-      "when": "multi_grid"
+      "when": "always"
     },
     {
       "attrs": [
@@ -1815,7 +965,7 @@
           "constraint": {
             "rule": "codec"
           },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`).",
           "fields": {},
           "name": "codec",
           "required": true,
@@ -1861,7 +1011,7 @@
           "constraint": {
             "exclusive_min": 0
           },
-          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`), or a forced value; the same on every coded dataset.",
+          "doc": "Coded-dataset attribute: effective decades below vref, log10(vref / floor) with floor = max(vref 10^-DECADES, input tolerance) (float in (0, DECADES]; `effective_decades`); the same on every coded dataset.",
           "fields": {},
           "name": "decades",
           "required": true,
@@ -1893,18 +1043,6 @@
           "units": null
         },
         {
-          "constant": "ATTR_PREDICTOR",
-          "constraint": {
-            "enum": "predictors"
-          },
-          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE`, `PREDICTOR_NONE` or `PREDICTOR_CODEC`, always `predictor_of_codec` of the dataset's codec (str).",
-          "fields": {},
-          "name": "predictor",
-          "required": true,
-          "type": "str",
-          "units": null
-        },
-        {
           "constant": "ATTR_FACTORS",
           "constraint": {
             "min": 1
@@ -1921,10 +1059,10 @@
           "constraint": {
             "enum": "code_steps"
           },
-          "doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+          "doc": "Coded-dataset attribute: the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
           "fields": {},
           "name": "code_step",
-          "required": false,
+          "required": true,
           "type": "int",
           "units": null
         }
@@ -1932,7 +1070,7 @@
       "class": "peak_level0",
       "codec": "zstd",
       "constant": "GRIDS_PEAK_LEVEL0",
-      "doc": "Dataset ``(ni_g, nj_g, nk_slab_g)`` u1: as `PEAK_LEVEL0`, for a grid whose group has `ATTR_LEVEL0_NK`.",
+      "doc": "Dataset ``(ni_g, nj_g, nk_slab_g)`` u1, coded, for a grid whose group has `ATTR_LEVEL0_NK`: the level-0 per-node peaks of the slab layers (factors (1, 1, 1)); `GRIDS_PEAK` keeps the whole grid at level N.",
       "dtype": "|u1",
       "fields": {
         "field": {
@@ -1971,8 +1109,7 @@
       ],
       "template": "/grids/{grid}/peak/{field}_level0",
       "units": "m/s",
-      "units_values": null,
-      "when": "multi_grid"
+      "when": "always"
     },
     {
       "attrs": [
@@ -1989,7 +1126,7 @@
         {
           "constant": null,
           "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "doc": "Attributes of every Vs code dataset: 1st and 99th percentile of level-0 Vs, and the code range (min, max; the same on every Vs code dataset of a store) (float, m/s).",
           "fields": {},
           "name": "p1",
           "required": true,
@@ -1999,7 +1136,7 @@
         {
           "constant": null,
           "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "doc": "Attributes of every Vs code dataset: 1st and 99th percentile of level-0 Vs, and the code range (min, max; the same on every Vs code dataset of a store) (float, m/s).",
           "fields": {},
           "name": "p99",
           "required": true,
@@ -2009,7 +1146,7 @@
         {
           "constant": null,
           "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "doc": "Attributes of every Vs code dataset: 1st and 99th percentile of level-0 Vs, and the code range (min, max; the same on every Vs code dataset of a store) (float, m/s).",
           "fields": {},
           "name": "min",
           "required": true,
@@ -2019,7 +1156,7 @@
         {
           "constant": null,
           "constraint": null,
-          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "doc": "Attributes of every Vs code dataset: 1st and 99th percentile of level-0 Vs, and the code range (min, max; the same on every Vs code dataset of a store) (float, m/s).",
           "fields": {},
           "name": "max",
           "required": true,
@@ -2041,10 +1178,10 @@
           "constraint": {
             "rule": "codec"
           },
-          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`). A Vs-code dataset without it is `CODEC_ZSTD`.",
+          "doc": "Coded-dataset (and Vs-code) attribute: the byte pipeline (str), a ``+``-separated list of `CODEC_STAGES` ending in `CODEC_ENTROPY` (`parse_codec`).",
           "fields": {},
           "name": "codec",
-          "required": false,
+          "required": true,
           "type": "str",
           "units": null
         }
@@ -2052,7 +1189,7 @@
       "class": "material_code",
       "codec": "zstd",
       "constant": "GRIDS_MATERIAL_VS_CODE",
-      "doc": "Dataset ``(ni_L, nj_L, nk_L)`` u1: as `MATERIAL_VS_CODE`, for one grid. Every grid and `MATERIAL_VS_SURFACE_CODE` share one code range (min, max), so Vs colours agree across grids.",
+      "doc": "Dataset ``(ni_L, nj_L, nkv_L)`` u1 zstd, chunked like the volume (`PEAK_CHUNK`), for the levels the grid's volume has (slab included): the Vs pyramid (block mean of log10 Vs with the wavefield's factors) as `vs_encode` codes, with attributes `MATERIAL_ATTRS`, `ATTR_VP_MAX`, `ATTR_FORMULA` and `ATTR_CODEC`. Every grid and `MATERIAL_VS_SURFACE_CODE` share one code range, so Vs colours agree across grids.",
       "dtype": "|u1",
       "fields": {
         "grid": {
@@ -2092,8 +1229,7 @@
       ],
       "template": "/grids/{grid}/material/vol{level}/vs_code",
       "units": "m/s",
-      "units_values": null,
-      "when": "material_codes_multi_grid"
+      "when": "material_codes"
     },
     {
       "attrs": [
@@ -2133,8 +1269,7 @@
       ],
       "template": "/grids/{grid}/grid/layer_depth_m",
       "units": "m",
-      "units_values": null,
-      "when": "multi_grid"
+      "when": "always"
     },
     {
       "attrs": [
@@ -2174,8 +1309,7 @@
       ],
       "template": "/grids/{grid}/grid/layer_weight",
       "units": "1",
-      "units_values": null,
-      "when": "multi_grid"
+      "when": "always"
     },
     {
       "attrs": [
@@ -2221,8 +1355,7 @@
       ],
       "template": "/grids/{grid}/grid/surface_elevation_m",
       "units": "m",
-      "units_values": null,
-      "when": "multi_grid"
+      "when": "always"
     },
     {
       "attrs": [
@@ -2263,7 +1396,6 @@
       ],
       "template": "/display/lut/{name}",
       "units": "1",
-      "units_values": null,
       "when": "always"
     },
     {
@@ -2306,7 +1438,6 @@
       ],
       "template": "/rupture/segments/{segment}/quad_vertices_km",
       "units": "km",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2349,7 +1480,6 @@
       ],
       "template": "/rupture/segments/{segment}/triangles",
       "units": "1",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2392,7 +1522,6 @@
       ],
       "template": "/rupture/segments/{segment}/cell_ij",
       "units": "1",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2437,7 +1566,6 @@
       ],
       "template": "/rupture/segments/{segment}/slip_m",
       "units": "m",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2476,7 +1604,6 @@
       ],
       "template": "/rupture/segments/{segment}/final_slip_m",
       "units": "m",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2515,7 +1642,6 @@
       ],
       "template": "/rupture/segments/{segment}/onset_s",
       "units": "s",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2549,7 +1675,6 @@
       ],
       "template": "/rupture/slip_time_s",
       "units": "s",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2583,7 +1708,6 @@
       ],
       "template": "/rupture/moment_rate/time_s",
       "units": "s",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2602,17 +1726,9 @@
       "class": "rupture",
       "codec": "gzip",
       "constant": "MOMENT_RATE",
-      "doc": "Dataset ``(nm,)`` f64, N m/s: one `MOMENT_RATE_CURVES` curve.",
+      "doc": "Dataset ``(nm,)`` f64, N m/s: the source's moment rate as SW4 applies it: SW4-model rigidity with SW4's prefilter. Without SW4 rigidity (no material) it uses the generator's rigidity; without a prefilter it is unfiltered.",
       "dtype": "<f8",
-      "fields": {
-        "curve": {
-          "enum": "moment_rate_curves",
-          "kind": "enum",
-          "required": [
-            "generator"
-          ]
-        }
-      },
+      "fields": {},
       "shape": [
         "nm"
       ],
@@ -2623,9 +1739,8 @@
           "symbol": "nm"
         }
       ],
-      "template": "/rupture/moment_rate/{curve}",
+      "template": "/rupture/moment_rate/sw4_mu_prefiltered",
       "units": "N m/s",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2664,7 +1779,6 @@
       ],
       "template": "/rupture/isochrones/{segment}/level_s",
       "units": "s",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2707,7 +1821,6 @@
       ],
       "template": "/rupture/isochrones/{segment}/polylines",
       "units": "km",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2746,7 +1859,6 @@
       ],
       "template": "/rupture/isochrones/{segment}/offsets",
       "units": "1",
-      "units_values": null,
       "when": "rupture"
     },
     {
@@ -2784,7 +1896,6 @@
       ],
       "template": "/context/places/xy_km",
       "units": "km",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -2818,7 +1929,6 @@
       ],
       "template": "/context/places/elevation_m",
       "units": "m",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -2852,7 +1962,6 @@
       ],
       "template": "/context/places/kind",
       "units": "1",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -2886,7 +1995,6 @@
       ],
       "template": "/context/places/rank",
       "units": "1",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -2920,7 +2028,6 @@
       ],
       "template": "/context/places/source",
       "units": "1",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -2954,7 +2061,6 @@
       ],
       "template": "/context/places/name_offsets",
       "units": "B",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -2988,7 +2094,6 @@
       ],
       "template": "/context/places/name_utf8",
       "units": "1",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -3032,7 +2137,6 @@
       ],
       "template": "/context/lines/{line_kind}/vertices_km",
       "units": "km",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -3072,7 +2176,6 @@
       ],
       "template": "/context/lines/{line_kind}/offsets",
       "units": "1",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -3112,7 +2215,6 @@
       ],
       "template": "/context/lines/{line_kind}/closed",
       "units": "1",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -3152,7 +2254,6 @@
       ],
       "template": "/context/lines/{line_kind}/source",
       "units": "1",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -3192,7 +2293,6 @@
       ],
       "template": "/context/lines/{line_kind}/name_offsets",
       "units": "B",
-      "units_values": null,
       "when": "context"
     },
     {
@@ -3232,7 +2332,6 @@
       ],
       "template": "/context/lines/{line_kind}/name_utf8",
       "units": "1",
-      "units_values": null,
       "when": "context"
     }
   ],
@@ -3240,9 +2339,9 @@
     "attr_types": "The attribute type vocabulary and how each is stored in HDF5.",
     "companding": "The log companding of every coded dataset: decades, bits, formula, and how vref and vclip are chosen.",
     "conditions": "Presence conditions used by 'when'.",
-    "datasets": "Every dataset template: format.py constant, class, fields and their domains, presence ('when'), dtype (NumPy string), units (a string, or '{field}' with units_values giving the unit per field value), symbolic shape and its parsed shape_terms (const, or factor x symbol + offset), codec, attributes, doc.",
+    "datasets": "Every dataset template: format.py constant, class, fields and their domains, presence ('when'), dtype (NumPy string), units, symbolic shape and its parsed shape_terms (const, or factor x symbol + offset), codec, attributes, doc.",
     "dimensions": "Dimension symbols of dataset shapes: scope (file, level, segment, line_kind, grid, grid_level) and source (dataset_length of a template filled with the same fields; root_attr element; level_of a level-0 symbol, ceil(n / f) with the level's factor along axis, optionally the layout key at level 0; free, bound by first use).",
-    "enums": "Closed sets of names: fields, stored display kinds, LUT names, moment-rate curves, statistics, materials, predictors.",
+    "enums": "Closed sets of names: fields, stored display kinds, LUT names, statistics, material attributes, codecs.",
     "file": "File-level conventions: suffix, h5py libver, byte order, world frame string, name of the units attribute, wavefield axis order, groups created with track_order.",
     "format_version": "The store format version this schema describes (root attribute format_version of the stores prepare writes).",
     "generated_from": "Python modules this file is generated from; edit those, never this file.",
@@ -3250,8 +2349,8 @@
     "groups": "format.py constants naming groups, by constant name: their path templates.",
     "invariants": "Rules beyond names, types and shapes, by id.",
     "keys": "Attribute-name templates of the statistics and display groups.",
-    "layout": "Physical layout: codecs, chunk rules and predictor of each coded class, chunk tables.",
-    "pyramid": "The pyramid rule: per-axis halving while the axis keeps min_extent nodes, up to the first level with at most max_values nodes (the store's layout records the bound it used); a grid below the top of a multi-grid store also halves until its volume_finest_level exists (DESIGN.md §33.3).",
+    "layout": "Physical layout: codecs, chunk rules of each coded class, chunk tables.",
+    "pyramid": "The pyramid rule: per-axis halving while the axis keeps min_extent nodes, up to the first level with at most max_values nodes (the store's layout records the bound it used); a grid below the top also halves until its volume_finest_level exists.",
     "readers_accept": "Store format versions a reader built from this schema accepts; refuse any other.",
     "root_attrs": "Root attributes: name, format.py constant, type, required, units (null for non-float), constraint, doc.",
     "schema_version": "Version of this JSON's structure; independent of format_version.",
@@ -3309,15 +2408,6 @@
         "level_of": "ni"
       }
     },
-    "ni_N": {
-      "doc": "Nodes along SW4 x at the volume's finest level N.",
-      "scope": "file",
-      "source": {
-        "axis": 0,
-        "level_attr": "volume_finest_level",
-        "level_of": "ni"
-      }
-    },
     "ni_g": {
       "doc": "Level-0 nodes of a grid along SW4 x (its shape attribute).",
       "scope": "grid",
@@ -3362,15 +2452,6 @@
         "level_of": "nj"
       }
     },
-    "nj_N": {
-      "doc": "Nodes along SW4 y at the volume's finest level N.",
-      "scope": "file",
-      "source": {
-        "axis": 1,
-        "level_attr": "volume_finest_level",
-        "level_of": "nj"
-      }
-    },
     "nj_g": {
       "doc": "Level-0 nodes of a grid along SW4 y (its shape attribute).",
       "scope": "grid",
@@ -3407,23 +2488,6 @@
         "root_attr": "shape"
       }
     },
-    "nk_L": {
-      "doc": "Level-L nodes along SW4 z, ceil(nk / fk_L).",
-      "scope": "level",
-      "source": {
-        "axis": 2,
-        "level_of": "nk"
-      }
-    },
-    "nk_N": {
-      "doc": "Nodes along SW4 z at the volume's finest level N (full depth).",
-      "scope": "file",
-      "source": {
-        "axis": 2,
-        "level_attr": "volume_finest_level",
-        "level_of": "nk"
-      }
-    },
     "nk_g": {
       "doc": "Level-0 nodes of a grid along SW4 z (its shape attribute).",
       "scope": "grid",
@@ -3443,28 +2507,12 @@
         "level_of": "nk_g"
       }
     },
-    "nk_slab": {
-      "doc": "Level-0 slab layers (root attribute level0_nk).",
-      "scope": "file",
-      "source": {
-        "root_attr": "level0_nk"
-      }
-    },
     "nk_slab_g": {
       "doc": "Level-0 slab layers of a grid (its level0_nk).",
       "scope": "grid",
       "source": {
         "group_attr": "level0_nk",
         "of": "/grids/{grid}"
-      }
-    },
-    "nkv_L": {
-      "doc": "k extent of /vol{L}: nk_L, except the layout's level0_nk at level 0.",
-      "scope": "level",
-      "source": {
-        "axis": 2,
-        "level0_layout_key": "level0_nk",
-        "level_of": "nk"
       }
     },
     "nkv_gL": {
@@ -3527,8 +2575,7 @@
     ],
     "code_steps": [
       1,
-      3,
-      5
+      3
     ],
     "codec_stages": [
       "kdiff",
@@ -3537,8 +2584,6 @@
       "lorenzo2"
     ],
     "codecs": [
-      "kdiff+zstd",
-      "zstd",
       "idiff+jdiff+zstd",
       "kdiff+idiff+zstd",
       "lorenzo2+zstd"
@@ -3566,7 +2611,6 @@
       "mag"
     ],
     "lut_names": [
-      "diverging",
       "magnitude",
       "vs",
       "slip"
@@ -3576,21 +2620,6 @@
       "p99",
       "min",
       "max"
-    ],
-    "material_names": [
-      "vs",
-      "vp",
-      "rho"
-    ],
-    "moment_rate_curves": [
-      "sw4_mu_prefiltered",
-      "sw4_mu",
-      "generator"
-    ],
-    "predictors": [
-      "k_difference",
-      "none",
-      "codec"
     ],
     "stats_measures": [
       "mag"
@@ -3753,7 +2782,7 @@
           "constraint": {
             "exclusive_min": 0
           },
-          "doc": "Root attribute: node spacing of the ``.ssi`` (m, float), before the decimation to the finest stored spacing (DESIGN.md §29).",
+          "doc": "Root attribute: node spacing of the ``.ssi`` (m, float), before the decimation to the finest stored spacing.",
           "fields": {},
           "name": "source_h_m",
           "required": true,
@@ -3821,7 +2850,7 @@
           "constraint": {
             "rule": "volume_finest_level"
           },
-          "doc": "Optional root attribute: the finest pyramid level N stored for the volume (int, 0 <= N < levels; absent means 0, DESIGN.md §31). ``/vol{L}/mag`` exists for N <= L < levels only, `PEAK` is stored at level N and the Vs codes start at level N; the surface pyramid (``/surface{L}/mag``) and the surface peak always start at level 0.",
+          "doc": "Root and `GRIDS_GROUP` attribute: the finest pyramid level N stored for a grid's volume (int, 0 <= N < levels). The grid's ``vol{L}/mag`` exists for N <= L < levels (and level 0 over a slab, `ATTR_LEVEL0_NK`), `GRIDS_PEAK` is stored at level N and the Vs codes start at level N; the surface pyramid (``/surface{L}/mag``) and the surface peak always start at level 0.",
           "fields": {},
           "name": "volume_finest_level",
           "required": true,
@@ -3831,7 +2860,7 @@
         {
           "constant": "ATTR_LAYOUT",
           "constraint": null,
-          "doc": "Root attribute: JSON object of the physical layout (``store.layout.Layout.to_json``): preset, time_stride, time_aggregate, level0_nk (k extent of ``/vol0``, nk), pyramid_max_values, chunk shapes and codec, so a reader never infers them from the data (json).",
+          "doc": "Root attribute: JSON object of the physical layout (``store.layout.Layout.to_json``) of grid 0: preset, time_stride, time_aggregate, level0_nk (k extent of level 0: the slab layers, or nk), pyramid_max_values, chunk shapes and codec, so a reader never infers them from the data (json).",
           "fields": {},
           "name": "layout",
           "required": true,
@@ -3899,7 +2928,7 @@
           "constraint": {
             "min": 1
           },
-          "doc": "Root attribute (and `GRIDS_GROUP` attribute), slab stores only (DESIGN.md §32.3, ``prepare --slab-depth-m``): the number K0 >= 1 of level-0 layers stored for the volume (k = 0 .. K0 - 1, the layers whose depth below the free surface is at most the slab depth: SW4 z for a Cartesian grid, the per-layer mean z for a curvilinear one) when volume_finest_level N > 0 (int). Then ``/vol0/mag``, ``/material/vol0/vs_code`` and `PEAK_LEVEL0` exist with K0 layers, and levels N and coarser cover the whole grid as without a slab; the layout's ``level0_nk`` equals K0. Absent: no slab (level 0 is stored for the whole grid if N = 0, not at all otherwise). Readers use level 0 where it exists and the finest other level elsewhere.",
+          "doc": "`GRIDS_GROUP` attribute of a grid with a shallow slab (``prepare --slab-depth-m``): the number K0 >= 1 of level-0 layers stored for the volume (k = 0 .. K0 - 1, the layers whose depth below the free surface is at most the slab depth: SW4 z for a Cartesian grid, the per-layer mean z for a curvilinear one), when volume_finest_level N > 0 (int). Then the grid's ``vol0/mag``, ``material/vol0/vs_code`` and `GRIDS_PEAK_LEVEL0` exist with K0 layers, and levels N and coarser cover the whole grid; the grid's layout ``level0_nk`` equals K0. Absent: no slab. Readers use level 0 where it exists and the finest other level elsewhere.",
           "fields": {},
           "name": "level0_nk",
           "required": false,
@@ -3909,7 +2938,7 @@
         {
           "constant": "ATTR_SLAB_DEPTH_M",
           "constraint": null,
-          "doc": "Root (and `GRIDS_GROUP`) attribute, with `ATTR_LEVEL0_NK`: the depth of the deepest level-0 layer stored (m, SW4 z, mean z if curvilinear): the slab depth actually achieved, at most the requested one (float).",
+          "doc": "`GRIDS_GROUP` attribute, with `ATTR_LEVEL0_NK`: the depth of the deepest level-0 layer stored (m, SW4 z, mean z if curvilinear): the slab depth actually achieved, at most the requested one (float).",
           "fields": {},
           "name": "slab_depth_m",
           "required": false,
@@ -3989,7 +3018,7 @@
         }
       ],
       "constant": "GRIDS_GROUP",
-      "doc": "Group of one grid of a multi-grid store (`ATTR_GRID_COUNT`), ``{grid}`` = 0 (the top grid) ... grid_count - 1, increasing downwards. It carries `GRID_ATTRS` (and `STATS_KEY` statistics of the grid's level-0 peaks) and holds the grid's wavefield, peak and Vs-code pyramids at its own spacing, node counts and lateral window; chunk tables are at ``/index/grids/{grid}/...``. Stored node (i, j, k) of a grid's level 0 sits at SW4 (x, y, z) = ``origin_m + (i, j, k) h_m`` (z nominal for a curvilinear grid; level L node n at level-0 index ``f n + (f - 1) / 2`` as for the root pyramid).",
+      "doc": "Group of one grid (`ATTR_GRID_COUNT` of them), ``{grid}`` = 0 (the top grid) ... grid_count - 1, increasing downwards. It carries `GRID_ATTRS` (and `STATS_KEY` statistics of the grid's level-0 peaks) and holds the grid's wavefield, peak and Vs-code pyramids at its own spacing, node counts and lateral window; chunk tables are at ``/index/grids/{grid}/...``. Stored node (i, j, k) of a grid's level 0 sits at SW4 (x, y, z) = ``origin_m + (i, j, k) h_m`` (z nominal for a curvilinear grid; level L node n at level-0 index ``f n + (f - 1) / 2``).",
       "fields": {
         "grid": {
           "kind": "range",
@@ -3997,7 +3026,7 @@
           "stop": "grid_count"
         }
       },
-      "when": "multi_grid"
+      "when": "always"
     },
     "/rupture": {
       "attrs": [
@@ -4153,22 +3182,22 @@
     "chunk_tables": "Every coded dataset has a table at layout.chunk_table.prefix + its path, of layout.chunk_table.dtype and shape (frames, chunks per frame, 2), frames = 1 for peaks.",
     "chunks": "Coded datasets are chunked as their class's rule, clipped to the extent.",
     "codec": "Each dataset has exactly one filter: zstd at layout.codecs.zstd.level for coded datasets and Vs codes, gzip at its level otherwise (empty datasets none).",
-    "coded_attrs": "Every coded dataset has vref, vclip and decades equal to the others', 0 < decades <= companding.decades (the noise-aware floor vref x 10^-decades), vclip > vref x 10^-decades, factors equal to its level's (fk = 1 for surfaces, (1, 1, 1) for the surface peak, volume_finest_level's for the peak), a codec valid for its class's spatial rank (layout.codec_stages, no kdiff without a k axis), the predictor of that codec (layout.legacy_predictors, else 'codec') and a code step of enums.code_steps (absent means 1; the class's code_step if it has one). Vs codes have a valid codec too (absent means zstd).",
+    "coded_attrs": "Every coded dataset has vref, vclip and decades equal to the others', 0 < decades <= companding.decades (the noise-aware floor vref x 10^-decades), vclip > vref x 10^-decades, factors equal to its level's (fk = 1 for surfaces, (1, 1, 1) for the surface peak, volume_finest_level's for the peak), a codec valid for its class's spatial rank (layout.codec_stages, no kdiff without a k axis) and a code step of enums.code_steps (the class's code_step if it has one). Vs codes have a valid codec too.",
     "context_codes": "/context places kind indexes context_place_kinds; every source dataset indexes the sources list of the /context attribute sources; closed flags are 0 or 1.",
     "context_offsets": "In /context, every name_offsets and offsets array starts at 0, never decreases and ends at the length of its byte or vertex array; every name is valid UTF-8; a closed feature has at least 4 vertices and ends where it starts; each line kind present has all its datasets.",
     "frame_dt": "frame_dt_s equals time_stride x dump_interval x solver_dt_s (relative tolerance 1e-12).",
     "frame_times": "/time/frame_s[n] equals (n + 1) x time_stride x dump_interval x solver_dt_s, the time of the last SW4 frame of window n, for every n but the last; the last window may be partial, so its time is above the previous one's and at most that (relative tolerance 1e-9).",
-    "grids": "Multi-grid stores (grid_count present, format_version 3): every /grids/{grid} group's levels and layout follow the pyramid rule for its shape, 0 <= volume_finest_level < levels, h_m = source_h_m x source_factors[0]; grid 0's shape, h_m, levels, layout and volume_finest_level equal the root's; depth_top_m < depth_bottom_m and depth_top_m of grid n + 1 equals depth_bottom_m of grid n; source_k_dropped is 0 for grid 0 and 1 below; a curvilinear grid's surface_elevation names an existing (ni, nj) dataset of its shape; a grid's layout level0_nk equals its level0_nk when present, else its nk. A single-grid store has format_version 2.",
+    "grids": "Every /grids/{grid} group's levels and layout follow the pyramid rule for its shape, 0 <= volume_finest_level < levels, h_m = source_h_m x source_factors[0]; grid 0's shape, h_m, levels, layout and volume_finest_level equal the root's; depth_top_m < depth_bottom_m and depth_top_m of grid n + 1 equals depth_bottom_m of grid n; source_k_dropped is 0 for grid 0 and 1 below; a curvilinear grid's surface_elevation names an existing (ni, nj) dataset of its shape; a grid's layout level0_nk equals its level0_nk when present, else its nk.",
     "hypocentre_segment": "The /rupture attribute hypocentre_segment names a member of /rupture/segments.",
     "isochrone_offsets": "Each segment's offsets start at 0, never decrease and end at P.",
-    "layout": "The layout attribute's shape, factors, time_stride and time_aggregate agree with the root attributes; level0_nk equals the root attribute level0_nk when present (a slab), else nk; time_aggregate none has time_stride 1.",
+    "layout": "The layout attribute's shape, factors, time_stride and time_aggregate agree with the root attributes; time_aggregate none has time_stride 1.",
     "no_unexpected_datasets": "Every dataset in the file is an instance of a template of datasets, or a chunk table.",
     "pyramid_levels": "levels equals the number of levels pyramid.rule gives the root shape with the layout's pyramid_max_values; level factors follow the same rule.",
     "segments_match": "/rupture/isochrones has the same members as /rupture/segments.",
-    "slab": "level0_nk (root or grid) is at most nk and only present with volume_finest_level > 0; vol0, the level-0 Vs codes and peak/{field}_level0 then have level0_nk layers (checked through nkv_L, nkv_gL, nk_slab, nk_slab_g).",
+    "slab": "A grid's level0_nk is at most its nk and only present with volume_finest_level > 0; its vol0, level-0 Vs codes and peak/{field}_level0 then have level0_nk layers (checked through nkv_gL and nk_slab_g).",
     "source_spacing": "h_m equals source_h_m x source_factors[0] (relative tolerance 1e-9); every source factor is a power of two.",
     "triangle_indices": "Each segment's triangles index vertices below 4 Nc.",
-    "volume_finest_level": "0 <= volume_finest_level < levels (absent: 0); /vol{L}/mag and /material/vol{L}/vs_code exist for volume_finest_level <= L < levels only, and /peak/mag has that level's extents and factors."
+    "volume_finest_level": "0 <= volume_finest_level < levels; a grid's vol{L}/mag and material/vol{L}/vs_code exist for volume_finest_level <= L < levels (and level 0 over a slab) only, and its peak/mag has that level's extents and factors."
   },
   "keys": {
     "display": "{kind}_vmax",
@@ -4191,9 +3220,9 @@
       ],
       "units": "B"
     },
-    "code_step_doc": "Coded-dataset attribute (optional, absent means 1): the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
+    "code_step_doc": "Coded-dataset attribute: the code quantisation step S of `CODE_STEPS`. With S > 1 the stored values (before the predictor) are bin indices ``0 if c == 0 else 1 + (c - 1) // S`` of the codes c, and readers map them back with `code_table` (bin centres, code 0 exact, error at most (S - 1) / 2 codes). Peaks and Vs codes are always step 1.",
     "codec_stages": {
-      "doc": "Predictor stages of a codec (DESIGN.md §34). Each acts inside one chunk on wrapping u8 values, on the chunk's spatial axes (i, j, k) of a dataset with a k axis or (i, j) without: ``idiff``, ``jdiff`` and ``kdiff`` store ``(c[n] - c[n - 1]) mod 256`` along i, j or k, and the value itself at the chunk-local first index; ``lorenzo2`` is the 2-D Lorenzo predictor in (i, j), the same bytes as ``idiff`` then ``jdiff``. ``kdiff`` needs a k axis. The writer applies the stages in the listed order; readers undo them in reverse (wrapping cumulative sums), so a value depends only on chunk-local positions at or before it, and HDF5's zero padding of edge chunks never matters.",
+      "doc": "Predictor stages of a codec. Each acts inside one chunk on wrapping u8 values, on the chunk's spatial axes (i, j, k) of a dataset with a k axis or (i, j) without: ``idiff``, ``jdiff`` and ``kdiff`` store ``(c[n] - c[n - 1]) mod 256`` along i, j or k, and the value itself at the chunk-local first index; ``lorenzo2`` is the 2-D Lorenzo predictor in (i, j), the same bytes as ``idiff`` then ``jdiff``. ``kdiff`` needs a k axis. The writer applies the stages in the listed order; readers undo them in reverse (wrapping cumulative sums), so a value depends only on chunk-local positions at or before it, and HDF5's zero padding of edge chunks never matters.",
       "entropy": "zstd",
       "stages": [
         "kdiff",
@@ -4262,16 +3291,7 @@
         "time_axis": true
       }
     },
-    "legacy_predictors": {
-      "kdiff+zstd": "k_difference",
-      "zstd": "none"
-    },
     "max_filters_per_dataset": 1,
-    "predictors": {
-      "codec": "Value of `ATTR_PREDICTOR` for every codec other than the two legacy ones (`CODEC_KDIFF_ZSTD`, `CODEC_ZSTD`): the predictor is the codec's own stage list (`parse_codec`, DESIGN.md §34).",
-      "k_difference": "Value of `ATTR_PREDICTOR` for datasets with a k axis: inside each chunk, the stored byte at chunk-local k > 0 is ``(c[k] - c[k - 1]) mod 256`` and at chunk-local k = 0 the code itself; readers undo it with a wrapping cumulative sum along k inside each chunk.",
-      "none": "Value of `ATTR_PREDICTOR` for datasets without a k axis (surfaces): codes are stored as they are."
-    },
     "presets": {
       "default": "Every SW4 frame (time_aggregate none).",
       "small": "One frame per 0.5 s window (time_stride = round(0.5 s / SW4 frame interval)) holding the per-node maximum of mag over the window (time_aggregate max); the last window may be partial."
@@ -4286,7 +3306,6 @@
     "min_extent": 16
   },
   "readers_accept": [
-    2,
     3
   ],
   "root_attrs": [
@@ -4379,7 +3398,7 @@
       "constraint": {
         "exclusive_min": 0
       },
-      "doc": "Root attribute: node spacing of the ``.ssi`` (m, float), before the decimation to the finest stored spacing (DESIGN.md §29).",
+      "doc": "Root attribute: node spacing of the ``.ssi`` (m, float), before the decimation to the finest stored spacing.",
       "fields": {},
       "name": "source_h_m",
       "required": true,
@@ -4563,16 +3582,6 @@
       "units": null
     },
     {
-      "constant": "ATTR_QUANTITY_CHECK",
-      "constraint": null,
-      "doc": "Root attribute: JSON object of the velocity check V1's numbers (str).",
-      "fields": {},
-      "name": "quantity_check",
-      "required": true,
-      "type": "json",
-      "units": null
-    },
-    {
       "constant": "ATTR_WORLD_FRAME",
       "constraint": {
         "equals": "X=y/1000,Y=x/1000,Z=-z/1000 km"
@@ -4587,11 +3596,47 @@
     {
       "constant": "ATTR_LAYOUT",
       "constraint": null,
-      "doc": "Root attribute: JSON object of the physical layout (``store.layout.Layout.to_json``): preset, time_stride, time_aggregate, level0_nk (k extent of ``/vol0``, nk), pyramid_max_values, chunk shapes and codec, so a reader never infers them from the data (json).",
+      "doc": "Root attribute: JSON object of the physical layout (``store.layout.Layout.to_json``) of grid 0: preset, time_stride, time_aggregate, level0_nk (k extent of level 0: the slab layers, or nk), pyramid_max_values, chunk shapes and codec, so a reader never infers them from the data (json).",
       "fields": {},
       "name": "layout",
       "required": true,
       "type": "json",
+      "units": null
+    },
+    {
+      "constant": "ATTR_VOLUME_FINEST_LEVEL",
+      "constraint": {
+        "rule": "volume_finest_level"
+      },
+      "doc": "Root and `GRIDS_GROUP` attribute: the finest pyramid level N stored for a grid's volume (int, 0 <= N < levels). The grid's ``vol{L}/mag`` exists for N <= L < levels (and level 0 over a slab, `ATTR_LEVEL0_NK`), `GRIDS_PEAK` is stored at level N and the Vs codes start at level N; the surface pyramid (``/surface{L}/mag``) and the surface peak always start at level 0.",
+      "fields": {},
+      "name": "volume_finest_level",
+      "required": true,
+      "type": "int",
+      "units": null
+    },
+    {
+      "constant": "ATTR_GRID_COUNT",
+      "constraint": {
+        "min": 1
+      },
+      "doc": "Root attribute: the number of ``/grids/{grid}`` groups (int >= 1), grid 0 the top grid and grid numbers increasing downwards. The root's shape, levels, layout, spacing, origin, curvilinear flag and volume_finest_level describe grid 0, which also owns the surface datasets.",
+      "fields": {},
+      "name": "grid_count",
+      "required": true,
+      "type": "int",
+      "units": null
+    },
+    {
+      "constant": "ATTR_INTERFACE_LAYER",
+      "constraint": {
+        "equals": "upper"
+      },
+      "doc": "Root attribute: which grid keeps the node layer SW4 writes in both grids at an interface (str, `INTERFACE_LAYER_UPPER`).",
+      "fields": {},
+      "name": "interface_layer",
+      "required": true,
+      "type": "str",
       "units": null
     },
     {
@@ -4613,71 +3658,12 @@
       "required": false,
       "type": "float",
       "units": "1"
-    },
-    {
-      "constant": "ATTR_VOLUME_FINEST_LEVEL",
-      "constraint": {
-        "rule": "volume_finest_level"
-      },
-      "doc": "Optional root attribute: the finest pyramid level N stored for the volume (int, 0 <= N < levels; absent means 0, DESIGN.md §31). ``/vol{L}/mag`` exists for N <= L < levels only, `PEAK` is stored at level N and the Vs codes start at level N; the surface pyramid (``/surface{L}/mag``) and the surface peak always start at level 0.",
-      "fields": {},
-      "name": "volume_finest_level",
-      "required": false,
-      "type": "int",
-      "units": null
-    },
-    {
-      "constant": "ATTR_GRID_COUNT",
-      "constraint": {
-        "min": 2
-      },
-      "doc": "Root attribute, multi-grid stores only (format 3): the number of ``/grids/{grid}`` groups, grid 0 the top grid and grid numbers increasing downwards (int >= 2). Its presence is what makes a store multi-grid: the root's shape, levels, layout, spacing, origin, curvilinear flag and volume_finest_level then describe grid 0 (which owns the surface datasets), and ``/vol{L}/mag``, ``/peak/mag`` and ``/material/vol{L}/vs_code`` are absent (each grid has its own under ``/grids/{grid}``).",
-      "fields": {},
-      "name": "grid_count",
-      "required": false,
-      "type": "int",
-      "units": null
-    },
-    {
-      "constant": "ATTR_INTERFACE_LAYER",
-      "constraint": {
-        "equals": "upper"
-      },
-      "doc": "Root attribute, multi-grid stores only: which grid keeps the node layer SW4 writes in both grids at an interface (str, `INTERFACE_LAYER_UPPER`).",
-      "fields": {},
-      "name": "interface_layer",
-      "required": false,
-      "type": "str",
-      "units": null
-    },
-    {
-      "constant": "ATTR_LEVEL0_NK",
-      "constraint": {
-        "min": 1
-      },
-      "doc": "Root attribute (and `GRIDS_GROUP` attribute), slab stores only (DESIGN.md §32.3, ``prepare --slab-depth-m``): the number K0 >= 1 of level-0 layers stored for the volume (k = 0 .. K0 - 1, the layers whose depth below the free surface is at most the slab depth: SW4 z for a Cartesian grid, the per-layer mean z for a curvilinear one) when volume_finest_level N > 0 (int). Then ``/vol0/mag``, ``/material/vol0/vs_code`` and `PEAK_LEVEL0` exist with K0 layers, and levels N and coarser cover the whole grid as without a slab; the layout's ``level0_nk`` equals K0. Absent: no slab (level 0 is stored for the whole grid if N = 0, not at all otherwise). Readers use level 0 where it exists and the finest other level elsewhere.",
-      "fields": {},
-      "name": "level0_nk",
-      "required": false,
-      "type": "int",
-      "units": null
-    },
-    {
-      "constant": "ATTR_SLAB_DEPTH_M",
-      "constraint": null,
-      "doc": "Root (and `GRIDS_GROUP`) attribute, with `ATTR_LEVEL0_NK`: the depth of the deepest level-0 layer stored (m, SW4 z, mean z if curvilinear): the slab depth actually achieved, at most the requested one (float).",
-      "fields": {},
-      "name": "slab_depth_m",
-      "required": false,
-      "type": "float",
-      "units": "m"
     }
   ],
   "schema_version": 1,
   "units": {
     "named": {
       "UNITS_BYTES": "B",
-      "UNITS_DENSITY": "kg/m^3",
       "UNITS_DIMENSIONLESS": "1",
       "UNITS_KM": "km",
       "UNITS_METRES": "m",

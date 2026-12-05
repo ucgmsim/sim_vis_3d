@@ -1,4 +1,4 @@
-"""`ViewStore` reads format-2 stores through the inverse companding.
+"""`ViewStore` reads stores through the inverse companding.
 
 The store is written from the fake case by ``prepare``; exact codes are
 checked in ``test_prepare``, so here reads are checked against each other
@@ -6,8 +6,6 @@ checked in ``test_prepare``, so here reads are checked against each other
 codes) and against the analytic magnitude within one code step.
 """
 
-import multiprocessing
-import pickle
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -24,15 +22,16 @@ from sim_vis_3d.store import viewstore as vs
 from sim_vis_3d.store.api import Quantity
 from sim_vis_3d.store.viewstore import ViewStore
 
-VOL0 = fmt.VOLUME.format(level=0, field="mag")
-VOL1 = fmt.VOLUME.format(level=1, field="mag")
+VOL0 = fmt.GRIDS_VOLUME.format(grid=0, level=0, field="mag")
+VOL1 = fmt.GRIDS_VOLUME.format(grid=0, level=1, field="mag")
 
 
 @pytest.fixture(scope="module")
 def store_path(
     fake_case: fake_sw4.FakeCase, tmp_path_factory: pytest.TempPathFactory
 ) -> Path:
-    """The fake case with two levels, without rupture."""
+    """The fake case with two levels and a slab over the whole depth (so level
+    0 is complete), at code step 1, without rupture."""
     out = tmp_path_factory.mktemp("view") / "case.svs.h5"
     pp.prepare(
         fake_case.input_path,
@@ -40,9 +39,8 @@ def store_path(
         out,
         options=pp.PrepareOptions(
             workers=1,
-            quantity_check_tail_s=0.0,
             pyramid_max_values=8000,
-            volume_finest_level=0,
+            slab_depth_m=1e9,
             code_step=1,
         ),
     )
@@ -67,7 +65,7 @@ def magnitude() -> np.ndarray:
 
 
 def expected_plane(volume: np.ndarray, axis: Axis, index: int) -> np.ndarray:
-    """DESIGN.md §3's image of a (..., ni, nj, nk) volume, written out by hand."""
+    """The plane image of a (..., ni, nj, nk) volume, written out by hand."""
     match axis:
         case Axis.Z:
             return volume[..., index]
@@ -87,14 +85,13 @@ def test_meta(store: ViewStore) -> None:
     assert meta.levels == store.layout.levels == 2
     assert not meta.curvilinear
     np.testing.assert_allclose(meta.frame_times_s, analytic.frame_times())
-    assert store.quantity_check["verdict"] == "velocity"
     assert 0 < store.vref <= store.vclip
     assert store.level_shape(0) == meta.grid.shape
     assert store.level_shape(1) == (20, 18, 20)  # nk = 20 stops halving
-    assert store.level_factors(1) == (2, 2, 1)
+    assert store.grid_layout().factors[1] == (2, 2, 1)
     assert VOL0 in store.coded_paths() and VOL1 in store.coded_paths()
-    assert store.k_edge(VOL0) == 20
-    assert store.grid_surface() is None
+    assert store.level0_layers() == analytic.NK
+    assert len(store.grids) == 1 and store.grids[0].volume_finest_level == 1
     assert store.rupture() is None
     assert store.frame_max().shape == (meta.frame_times_s.size,)
 
@@ -159,7 +156,9 @@ def test_codes_and_read(store: ViewStore) -> None:
         fmt.expand(surface, store.vref, store.vclip).astype(np.float32),
     )
     with pytest.raises(KeyError):
-        store.codes("/vol9/mag", [0])
+        store.codes("/grids/0/vol9/mag", [0])
+    with pytest.raises(IndexError):
+        store.volume_codes(0, 0, grid=1)
 
 
 def test_surface_is_top_of_volume(store: ViewStore) -> None:
@@ -170,24 +169,24 @@ def test_surface_is_top_of_volume(store: ViewStore) -> None:
 
 
 def test_peaks(store: ViewStore) -> None:
-    """Peak planes are oriented; the surface peak is k = 0 of the peak volume."""
-    plane = store.peak_plane(Axis.Z, 0)
-    assert plane.shape == (analytic.NI, analytic.NJ)
-    np.testing.assert_array_equal(plane, store.surface_peak())
-    assert store.peak_plane(Axis.X, 3).shape == (analytic.NK, analytic.NJ)
+    """Peak planes are at the volume's finest level and oriented."""
+    ni, nj, nk = store.level_shape(1)
+    assert store.peak_plane(Axis.Z, 0).shape == (ni, nj)
+    assert store.peak_plane(Axis.X, 3).shape == (nk, nj)
 
 
-def test_material_planes(store: ViewStore) -> None:
-    """Material sections are oriented too; absent levels are None."""
+def test_vs_planes(store: ViewStore) -> None:
+    """Vs sections are oriented and within half a code; absent levels are None."""
     i, j, k = np.indices((analytic.NI, analytic.NJ, analytic.NK))
     x, y, z = analytic.node_xyz(i, j, k)
-    got = store.material_plane("vp", Axis.Y, 9)
-    assert got is not None
-    np.testing.assert_allclose(
-        got, expected_plane(analytic.vp(x, y, z), Axis.Y, 9), rtol=1e-6
-    )
-    assert store.material_plane("vs", Axis.Z, 0, level=7) is None
-    assert store.material_plane("vp", Axis.Z, 0, level=1) is None
+    got = store.vs_plane(Axis.Y, 9)
+    attrs = store.vs_attrs()
+    assert got is not None and attrs is not None
+    half = np.log10(attrs["max"] / attrs["min"]) / 255 / 2
+    truth = expected_plane(analytic.vs(x, y, z), Axis.Y, 9)
+    assert np.abs(np.log10(got / truth)).max() <= half * (1 + 1e-6)
+    assert attrs["vp_max"] == pytest.approx(analytic.vp(x, y, z).max(), rel=1e-6)
+    assert store.vs_plane(Axis.Z, 0, level=7) is None
 
 
 def test_chunk_tables(store: ViewStore) -> None:
@@ -230,34 +229,11 @@ def test_open_datasets_are_bounded(store: ViewStore) -> None:
     """At most MAX_OPEN_DATASETS datasets stay open; the cache is split among them."""
     for path in store.coded_paths():
         store.codes(path, [0] * len(store._dataset(path)[0].shape))
-    for name in ("vs", "vp", "rho"):
-        store.material_plane(name, Axis.Z, 0)  # type: ignore[arg-type]
+    for level in (0, 1):
+        store.vs_plane(Axis.Z, 0, level)
     assert len(store._open) == vs.MAX_OPEN_DATASETS
     cache = store._file().id.get_access_plist().get_cache()
     assert cache[2] == 256 * 2**20 // vs.MAX_OPEN_DATASETS
-
-
-def test_pickles_without_handles(store: ViewStore) -> None:
-    """A pickled store carries its path, and reopens on use."""
-    clone = pickle.loads(pickle.dumps(store))
-    np.testing.assert_array_equal(clone.volume(5, 1), store.volume(5, 1))
-    clone.close()
-    clone.close()
-
-
-def _child_volume(store: ViewStore) -> np.ndarray:
-    """Read a frame in a forked child, through the parent's object."""
-    return store.volume(5, 1)
-
-
-def test_fork_safe(store: ViewStore) -> None:
-    """A forked child opens its own handle rather than using the parent's."""
-    expected = store.volume(5, 1)
-    parent_handle = store._handle
-    with multiprocessing.get_context("fork").Pool(1) as pool:
-        got = pool.apply(_child_volume, (store,))
-    np.testing.assert_array_equal(got, expected)
-    assert store._handle is parent_handle
 
 
 def test_child_after_fork_reopens(store: ViewStore) -> None:

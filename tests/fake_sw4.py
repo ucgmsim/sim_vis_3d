@@ -15,15 +15,11 @@ oracle:
 - volimage (`write_volimage`): ``Image3D::write_image``. A 61-byte header, a
   40-byte record per patch (grid), then each patch's values with i fastest,
   then the z of every curvilinear patch when ``gridinfo`` is 1.
-- USGS text receivers (`write_usgs`): ``TimeSeries::write_usgs_format``, in
-  SW4's x, y, z components (the default ``nsew=0``).
 - The input file (`write_sw4_input`): the commands `write_fake_case` needs.
 
-What SW4 writes depends on its source (DESIGN.md §5.1): with a slip-rate
-rupture its solution u, which it calls displacement, is ground velocity. So the
-fake case writes the plane-wave `analytic.velocity` for ``source="rupture"``,
-and the step-like `analytic.step_displacement` for a point source with a
-step-like time function, as SW4 would.
+With a slip-rate rupture SW4's solution u, which it calls displacement, is
+ground velocity, so the fake case writes the plane-wave `analytic.velocity`
+(also for the point sources, whose cases only test the source classification).
 """
 
 import dataclasses
@@ -40,6 +36,8 @@ import hdf5plugin
 import numpy as np
 import numpy.typing as npt
 
+from sim_vis_3d.sw4.ssi import SsiFile, SsiHeader
+
 VEL_DATASETS = ("vel_0 ijk layout", "vel_1 ijk layout", "vel_2 ijk layout")
 """SW4's names of the x, y and z components in an ``.ssi`` file."""
 
@@ -51,9 +49,6 @@ VOLIMAGE_MODES = {"rho": 4, "p": 7, "s": 8}
 
 ZFP_ACCURACY_M_S = 1e-6
 """ZFP accuracy of the lossy fake ``.ssi`` (m/s)."""
-
-RECEIVER_NODES = {"RECA_disp": (10, 25, 0), "RECB_disp": (31, 7, 12)}
-"""Receivers of the fake case, by file name, at these ``.ssi`` nodes (i, j, k)."""
 
 Field = Callable[
     [npt.ArrayLike, npt.ArrayLike, npt.ArrayLike, npt.ArrayLike],
@@ -74,10 +69,8 @@ class FakeCase:
     """The ``.ssi`` wavefield file."""
     volimages: Mapping[str, Path]
     """The volimage files, by mode (``s``, ``p``, ``rho``)."""
-    receivers: Mapping[str, Path]
-    """The USGS receiver files, by station name."""
     field: Field
-    """The analytic field written to the ``.ssi`` and receivers."""
+    """The analytic field written to the ``.ssi``."""
     zfp: Literal["reversible", "accuracy"] | None
     """The ZFP mode of the ``.ssi``, or None if uncompressed."""
     topography: bool
@@ -312,55 +305,6 @@ def write_volimage(
     return path
 
 
-def write_usgs(
-    path: Path,
-    station: str,
-    times_s: npt.NDArray[np.floating],
-    values: npt.NDArray[np.floating],
-    variables: Literal["displacement", "velocity"] = "displacement",
-) -> Path:
-    """Write an SW4 USGS text receiver file in SW4's x, y, z components.
-
-    Parameters
-    ----------
-    path : Path
-        The file.
-    station : str
-        The station (file) name.
-    times_s : np.ndarray
-        ``(n,)`` sample times (s).
-    values : np.ndarray
-        ``(n, 3)`` samples, SW4 components x, y, z.
-    variables : {"displacement", "velocity"}
-        The receiver's ``variables`` setting, which names the columns.
-
-    Returns
-    -------
-    Path
-        The written file.
-    """
-    unit = "m" if variables == "displacement" else "m/s"
-    lines = [
-        "# Author: SW4",
-        "# Scenario: test",
-        "# Date: UTC  12/04/2026:19:25:48.000",
-        "# Bandwith (Hz): 1.234000e+00",
-        f"# Station: {station}",
-        "# Target location (WGS84 longitude, latitude) (deg): 1.720000e+02 -4.350000e+01",
-        "# Actual location (WGS84 longitude, latitude) (deg): 1.720000e+02 -4.350000e+01",
-        "# Distance from target to actual location (m): 0.000000e+00",
-        "# nColumns: 4",
-        "# Column 1: Time (s)",
-        f"# Column 2: X {variables} ({unit})",
-        f"# Column 3: Y {variables} ({unit})",
-        f"# Column 4: Z {variables} ({unit})",
-    ]
-    for t, row in zip(times_s, values, strict=True):
-        lines.append(f"{t:e}" + "".join(f" {v:24.17e}" for v in row))
-    path.write_text("\n".join(lines) + "\n")
-    return path
-
-
 def write_sw4_input(path: Path, commands: Sequence[str]) -> Path:
     """Write an SW4 input file, one command per line, after a comment header.
 
@@ -393,12 +337,11 @@ def write_fake_case(
     zfp: Literal["reversible", "accuracy"] | None = None,
     topography: bool = False,
     source: Literal["rupture", "point_step", "point_pulse"] = "rupture",
-    field: Literal["velocity", "step"] | None = None,
     patches: int = 1,
     precision: int = 4,
     buffer_interval: int = 10,
 ) -> FakeCase:
-    """Write a complete fake SW4 case: input, ``.ssi``, volimages, receivers.
+    """Write a complete fake SW4 case: input, ``.ssi`` and volimages.
 
     The ``.ssi`` covers `analytic`'s NI x NJ x NK nodes from `analytic.ORIGIN_M`
     over NT frames, inside a domain of `analytic.DOMAIN_M`.
@@ -417,10 +360,6 @@ def write_fake_case(
     source : {"rupture", "point_step", "point_pulse"}
         The source command: ``rupturehdf5``, or a point ``source`` with a
         step-like (``GaussianInt``) or pulse-like (``Gaussian``) time function.
-    field : {"velocity", "step"} | None
-        The field to write; by default what SW4 would write for `source`:
-        the plane-wave velocity for a rupture or a pulse, the step-like
-        displacement for a step.
     patches : int
         Volimage patches: 1 (one grid) or 2 (mesh refinement at
         `analytic.REFINEMENT_Z_M`).
@@ -436,11 +375,7 @@ def write_fake_case(
     """
     if topography:
         patches = 2
-    if field is None:
-        field = "step" if source == "point_step" else "velocity"
-    function: Field = (
-        analytic.step_displacement if field == "step" else analytic.velocity
-    )
+    function: Field = analytic.velocity
     output = directory / "output"
     output.mkdir(parents=True, exist_ok=True)
 
@@ -506,28 +441,6 @@ def write_fake_case(
             path, VOLIMAGE_MODES[mode], grids, precision=precision
         )
 
-    # Receivers at every solver step from t = 0.
-    receivers = {}
-    times = np.arange(analytic.N_STEPS + 1) * analytic.SOLVER_DT_S
-    rec_lines = []
-    for name, (ri, rj, rk) in RECEIVER_NODES.items():
-        rx, ry, rz = analytic.node_xyz(ri, rj, rk)
-        if topography:
-            rk = 0
-            rz = analytic.curvilinear_z(rx, ry, 0, nk_top)
-            where = f"x={float(rx):g} y={float(ry):g} depth=0"
-        else:
-            where = f"x={float(rx):g} y={float(ry):g} z={float(rz):g}"
-        rec_lines.append(
-            f"rec {where} file={name} usgsformat=1 sacformat=0 variables=displacement"
-        )
-        receivers[name] = write_usgs(
-            output / f"{name}.txt",
-            name,
-            times,
-            function(times[:, None], rx, ry, rz)[:, 0],
-        )
-
     lon, lat = analytic.LON_LAT
     commands = [
         "fileio path=output verbose=2",
@@ -567,14 +480,12 @@ def write_fake_case(
         commands.append(
             f"volimage mode={mode} file=material cycle=0 precision={precision_name}"
         )
-    commands.extend(rec_lines)
     input_path = write_sw4_input(directory / "case.in", commands)
     return FakeCase(
         input_path=input_path,
         output_dir=output,
         ssi_path=ssi_path,
         volimages=volimages,
-        receivers=receivers,
         field=function,
         zfp=zfp,
         topography=topography,
@@ -958,3 +869,46 @@ def write_fake_allgrids_case(
         nt=nt,
         times_s=times,
     )
+
+
+def read_component(
+    ssi: SsiFile,
+    component: int,
+    frames: slice | int,
+    i: slice = slice(None),
+    j: slice = slice(None),
+    k: slice = slice(None),
+    *,
+    grid: int = 0,
+) -> npt.NDArray[np.float32]:
+    """One SW4 component of a box of an ``.ssi`` (``vel`` mode), as float32."""
+    if ssi.mode == "mag":
+        raise ValueError("the file holds |u| only (mode=mag)")
+    if isinstance(frames, int):
+        frames = slice(frames, frames + 1)
+    return ssi.read_data(frames, i, j, k, grid=grid)[component]
+
+
+def read_magnitude(
+    ssi: SsiFile,
+    frames: slice | int,
+    i: slice = slice(None),
+    j: slice = slice(None),
+    k: slice = slice(None),
+    *,
+    grid: int = 0,
+) -> npt.NDArray[np.float32]:
+    """|u| of a box of an ``.ssi``: stored (``mag``) or from the components."""
+    if isinstance(frames, int):
+        frames = slice(frames, frames + 1)
+    data = ssi.read_data(frames, i, j, k, grid=grid)
+    if len(data) == 1:
+        return data[0]
+    return np.sqrt(sum(np.square(d, dtype=np.float64) for d in data)).astype(np.float32)
+
+
+def frame_times(header: SsiHeader, dump_interval: int) -> npt.NDArray[np.float64]:
+    """Time of every frame of an ``.ssi``: step (n + 1) x dumpInterval."""
+    dt = header.solver_dt_s
+    steps = (np.arange(header.shape[0], dtype=np.float64) + 1) * dump_interval
+    return header.time_start_s - dt + steps * dt

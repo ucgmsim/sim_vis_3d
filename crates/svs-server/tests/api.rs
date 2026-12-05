@@ -1,8 +1,8 @@
-//! In-process integration tests of the agent API (WP-R7a) on an ephemeral port over the
+//! In-process integration tests of the agent API on an ephemeral port over the
 //! analytic `SyntheticStore`, driven by a blocking ureq client.
 
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader};
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -138,7 +138,7 @@ fn auth_is_required_except_health() {
     let (st, v) = read(r);
     assert_eq!(st, 200);
     assert_eq!(v["ok"], true);
-    for path in ["/info", "/state", "/status", "/api-schema", "/moment-rate", "/events"] {
+    for path in ["/info", "/state", "/status", "/moment-rate"] {
         let (st, v) = read(h.agent.get(h.url(path)).call().unwrap());
         assert_eq!((st, code(&v)), (401, "unauthorised"), "{path} without token");
         let (st, v) =
@@ -184,9 +184,6 @@ fn read_endpoints_happy_path() {
     let (st, status) = h.get("/status");
     assert_eq!(st, 200);
     assert!(status["frame_stats"].is_object());
-    let (st, schema) = h.get("/api-schema");
-    assert_eq!(st, 200);
-    assert!(schema.to_string().contains("InfoResponse"));
     let (st, mr) = h.get("/moment-rate");
     assert_eq!(st, 200, "{mr}");
     assert_eq!(mr["units"], "N m/s");
@@ -276,99 +273,13 @@ fn screenshot_png_matches_engine_pixels() {
     assert!(img.as_raw() == &direct, "API PNG pixels differ from Engine::screenshot_rgba_with");
     // The default size is the server's, and overlays can be turned off.
     let (st, png, _) = h.shot(json!({"overlays": {"colour_bar": false, "compass": false,
-        "time": false, "labels": false, "picks": false}}));
+        "time": false, "labels": false}}));
     assert_eq!(st, 200);
     let off = image::load_from_memory(&png).unwrap().to_rgba8();
     assert_eq!(off.dimensions(), (320, 200));
     // 422 for an absurd size.
     let (st, _, _) = h.shot(json!({"width": 0, "height": 10}));
     assert_eq!(st, 422);
-}
-
-fn next_event(lines: &mut impl Iterator<Item = std::io::Result<String>>) -> (String, u64, String) {
-    let (mut name, mut id, mut data) = (String::new(), 0, String::new());
-    for line in lines {
-        let line = line.expect("sse line");
-        if line.is_empty() {
-            if !name.is_empty() {
-                return (name, id, data);
-            }
-            continue;
-        }
-        if let Some(v) = line.strip_prefix("event: ") {
-            name = v.into();
-        } else if let Some(v) = line.strip_prefix("id: ") {
-            id = v.parse().unwrap();
-        } else if let Some(v) = line.strip_prefix("data: ") {
-            data = v.into();
-        }
-    }
-    panic!("stream ended");
-}
-
-fn sse(h: &Harness, last: Option<u64>) -> impl Iterator<Item = std::io::Result<String>> {
-    let mut r = h.agent.get(h.url("/events")).header("Authorization", "Bearer t0ken");
-    if let Some(l) = last {
-        r = r.header("Last-Event-ID", l.to_string());
-    }
-    let resp = r.call().expect("events");
-    assert_eq!(resp.status().as_u16(), 200);
-    assert!(
-        resp.headers()
-            .get("content-type")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream")
-    );
-    BufReader::new(resp.into_body().into_reader()).lines()
-}
-
-#[test]
-fn sse_delivers_and_resumes() {
-    let h = start(false, "sse");
-    let mut lines = sse(&h, None);
-    let (st, v) = h.cmd(json!({"commands": [{"op": "set_time", "time_s": 2.0}]}));
-    assert_eq!(st, 200, "{v}");
-    let ev = loop {
-        let e = next_event(&mut lines);
-        if e.0 == "state" {
-            break e;
-        }
-    };
-    assert_eq!(ev.1, 1);
-    let data: Value = serde_json::from_str(&ev.2).unwrap();
-    assert_eq!(data["revision"], 1);
-    assert_eq!(data["ops"], json!(["set_time"]));
-    // Two more revisions while disconnected, then resume after revision 1.
-    drop(lines);
-    for f in [5, 6] {
-        assert_eq!(h.cmd(json!({"commands": [{"op": "set_frame", "frame": f}]})).0, 200);
-    }
-    let mut lines = sse(&h, Some(1));
-    let mut got = Vec::new();
-    while got.len() < 2 {
-        let e = next_event(&mut lines);
-        if e.0 == "state" {
-            got.push(e.1);
-        }
-    }
-    assert_eq!(got, vec![2, 3]);
-    // `?since=` works too.
-    let r = h
-        .agent
-        .get(h.url("/events?since=2"))
-        .header("Authorization", "Bearer t0ken")
-        .call()
-        .unwrap();
-    let mut lines = BufReader::new(r.into_body().into_reader()).lines();
-    let e = loop {
-        let e = next_event(&mut lines);
-        if e.0 == "state" {
-            break e;
-        }
-    };
-    assert_eq!(e.1, 3);
 }
 
 #[test]
@@ -434,7 +345,7 @@ fn generated_tokens_are_random_128_bit() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// WP-CTX2: `/info` carries the context counts and attribution; absent without context.
+/// `/info` carries the context counts and attribution; absent without context.
 #[test]
 fn info_reports_the_context() {
     let opts = EngineOptions { viewport: [64, 48], ..EngineOptions::default() };

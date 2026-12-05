@@ -1,18 +1,15 @@
 //! Scene rendering on wgpu (DESIGN.md §15): pipelines and WGSL (`src/shaders/`), texture
-//! types and uploads, offscreen targets with readback, overlays, and CPU picking.
+//! types and uploads, offscreen targets with readback, overlays, and CPU hit-testing.
 //!
-//! wasm-safe: no threads, no file I/O; data arrives as [`ResidentView`] textures uploaded
+//! No threads and no file I/O here: data arrives as [`ResidentView`] textures uploaded
 //! by the engine. The same [`Renderer`] draws the window's 3D view and headless
 //! screenshots.
 //!
-//! Owner: WP-R4.
-//!
 //! What a draw does (§15.1, passes 1–7; overlays are the caller's, through [`overlay`]):
 //! clear; one quad per visible slice (axis slices sample their plane texture when one is
-//! resident at any level, the finest first, else the volume; oblique slices sample the
-//! volume and are clipped to the box in the fragment shader); the free surface unless a visible depth slice sits at k = 0; the
+//! resident at any level, the finest first, else the volume); the free surface unless a visible depth slice sits at k = 0; the
 //! rupture mesh, depth-biased away from the camera; isochrones; domain box and slice
-//! outlines; markers depth-tested, with an occluded style where hidden (WP-TOPO2). Everything is opaque; the result depends only on
+//! outlines; markers depth-tested, with an occluded style where hidden. Everything is opaque; the result depends only on
 //! the inputs (no hover, no animation, no MSAA).
 //!
 //! Per-draw resources (uniform buffers, bind groups, line and marker buffers) are created
@@ -28,7 +25,6 @@ pub mod topo;
 pub mod upload;
 
 pub use gpu::{GpuContext, GpuError, GpuOptions};
-pub use pick::pick;
 pub use upload::UploadError;
 
 use bytemuck::{Pod, Zeroable};
@@ -42,48 +38,44 @@ use svs_core::{
 use svs_session::{SliceLayer, ViewState};
 use wgpu::util::DeviceExt;
 
-/// Colour target format: `Rgba8Unorm` holding sRGB-encoded bytes (§15.1; PROVISIONAL R3).
+/// Colour target format: `Rgba8Unorm` holding sRGB-encoded bytes (§15.1).
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Depth target format (§15.1).
-pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Texture format of f16 static fields (Vs, mask).
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Texture format of f16 static fields (Vs).
 pub const WAVE_FORMAT_F16: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// Texture format of the companded wavefield codes (§24.1).
-pub const WAVE_FORMAT_U8: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+pub(crate) const WAVE_FORMAT_U8: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// Rupture depth bias (§15.1 step 4).
-pub const RUPTURE_DEPTH_BIAS: wgpu::DepthBiasState =
+pub(crate) const RUPTURE_DEPTH_BIAS: wgpu::DepthBiasState =
     wgpu::DepthBiasState { constant: 2, slope_scale: 1.0, clamp: 0.0 };
 
-/// R4: background (design silent): a dark neutral grey, distinct from `MASKED_RGB` (90)
+/// Background: a dark neutral grey, distinct from `MASKED_RGB` (90)
 /// and "not yet ruptured" (60).
 pub const BACKGROUND_RGB: [u8; 3] = [24, 24, 28];
-/// WP-MG2: colour of the grid interface outlines (fainter than the box).
-pub const GRID_OUTLINE_RGB: [u8; 3] = [110, 110, 110];
-/// R4: domain box colour (design silent).
+/// Colour of the grid interface outlines (fainter than the box).
+pub(crate) const GRID_OUTLINE_RGB: [u8; 3] = [110, 110, 110];
+/// Domain box colour.
 pub const BOX_RGB: [u8; 3] = [170, 170, 170];
-/// R4: slice outline colour (design silent).
-pub const OUTLINE_RGB: [u8; 3] = [20, 20, 20];
-/// R4: isochrone colour (design silent): a blue that the `slip` (hot) LUT never shows.
-pub const ISOCHRONE_RGB: [u8; 3] = [60, 140, 255];
-/// R4: hypocentre star fill (design silent; black outline).
+/// Slice outline colour.
+pub(crate) const OUTLINE_RGB: [u8; 3] = [20, 20, 20];
+/// Isochrone colour: a blue that the `slip` (hot) LUT never shows.
+pub(crate) const ISOCHRONE_RGB: [u8; 3] = [60, 140, 255];
+/// Hypocentre star fill (black outline).
 pub const HYPOCENTRE_RGB: [u8; 3] = [255, 255, 255];
 /// Hypocentre star size (§15.1 step 7).
-pub const HYPOCENTRE_PX: f32 = 14.0;
-/// Pick marker size (§15.1 step 7).
-pub const PICK_PX: f32 = 10.0;
-/// R4: NDC depth by which lines are pulled towards the camera (≈ 4 m at the default
+pub(crate) const HYPOCENTRE_PX: f32 = 14.0;
+/// NDC depth by which lines are pulled towards the camera (≈ 4 m at the default
 /// orthographic range, mm in perspective near the target), so outlines on a slice edge
 /// win the depth test.
-pub const LINE_DEPTH_PULL: f32 = 1e-6;
+pub(crate) const LINE_DEPTH_PULL: f32 = 1e-6;
 
-/// LUT texture row of each table (§15.1 without `diverging`, §26.3: magnitude, vs, slip);
-/// `None` for `diverging`, which the viewer does not upload.
-pub const fn lut_row(name: LutName) -> Option<u32> {
+/// LUT texture row of each table (magnitude, vs, slip).
+pub const fn lut_row(name: LutName) -> u32 {
     match name {
-        LutName::Diverging => None,
-        LutName::Magnitude => Some(0),
-        LutName::Vs => Some(1),
-        LutName::Slip => Some(2),
+        LutName::Magnitude => 0,
+        LutName::Vs => 1,
+        LutName::Slip => 2,
     }
 }
 
@@ -122,8 +114,6 @@ struct DisplayU {
     peak_q: [f32; 4],
     vs: [[f32; 4]; 3],
     vs_q: [f32; 4],
-    mask: [[f32; 4]; 3],
-    mask_q: [f32; 4],
 }
 
 #[repr(C)]
@@ -138,13 +128,13 @@ struct SliceU {
     q: [f32; 4],
     flags: [u32; 4],
     extra: [f32; 4],
-    // WP-TOPO (zero for a flat store; see slices.wgsl).
+    // Relief (zero for a flat store; see slices.wgsl).
     mesh: [u32; 4],
     lat_axes: [u32; 4],
     lat_ab: [f32; 4],
     lat_fixed: [f32; 4],
     topo: [[f32; 4]; 4],
-    /// WP-MG3: the slab blend (slices.wgsl `blend_*`): affine rows and decode vector of
+    /// The slab blend (slices.wgsl `blend_*`): affine rows and decode vector of
     /// the other piece.s texture, then (flat z of the last slab layer, one coarse cell
     /// lower, on, 1 if this piece samples level 0). All zero: no blend.
     blend: [[f32; 4]; 5],
@@ -164,7 +154,7 @@ struct LineVertex {
     colour: [u8; 4],
 }
 
-/// WP-CTX2: one wide line segment (instance of `wide_lines.wgsl`).
+/// One wide line segment (instance of `wide_lines.wgsl`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct WideSegment {
@@ -263,7 +253,7 @@ pub struct ViewInputs<'a> {
 
 /// Static scene content for drawing and picking.
 ///
-/// R0: §10.4 names `StaticScene` without fields.
+/// §10.4 names `StaticScene` without fields.
 #[derive(Debug, Clone)]
 pub struct StaticScene {
     /// The store's LUTs.
@@ -273,7 +263,7 @@ pub struct StaticScene {
 }
 
 /// Boxes (world km, `[lo, hi]`) that axis slices and the surface are shrunk to
-/// ([`Renderer::draw_clipped`]). R5: added for the block view's cut faces (§27.8).
+/// ([`Renderer::draw_clipped`]). Added for the block view's cut faces (§27.8).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DrawClips {
     /// (slice id, box) per clipped axis slice.
@@ -294,7 +284,7 @@ fn clip_quad(q: &geom::Quad, b: [[f64; 3]; 2]) -> geom::Quad {
     }
 }
 
-/// WP-L2: `lg` with its first node moved to level (i, j) = `offset` (a cropped texture).
+/// `lg` with its first node moved to level (i, j) = `offset` (a cropped texture).
 fn shifted(lg: &NodeGrid, offset: [u32; 2]) -> NodeGrid {
     let mut g = *lg;
     for (a, &o) in offset.iter().enumerate() {
@@ -304,7 +294,7 @@ fn shifted(lg: &NodeGrid, offset: [u32; 2]) -> NodeGrid {
     g
 }
 
-/// WP-L2: the world (x, y) box (km) between the first and last node centres of a texture
+/// The world (x, y) box (km) between the first and last node centres of a texture
 /// of `dims` starting at level (i, j) = `offset` of `lg`, on a plane normal to `axis`;
 /// `None` for a whole plane (nothing cropped).
 fn crop_xy(lg: &NodeGrid, offset: [u32; 2], dims: [usize; 3], axis: Axis) -> Option<[[f64; 2]; 2]> {
@@ -325,7 +315,7 @@ fn crop_xy(lg: &NodeGrid, offset: [u32; 2], dims: [usize; 3], axis: Axis) -> Opt
     Some([range(1), range(0)])
 }
 
-/// WP-L2: the intersection of two crop boxes (`None` = uncropped).
+/// The intersection of two crop boxes (`None` = uncropped).
 fn intersect_xy(a: Option<[[f64; 2]; 2]>, b: Option<[[f64; 2]; 2]>) -> Option<[[f64; 2]; 2]> {
     match (a, b) {
         (Some(a), Some(b)) => Some(std::array::from_fn(|n| {
@@ -335,7 +325,7 @@ fn intersect_xy(a: Option<[[f64; 2]; 2]>, b: Option<[[f64; 2]; 2]>) -> Option<[[
     }
 }
 
-/// WP-L2: a quad split at a crop box: the part inside (drawn from the cropped texture,
+/// A quad split at a crop box: the part inside (drawn from the cropped texture,
 /// `true`) and up to four strips around it (drawn from the coarse volume, `false`); the
 /// whole quad, `true`, without a crop. Empty parts are dropped.
 fn split_quad(q: &geom::Quad, crop: Option<[[f64; 2]; 2]>) -> Vec<(geom::Quad, bool)> {
@@ -355,7 +345,7 @@ fn split_quad(q: &geom::Quad, crop: Option<[[f64; 2]; 2]>) -> Vec<(geom::Quad, b
         .collect()
 }
 
-/// WP-CTX2: what a view draws of the geographic context ([`Renderer::context_draw_lists`]).
+/// What a view draws of the geographic context ([`Renderer::context_draw_lists`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ContextDrawLists {
     /// Per visible line kind, in draw order: draped polylines (world km, true scale).
@@ -449,7 +439,7 @@ impl RenderTarget {
 /// What the engine has on the GPU for a draw (§16, §27). Textures are cheap clones of wgpu
 /// handles. Build the members with their `upload` constructors ([`upload`]).
 ///
-/// R0: §10.4 names `ResidentView` without fields.
+/// §10.4 names `ResidentView` without fields.
 #[derive(Debug, Clone, Default)]
 pub struct ResidentView {
     /// The wavefield volume at the shown level for the shown frame (§27.3: the coarsest
@@ -466,17 +456,15 @@ pub struct ResidentView {
     pub peak: Option<ResidentStatic>,
     /// Static Vs texture (f16).
     pub vs: Option<ResidentStatic>,
-    /// Topography mask (value > 0.5 = above the free surface, drawn `MASKED_RGB`).
-    pub mask: Option<ResidentStatic>,
-    /// WP-L1: the stored full-resolution surface Vs (f16 `[ni, nj, 1]`, level 0); the top
+    /// The stored full-resolution surface Vs (f16 `[ni, nj, 1]`, level 0); the top
     /// face samples it instead of the volume's Vs when present.
     pub surface_vs: Option<ResidentStatic>,
-    /// WP-MG2: the grids below the top (multi-grid stores): their coarsest volume and
+    /// The grids below the top (multi-grid stores): their coarsest volume and
     /// statics. The fields above are grid 0's.
     pub grids: Vec<ResidentGrid>,
 }
 
-/// WP-MG2: what is resident of one grid below the top.
+/// What is resident of one grid below the top.
 #[derive(Debug, Clone)]
 pub struct ResidentGrid {
     /// Grid number (≥ 1).
@@ -501,14 +489,14 @@ pub struct ResidentVolume {
     pub texture: wgpu::Texture,
     /// The dataset's companding (shader uniforms).
     pub companding: Companding,
-    /// WP-L2: the level (i, j) of the texture's first texel: a cropped surface frame
+    /// The level (i, j) of the texture's first texel: a cropped surface frame
     /// (`[0, 0]` for a whole one). The part outside is drawn from the volume.
     pub offset: [u32; 2],
 }
 
 /// A resident plane of an axis slice at some level (codes in store order).
 ///
-/// R4: 3D textures with extent 1 along the normal (see [`upload`]), not 2D.
+/// 3D textures with extent 1 along the normal (see [`upload`]), not 2D.
 #[derive(Debug, Clone)]
 pub struct ResidentPlane {
     /// Slice id.
@@ -523,9 +511,9 @@ pub struct ResidentPlane {
     pub texture: wgpu::Texture,
     /// The dataset's companding.
     pub companding: Companding,
-    /// WP-MG2: the grid the plane belongs to (`index` is a node index of that grid's level).
+    /// The grid the plane belongs to (`index` is a node index of that grid's level).
     pub grid: u8,
-    /// WP-L2: the level (i, j) of the texture's first texel: a cropped plane (`[0, 0]` for a
+    /// The level (i, j) of the texture's first texel: a cropped plane (`[0, 0]` for a
     /// whole one; the normal's entry is 0). The part outside is drawn from the volume.
     pub offset: [u32; 2],
 }
@@ -566,9 +554,9 @@ pub struct Renderer {
     rupture_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     marker_pipeline: wgpu::RenderPipeline,
-    /// WP-TOPO2: the occluded style of markers (depth Greater).
+    /// The occluded style of markers (depth Greater).
     marker_behind_pipeline: wgpu::RenderPipeline,
-    /// WP-CTX2: wide anti-aliased context lines.
+    /// Wide anti-aliased context lines.
     wide_pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     lut_view: wgpu::TextureView,
@@ -579,38 +567,30 @@ pub struct Renderer {
     slip_max_m: f64,
     hypocentre_km: Option<[f64; 3]>,
     isochrones: Option<(wgpu::Buffer, u32)>,
-    /// WP-TOPO: the relief of a curvilinear store; `None` draws exactly as before.
+    /// The relief of a curvilinear store; `None` draws exactly as before.
     topo: Option<topo::TopoGpu>,
     dummy_r32: wgpu::TextureView,
-    /// WP-L2: how long [`Renderer::new`] spent on each part (engine-start instrumentation).
+    /// How long [`Renderer::new`] spent on each part (engine-start instrumentation).
     pub build_timings: RendererTimings,
 }
 
-/// WP-L2: a lap timer for [`RendererTimings`]; always 0 on wasm32, where `Instant` panics.
-struct Lap(#[cfg(not(target_arch = "wasm32"))] std::time::Instant);
+/// A lap timer for [`RendererTimings`].
+struct Lap(std::time::Instant);
 
 impl Lap {
     fn new() -> Self {
-        Lap(
-            #[cfg(not(target_arch = "wasm32"))]
-            std::time::Instant::now(),
-        )
+        Lap(std::time::Instant::now())
     }
 
     /// ms since the last lap.
     fn lap(&mut self) -> f64 {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let ms = self.0.elapsed().as_secs_f64() * 1e3;
-            self.0 = std::time::Instant::now();
-            ms
-        }
-        #[cfg(target_arch = "wasm32")]
-        0.0
+        let ms = self.0.elapsed().as_secs_f64() * 1e3;
+        self.0 = std::time::Instant::now();
+        ms
     }
 }
 
-/// WP-L2: [`Renderer::new`] phases (ms).
+/// [`Renderer::new`] phases (ms).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct RendererTimings {
     /// Bind-group layouts and pipelines (shader compilation).
@@ -653,7 +633,7 @@ fn texture_entry(
     }
 }
 
-/// WP-TOPO: an R32Float 2D texture read with `textureLoad` (elevation, layer profile).
+/// An R32Float 2D texture read with `textureLoad` (elevation, layer profile).
 fn unfilterable_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -691,7 +671,7 @@ struct PipelineSpec<'a> {
     depth_write: bool,
     depth_compare: wgpu::CompareFunction,
     bias: wgpu::DepthBiasState,
-    /// WP-CTX2: colour blending (None: opaque).
+    /// Colour blending (None: opaque).
     blend: Option<wgpu::BlendState>,
 }
 
@@ -746,11 +726,11 @@ fn pipeline(device: &wgpu::Device, spec: PipelineSpec) -> wgpu::RenderPipeline {
 struct SliceDraw {
     uniform: SliceU,
     texture: Option<wgpu::Texture>,
-    /// WP-MG3: the other piece.s texture at a slab bottom (see `SliceU::blend`).
+    /// The other piece.s texture at a slab bottom (see `SliceU::blend`).
     blend_texture: Option<wgpu::Texture>,
-    /// WP-MG2: the grid whose statics (Vs, peak) the draw samples.
+    /// The grid whose statics (Vs, peak) the draw samples.
     grid: u8,
-    /// WP-L1: a depth plane at the top of grid 0 (k = 0), which samples the stored
+    /// A depth plane at the top of grid 0 (k = 0), which samples the stored
     /// full-resolution surface Vs when it is resident.
     top: bool,
     /// Mesh cells (1 × 1 without relief).
@@ -780,7 +760,6 @@ impl Renderer {
                 },
                 texture_entry(4, vf, D::D3),
                 texture_entry(5, vf, D::D3),
-                texture_entry(6, vf, D::D3),
             ],
         });
         let slice_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -855,7 +834,7 @@ impl Renderer {
                 blend: None,
             },
         );
-        // WP-TOPO2: markers are depth-tested; the occluded style draws where hidden.
+        // Markers are depth-tested; the occluded style draws where hidden.
         let marker_layout = wgpu::VertexBufferLayout {
             array_stride: size_of::<MarkerInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -886,7 +865,7 @@ impl Renderer {
         let marker_behind_pipeline =
             marker_pipe("svs markers behind", "fs_marker_behind", wgpu::CompareFunction::Greater);
 
-        // WP-CTX2: context lines (alpha-blended, depth-tested, no depth write).
+        // Context lines (alpha-blended, depth-tested, no depth write).
         let wide_pipeline = pipeline(
             device,
             PipelineSpec {
@@ -925,7 +904,7 @@ impl Renderer {
         // LUT: 256 × 3 Rgba8Unorm, rows magnitude, vs, slip ([`lut_row`]).
         let mut lut_bytes = Vec::with_capacity(256 * 4 * LUT_ROWS.len());
         for name in LUT_ROWS {
-            for c in &statics.luts.get(name).expect("viewer LUT").rgb {
+            for c in &statics.luts.get(name).rgb {
                 lut_bytes.extend_from_slice(&rgba(*c));
             }
         }
@@ -965,7 +944,7 @@ impl Renderer {
         build_timings.textures_ms = t_lap.lap();
         let topo_gpu = scene.topography.clone().map(|t| topo::TopoGpu::new(gpu, t, &scene.georef));
         build_timings.topo_ms = t_lap.lap();
-        // TOPO: the rupture, its isochrones and the hypocentre sit below the local free
+        // The rupture, its isochrones and the hypocentre sit below the local free
         // surface (SW4 source depths are measured from the topography), so they are lifted
         // by the local elevation (`Topography::source_lift_km`).
         let lift = |pts: &[[f32; 3]]| match &topo_gpu {
@@ -1083,22 +1062,21 @@ impl Renderer {
     }
 
     /// The node grid of surface level `level`: the volume level's factors with fk = 1.
-    pub fn surface_level_grid(&self, level: u8) -> NodeGrid {
+    pub(crate) fn surface_level_grid(&self, level: u8) -> NodeGrid {
         let [fi, fj, _] = self.level_factors(level);
         self.scene.grid.level_grid([fi, fj, 1])
     }
 
     fn display_uniform(&self, state: &ViewState, resident: &ResidentView) -> DisplayU {
-        self.display_uniform_of(state, &resident.peak, &resident.vs, &resident.mask, 0)
+        self.display_uniform_of(state, &resident.peak, &resident.vs, 0)
     }
 
-    /// The display uniform with grid `grid`'s statics (WP-MG2).
+    /// The display uniform with grid `grid`'s statics.
     fn display_uniform_of(
         &self,
         state: &ViewState,
         peak: &Option<ResidentStatic>,
         vs: &Option<ResidentStatic>,
-        mask: &Option<ResidentStatic>,
         grid: u8,
     ) -> DisplayU {
         let scene = &self.scene;
@@ -1125,15 +1103,9 @@ impl Renderer {
         };
         let (peak, peak_q, has_peak) = stat(peak);
         let (vs, vs_q, has_vs) = stat(vs);
-        let (mask, mask_q, has_mask) = stat(mask);
         DisplayU {
-            mode: [
-                kind_id(state.display.kind),
-                scale_id(wave.scale),
-                0,
-                lut_row(spec.lut).unwrap_or(0),
-            ],
-            flags: [has_peak, has_vs * u32::from(has_vs_range), has_mask, 0],
+            mode: [kind_id(state.display.kind), scale_id(wave.scale), 0, lut_row(spec.lut)],
+            flags: [has_peak, has_vs * u32::from(has_vs_range), 0, 0],
             norm: norm_params(wave.vmax, wave.decades),
             surface_norm: norm_params(surface.vmax, surface.decades),
             vsn: [0.0, 0.0, vs_lo as f32, vs_inv_span as f32],
@@ -1141,17 +1113,14 @@ impl Renderer {
             peak_q,
             vs,
             vs_q,
-            mask,
-            mask_q,
         }
     }
 
-    /// The slices (and surface) to draw, in state order then the surface. WP-MG2: an axis
+    /// The slices (and surface) to draw, in state order then the surface. An axis
     /// slice is drawn as one piece per part of the scene it crosses (`svs_core::stack`),
     /// each sampling its own grid's plane or volume; vertical pieces are the slice's quad
     /// cut at the parts' shared boundary depth, so they meet on the same edge; a depth
-    /// slice lies in one part; an oblique slice is drawn once per grid, clipped to its
-    /// depth range. A single-part scene draws exactly as before.
+    /// slice lies in one part; a single-part scene draws one piece per slice.
     fn slice_draws(
         &self,
         state: &ViewState,
@@ -1162,7 +1131,6 @@ impl Renderer {
         let grids = self.scene.grid_list();
         let parts = self.scene.parts();
         let single = parts.len() == 1;
-        let (lo, hi) = geom::cell_box_km(grid);
         let far = [-1e30f32, -1e30, -1e30, 0.0];
         let far_hi = [1e30f32, 1e30, 1e30, 0.0];
         let volume_source = |g: u8| {
@@ -1186,7 +1154,8 @@ impl Renderer {
                 SliceLayer::WaveOverVs { wave_opacity } => (2, wave_opacity),
                 SliceLayer::Relief => (3, 0.0),
             };
-            if let Some((axis, index)) = geom::axis_of(&slice.orientation) {
+            {
+                let (axis, index) = geom::axis_of(&slice.orientation);
                 let index = index.min(grid.shape[axis.index()].saturating_sub(1));
                 if axis == Axis::Z && index == 0 {
                     depth_at_top = true;
@@ -1239,9 +1208,9 @@ impl Renderer {
                             .map(|p| {
                                 let lg = self.flat_level_grid(part.grid, p.level);
                                 let dims = upload::texture_dims(&p.texture);
-                                // WP-L2: a cropped plane starts at its offset.
+                                // A cropped plane starts at its offset.
                                 let cropped = crop_xy(&lg, p.offset, dims, axis);
-                                let m = upload::plane_affine_dims(
+                                let m = upload::plane_affine(
                                     &shifted(&lg, p.offset),
                                     axis,
                                     p.index as usize,
@@ -1252,7 +1221,7 @@ impl Renderer {
                             })
                     };
                     let plane = plane_of(part);
-                    // WP-MG3: across a slab's bottom, both pieces draw
+                    // Across a slab's bottom, both pieces draw
                     // `v1 · (v0 / v1(z_L))^w` (slices.wgsl): the level-1 field's vertical
                     // course with the slab's lateral detail (v0 clamped at its last layer
                     // z_L), faded out over one coarse cell; so the 200 m / 400 m boundary
@@ -1293,7 +1262,7 @@ impl Renderer {
                     } else {
                         None
                     };
-                    // WP-L2: a cropped plane draws only the part its texture covers (with the
+                    // A cropped plane draws only the part its texture covers (with the
                     // blend partner's crop too); the rest of the piece samples the coarse
                     // volume, so nothing is blank while the crop follows the view.
                     let crop = intersect_xy(
@@ -1326,39 +1295,10 @@ impl Renderer {
                             d.blend_texture = Some(t.clone());
                         }
                         d.grid = part.grid;
-                        self.topo_mesh(&mut d, &q, Some(axis), state.display.relief_shading);
+                        self.topo_mesh(&mut d, &q, axis, state.display.relief_shading);
                         out.push((d, if first { outline.clone() } else { Vec::new() }));
                         first = false;
                     }
-                }
-            } else {
-                let Some(plane) = geom::oblique_of(&slice.orientation) else { continue };
-                let Some((poly, quad)) = geom::oblique_polygon(grid, &plane) else { continue };
-                // A hair of slack so fragments on the box faces survive f32 rounding.
-                let eps = DVec3::splat(1e-5);
-                let mut first = true;
-                for (n, g) in grids.iter().enumerate() {
-                    let (mut clip_lo, mut clip_hi) = (lo - eps, hi + eps);
-                    if !single {
-                        // The grid's depth range (its parts, top to bottom).
-                        let mine: Vec<_> = parts.iter().filter(|p| p.grid == g.n).collect();
-                        let top = mine.first().map(|p| p.z_range_km(grid, lo.z, hi.z)[1]);
-                        let bot = mine.last().map(|p| p.z_range_km(grid, lo.z, hi.z)[0]);
-                        let (Some(top), Some(bot)) = (top, bot) else { continue };
-                        clip_lo.z = bot;
-                        clip_hi.z = top;
-                    }
-                    let mut d = self.slice_draw(
-                        &quad,
-                        (v4(clip_lo), v4(clip_hi)),
-                        volume_source(n as u8),
-                        [layer, 0],
-                        opacity,
-                    );
-                    d.grid = n as u8;
-                    self.topo_mesh(&mut d, &quad, None, state.display.relief_shading);
-                    out.push((d, if first { poly.clone() } else { Vec::new() }));
-                    first = false;
                 }
             }
         }
@@ -1373,35 +1313,35 @@ impl Renderer {
                     let g = self.surface_level_grid(s.level);
                     let dims = upload::texture_dims(&s.texture);
                     crop = crop_xy(&g, s.offset, dims, Axis::Z);
-                    let m = upload::plane_affine_dims(&shifted(&g, s.offset), Axis::Z, 0, dims);
+                    let m = upload::plane_affine(&shifted(&g, s.offset), Axis::Z, 0, dims);
                     let m = upload::layout_affine(&s.texture, m);
                     Some((m, s.companding, s.texture.clone()))
                 }
                 None => volume_source(0),
             };
-            // WP-L2: a cropped surface frame covers part of the face; the coarse volume's top
+            // A cropped surface frame covers part of the face; the coarse volume's top
             // layer the rest.
             for (q, fine) in split_quad(&quad, crop) {
                 let src = if fine { source.clone() } else { volume_source(0) };
                 let mut d = self.slice_draw(&q, (far, far_hi), src, [0, 1], 0.0);
-                self.topo_mesh(&mut d, &q, Some(Axis::Z), state.display.relief_shading);
+                self.topo_mesh(&mut d, &q, Axis::Z, state.display.relief_shading);
                 out.push((d, Vec::new()));
             }
         }
         out
     }
 
-    /// WP-MG2: the level grid of grid `grid` at `level` in the flat scene space (the
+    /// The level grid of grid `grid` at `level` in the flat scene space (the
     /// renderer's [`Self::level_grid`] for a single-grid scene).
-    pub fn flat_level_grid(&self, grid: u8, level: u8) -> NodeGrid {
+    pub(crate) fn flat_level_grid(&self, grid: u8, level: u8) -> NodeGrid {
         if self.scene.grids.len() <= 1 && grid == 0 {
             return self.level_grid(level);
         }
         self.scene.grid_list()[usize::from(grid)].flat_level(&self.scene.grid, level)
     }
 
-    /// WP-TOPO: turn a draw into a displaced height-field mesh (no-op without relief).
-    fn topo_mesh(&self, d: &mut SliceDraw, quad: &geom::Quad, normal: Option<Axis>, shade: f32) {
+    /// Turn a draw into a displaced height-field mesh (no-op without relief).
+    fn topo_mesh(&self, d: &mut SliceDraw, quad: &geom::Quad, normal: Axis, shade: f32) {
         let Some(t) = &self.topo else { return };
         let m = t.mesh(quad, normal, shade);
         let u = &mut d.uniform;
@@ -1413,7 +1353,7 @@ impl Renderer {
         d.cells = m.segments[0] * m.segments[1];
     }
 
-    /// WP-TOPO: a line from `a` to `b` (world km, flat) as drawn: subdivided on the mesh
+    /// A line from `a` to `b` (world km, flat) as drawn: subdivided on the mesh
     /// lattice and displaced by the relief; the two ends without relief.
     fn line_points(&self, a: DVec3, b: DVec3) -> Vec<DVec3> {
         match &self.topo {
@@ -1422,7 +1362,7 @@ impl Renderer {
         }
     }
 
-    /// WP-TOPO2: the relief mesh step (level-0 cells per horizontal mesh cell) a view would
+    /// The relief mesh step (level-0 cells per horizontal mesh cell) a view would
     /// draw with, and the base step; `None` without relief.
     pub fn relief_mesh_step(
         &self,
@@ -1432,15 +1372,7 @@ impl Renderer {
         self.topo.as_ref().map(|t| (t.step_for_view(camera, size), t.step))
     }
 
-    /// WP-TOPO: a flat world point as drawn.
-    fn shown_point(&self, p: [f64; 3]) -> [f64; 3] {
-        match &self.topo {
-            Some(t) => t.topo.displace_km_at(t.level, DVec3::from_array(p)).to_array(),
-            None => p,
-        }
-    }
-
-    /// WP-CTX2: the context a view draws: the draped, clipped polylines of each visible
+    /// The context a view draws: the draped, clipped polylines of each visible
     /// line kind (see [`context::draped_lines`]) and the visible places' marker positions.
     /// On a relief drawn with a mesh coarser than its elevation level the lines follow the
     /// mesh lattice of the top face. Empty without context, or with the block's top cut.
@@ -1538,7 +1470,7 @@ impl Renderer {
     }
 
     /// [`Self::draw`] with axis slices and the surface shrunk to boxes (§27.8 block faces,
-    /// WP-R5): an axis slice whose id is in `clips.slices`, and the surface if
+    /// §27.8): an axis slice whose id is in `clips.slices`, and the surface if
     /// `clips.surface` is set, draw only the part of their quad inside the box.
     pub fn draw_clipped(
         &self,
@@ -1575,13 +1507,12 @@ impl Renderer {
             s.as_ref().map(|s| s.texture.create_view(&Default::default()))
         };
         // Group 0 of one grid: the frame, its display uniform (its statics' affines) and
-        // its static textures (WP-MG2: one per grid drawn; grid 0's for everything else).
+        // its static textures (one per grid drawn; grid 0's for everything else).
         let make_group0 = |display_u: &DisplayU,
                            peak: &Option<ResidentStatic>,
-                           vs: &Option<ResidentStatic>,
-                           mask: &Option<ResidentStatic>| {
+                           vs: &Option<ResidentStatic>| {
             let display_buf = uniform("svs display", bytemuck::bytes_of(display_u));
-            let (peak_v, vs_v, mask_v) = (static_view(peak), static_view(vs), static_view(mask));
+            let (peak_v, vs_v) = (static_view(peak), static_view(vs));
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("svs group 0"),
                 layout: &self.group0_layout,
@@ -1608,40 +1539,27 @@ impl Renderer {
                             vs_v.as_ref().unwrap_or(&self.dummy_view),
                         ),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(
-                            mask_v.as_ref().unwrap_or(&self.dummy_view),
-                        ),
-                    },
                 ],
             })
         };
         let display_u = self.display_uniform(state, resident);
-        let group0 = make_group0(&display_u, &resident.peak, &resident.vs, &resident.mask);
-        // WP-L1: the top face's statics with the surface Vs (its affine puts the surface at
+        let group0 = make_group0(&display_u, &resident.peak, &resident.vs);
+        // The top face's statics with the surface Vs (its affine puts the surface at
         // k = 0 of a one-layer block).
         let surface_group = resident.surface_vs.as_ref().map(|_| {
-            let u = self.display_uniform_of(
-                state,
-                &resident.peak,
-                &resident.surface_vs,
-                &resident.mask,
-                0,
-            );
-            make_group0(&u, &resident.peak, &resident.surface_vs, &resident.mask)
+            let u = self.display_uniform_of(state, &resident.peak, &resident.surface_vs, 0);
+            make_group0(&u, &resident.peak, &resident.surface_vs)
         });
         let lower_groups: Vec<(u8, wgpu::BindGroup)> = resident
             .grids
             .iter()
             .map(|r| {
-                let none = None;
-                let u = self.display_uniform_of(state, &r.peak, &r.vs, &none, r.grid);
-                (r.grid, make_group0(&u, &r.peak, &r.vs, &none))
+                let u = self.display_uniform_of(state, &r.peak, &r.vs, r.grid);
+                (r.grid, make_group0(&u, &r.peak, &r.vs))
             })
             .collect();
 
-        // WP-TOPO2: the relief mesh resolution of this frame, from the screen.
+        // The relief mesh resolution of this frame, from the screen.
         if let Some(t) = &self.topo {
             t.set_frame_step(view.camera, size);
         }
@@ -1684,7 +1602,7 @@ impl Renderer {
                     },
                 ],
             }));
-            // R4: slice outlines are always drawn (Layers has no switch for them).
+            // Slice outlines are always drawn (Layers has no switch for them).
             for (k, p) in outline.iter().enumerate() {
                 let q = outline[(k + 1) % outline.len()];
                 for w in self.line_points(*p, q).windows(2) {
@@ -1698,7 +1616,7 @@ impl Renderer {
             }
         }
         if state.layers.domain_box {
-            // R6: with block faces (clipped draws) the box is the cut block's box, the
+            // With block faces (clipped draws) the box is the cut block's box, the
             // faces' clip, so outline and faces agree in extent at any exaggeration and no
             // edge of the uncut domain floats in front of a cut face; otherwise the cell box.
             let (lo, hi) = match clips.slices.first().map(|c| c.1).or(clips.surface) {
@@ -1706,7 +1624,7 @@ impl Renderer {
                 None => geom::cell_box_km(&self.scene.grid),
             };
             for e in geom::box_edges(lo, hi) {
-                // TOPO: with relief the top edges follow the ground (the bottom stays flat).
+                // With relief the top edges follow the ground (the bottom stays flat).
                 for w in self.line_points(e[0], e[1]).windows(2) {
                     for v in w {
                         lines.push(LineVertex {
@@ -1717,7 +1635,7 @@ impl Renderer {
                 }
             }
         }
-        // WP-MG2: light outlines of each grid's depth range, so the stack is visible.
+        // Light outlines of each grid's depth range, so the stack is visible.
         if state.layers.grid_outlines && self.scene.multi_grid() {
             let (lo, hi) = match clips.slices.first().map(|c| c.1).or(clips.surface) {
                 Some([a, b]) => (DVec3::from_array(a), DVec3::from_array(b)),
@@ -1810,17 +1728,12 @@ impl Renderer {
             size_px: size,
             shape,
         };
-        if state.layers.pick_markers {
-            for p in &state.picks {
-                markers.push(marker(self.shown_point(p.node_km), p.colour, PICK_PX, 0));
-            }
-        }
         if state.layers.hypocentre
             && let Some(h) = self.hypocentre_km
         {
             markers.push(marker(h, HYPOCENTRE_RGB, HYPOCENTRE_PX, 1));
         }
-        // WP-CTX2: context places (normal style only: hidden ones are not drawn) and lines.
+        // Context places (normal style only: hidden ones are not drawn) and lines.
         let n_occludable = markers.len() as u32;
         let ctx_lists = self.context_draw_lists(view, clips);
         for (kind, p) in &ctx_lists.places {
@@ -1905,7 +1818,7 @@ impl Renderer {
             const SURFACE: u16 = u16::MAX;
             let mut bound = 0u16;
             for (g, (d, _)) in slice_groups.iter().zip(&draws) {
-                // WP-MG2: a piece of a lower grid samples that grid's statics.
+                // A piece of a lower grid samples that grid's statics.
                 let want = if lower_groups.iter().any(|l| l.0 == d.grid) {
                     u16::from(d.grid)
                 } else if surface_group.is_some() && d.grid == 0 && d.top {
@@ -1960,7 +1873,7 @@ impl Renderer {
             }
 
             if let Some(buf) = &marker_buf {
-                // WP-TOPO2: occluded parts first (depth Greater, no write), then the
+                // Occluded parts first (depth Greater, no write), then the
                 // normal style where the marker is in front.
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.set_pipeline(&self.marker_behind_pipeline);

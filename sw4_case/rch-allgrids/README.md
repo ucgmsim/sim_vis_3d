@@ -1,5 +1,9 @@
 # RCH all-grid rerun: the cut-down Fiordland case with `ssioutput grids=all mode=mag`
 
+> **Removed from the tree (2026-12-06):** the study scripts, check outputs, gate scripts,
+> overhead inputs and large run logs this README cites are in git history (commit
+> `c2bc3d6`); the inputs and job scripts needed to rerun the case are kept.
+
 This reruns `sw4_case/rch` (read its README first: Fiordland Mw 5.15, cut-down domain, source,
 material, receivers) on RCH on 2026-12-05 with the SW4 branch `ssioutput-all-grids`
 (ucgmsim/sw4 PR 49, commit e8da5b05).

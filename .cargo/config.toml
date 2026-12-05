@@ -1,10 +1,8 @@
 # Shared build settings (DESIGN.md §11.2, §19 "Build and machine rules").
 
 [build]
-# 8 cores shared with other agents' Python tests and benchmarks. A single agent working
-# alone may override with CARGO_BUILD_JOBS=8. All agents share one target dir (target/,
-# set by the dev shell as CARGO_TARGET_DIR): concurrent cargo runs serialise on its lock;
-# do not work around that with private target dirs.
+# 8 cores shared with other work. Override with CARGO_BUILD_JOBS=8 when working alone.
+# The dev shell sets CARGO_TARGET_DIR to target/; concurrent cargo runs serialise on its lock.
 jobs = 3
 
 [target.x86_64-unknown-linux-gnu]

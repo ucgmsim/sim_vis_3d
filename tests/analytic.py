@@ -1,4 +1,4 @@
-"""Analytic fields for the fake SW4 case (DESIGN.md §20).
+"""Analytic fields for the fake SW4 case.
 
 Everything here is a closed-form function of SW4 coordinates (x, y, z in m,
 z down) and SW4 time (s), so tests can compare any reader, at any node, with
@@ -6,22 +6,14 @@ the exact value. The constants describe the fake case `fake_sw4` writes: every
 dimension of the volume is distinct and the grid azimuth is not 0, so a
 transposed or mirrored axis cannot pass unnoticed.
 
-Two wavefields are offered:
-
-- `velocity`: a decaying, tapered plane wave. SW4 writes this kind of field
-  when it is driven by a slip-rate rupture (DESIGN.md §5.1): it dies out by
-  the end of the record, and its time integral `displacement` keeps a static
-  offset, which is the pattern check V1 accepts as velocity.
-- `step_displacement`: a smooth step that keeps its final offset. SW4 writes
-  this kind of field for a point source with a step-like time function, and V1
-  must refuse it when it is declared as velocity.
+The wavefield `velocity` is a decaying, tapered plane wave, the kind of
+field SW4 writes when it is driven by a slip-rate rupture.
 
 The material (`vs`, `vp`, `rho`) varies along all three axes.
 """
 
 import numpy as np
 import numpy.typing as npt
-from scipy import special
 
 NT = 60
 """Number of frames in the fake `.ssi`."""
@@ -63,13 +55,6 @@ DECAY_M = 4000.0
 PROPAGATION_DEG = 40.0
 """Propagation direction, from SW4's x axis towards its y axis (degrees)."""
 
-STEP_DELAY_S = 1.0
-"""Time at which the step of `step_displacement` passes `ORIGIN_M` (s)."""
-STEP_SPEED_M_S = 6000.0
-"""Speed at which the step of `step_displacement` sweeps the volume (m/s), fast
-enough that it has passed every node well before the last frame."""
-STEP_WIDTH_S = 0.5
-"""Rise time scale of the step of `step_displacement` (s)."""
 
 REFINEMENT_Z_M = 4000.0
 """Depth of the mesh-refinement interface in two-patch volimages (m)."""
@@ -160,70 +145,6 @@ def velocity(
     phase = 2 * np.pi * FREQUENCY_HZ * (t - _delay(x, y))
     shape = np.sin(phase) * _depth_factor(z) * taper(t)
     return shape[..., np.newaxis] * np.asarray(AMPLITUDE_M_S)
-
-
-def _antiderivative(
-    t: npt.NDArray[np.float64], delay: npt.NDArray[np.float64]
-) -> npt.NDArray[np.float64]:
-    """An antiderivative in t of sin(omega (t - delay)) (1 + cos(Omega t)) / 2."""
-    omega = 2 * np.pi * FREQUENCY_HZ
-    big = np.pi / T_END_S
-    p = omega * delay
-    return 0.5 * (
-        -np.cos(omega * t - p) / omega
-        - 0.5 * np.cos((omega + big) * t - p) / (omega + big)
-        - 0.5 * np.cos((omega - big) * t - p) / (omega - big)
-    )
-
-
-def displacement(
-    t: npt.ArrayLike, x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike
-) -> npt.NDArray[np.float64]:
-    """Evaluate the exact time integral of `velocity` from t = 0.
-
-    Parameters
-    ----------
-    t, x, y, z : array-like
-        Time (s) and SW4 coordinates (m), broadcast together.
-
-    Returns
-    -------
-    np.ndarray
-        ``(..., 3)`` integral of `velocity` over [0, t] (m).
-    """
-    t, x, y, z = np.broadcast_arrays(*(np.asarray(a, np.float64) for a in (t, x, y, z)))
-    delay = _delay(x, y)
-    shape = (_antiderivative(t, delay) - _antiderivative(np.zeros_like(t), delay)) * (
-        _depth_factor(z)
-    )
-    return shape[..., np.newaxis] * np.asarray(AMPLITUDE_M_S)
-
-
-def step_displacement(
-    t: npt.ArrayLike, x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike
-) -> npt.NDArray[np.float64]:
-    """Evaluate a step-like displacement field that keeps a static offset.
-
-    u_c = A_c' (1 + erf((t - t0 - delay) / tau)) / 2 exp(-z / L), with A' the
-    plane-wave amplitudes read as metres, and the delay from `ORIGIN_M` along
-    the plane wave's direction at `STEP_SPEED_M_S`.
-
-    Parameters
-    ----------
-    t, x, y, z : array-like
-        Time (s) and SW4 coordinates (m), broadcast together.
-
-    Returns
-    -------
-    np.ndarray
-        ``(..., 3)`` displacement in SW4 components (m).
-    """
-    t, x, y, z = np.broadcast_arrays(*(np.asarray(a, np.float64) for a in (t, x, y, z)))
-    delay = (
-        (_delay(x, y) - _delay(ORIGIN_M[0], ORIGIN_M[1])) * SPEED_M_S / STEP_SPEED_M_S
-    )
-    step = 0.5 * (1.0 + special.erf((t - STEP_DELAY_S - delay) / STEP_WIDTH_S))
-    return (step * _depth_factor(z))[..., np.newaxis] * np.asarray(AMPLITUDE_M_S)
 
 
 def vs(x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike) -> npt.NDArray[np.float64]:

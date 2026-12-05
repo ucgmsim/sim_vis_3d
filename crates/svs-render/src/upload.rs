@@ -5,13 +5,12 @@
 //! uploads with no transpose. A plane (at any pyramid level) is the same with its normal's
 //! extent 1.
 //!
-//! R4: §15.2 makes L0 planes 2D textures. They are 3D textures of extent 1 along the
+//! §15.2 makes L0 planes 2D textures. They are 3D textures of extent 1 along the
 //! normal here, so planes, the surface frame and volumes share one upload path, one
 //! affine formula and one shader path (linear filtering across an extent of 1 with
 //! clamp-to-edge returns the single texel). Memory and bandwidth are identical.
 //!
-//! R9: the data arrive as svs-core's [`TexBuf`] (moved there from svs-store, §24.1), so
-//! WP-R4's borrowed `TexData` adapter is gone. Wavefield textures are `R8Unorm` companded
+//! The data arrive as svs-core's [`TexBuf`] (§24.1). Wavefield textures are `R8Unorm` companded
 //! codes ([`TexBuf::Codes`]) with their [`Companding`]; static fields may be f16.
 
 use crate::{ResidentPlane, ResidentStatic, ResidentVolume, WAVE_FORMAT_F16, WAVE_FORMAT_U8};
@@ -34,7 +33,7 @@ fn bytes_of(data: &TexBuf) -> &[u8] {
 /// The shader's decode vector of a buffer (the WGSL `decode`): `[a, c, max_code, 1]` for
 /// codes, so that value = exp(a·u + c) for an `R8Unorm` sample u = q/max_code
 /// ([`Companding::shader_params`]); `[0, 0, 0, 0]` (identity) for f16.
-pub fn decode_params(data: &TexBuf) -> [f32; 4] {
+pub(crate) fn decode_params(data: &TexBuf) -> [f32; 4] {
     match data {
         TexBuf::Codes { companding, .. } => {
             let [a, c, m, _] = companding.shader_params();
@@ -78,7 +77,7 @@ pub enum UploadError {
     },
 }
 
-/// WP-L1: whether a block is stored in the "ij" layout: a block one node deep in k (a
+/// Whether a block is stored in the "ij" layout: a block one node deep in k (a
 /// surface frame, a depth plane, a surface static) with more than one i row is uploaded as
 /// width = nj, height = ni, depth 1 instead of width = nk = 1, height = nj, depth = ni. The
 /// usual layout put a one-texel-wide image in each of ni slices, which the NVIDIA driver
@@ -140,27 +139,6 @@ pub fn texture_3d(
     });
     write(gpu, &tex, dims, data);
     Ok(tex)
-}
-
-/// Writes `data` into an existing 3D texture of the same size and format (reuse across
-/// frames without reallocating).
-pub fn write_texture_3d(
-    gpu: &crate::GpuContext,
-    texture: &wgpu::Texture,
-    dims: [usize; 3],
-    data: &TexBuf,
-) -> Result<(), UploadError> {
-    check(gpu, dims, data)?;
-    let want = (extent(dims), format_of(data));
-    let have = (texture.size(), texture.format());
-    if texture.usage().contains(IJ_MARKER) != ij_layout(dims) {
-        return Err(UploadError::Mismatch { have, want });
-    }
-    if have != want {
-        return Err(UploadError::Mismatch { have, want });
-    }
-    write(gpu, texture, dims, data);
-    Ok(())
 }
 
 fn write(gpu: &crate::GpuContext, tex: &wgpu::Texture, dims: [usize; 3], data: &TexBuf) {
@@ -243,7 +221,7 @@ pub fn texture_dims(t: &wgpu::Texture) -> [usize; 3] {
     [s.depth_or_array_layers as usize, s.height as usize, s.width as usize]
 }
 
-/// WP-L1: an affine from [`tex_from_world`] (rows u ↔ k, v ↔ j, w ↔ i) for `t`'s layout:
+/// An affine from [`tex_from_world`] (rows u ↔ k, v ↔ j, w ↔ i) for `t`'s layout:
 /// rows (j, i, k) for an ij-layout texture, unchanged otherwise.
 pub fn layout_affine(t: &wgpu::Texture, m: [[f64; 4]; 3]) -> [[f64; 4]; 3] {
     if t.usage().contains(IJ_MARKER) { [m[1], m[2], m[0]] } else { m }
@@ -273,20 +251,10 @@ pub fn level_affine(level_grid: &NodeGrid, dims: [usize; 3]) -> [[f64; 4]; 3] {
     tex_from_world(level_grid.origin_m, level_grid.h_m, dims)
 }
 
-/// The affine of the plane normal to `axis` at level index `index` of `level_grid` (its
-/// node block starts at `index` along the normal and has extent 1 there).
-pub fn plane_affine(level_grid: &NodeGrid, axis: Axis, index: usize) -> [[f64; 4]; 3] {
-    let a = axis.index();
-    let mut origin = level_grid.origin_m;
-    origin[a] += index as f64 * level_grid.h_m[a];
-    let mut dims = level_grid.shape;
-    dims[a] = 1;
-    tex_from_world(origin, level_grid.h_m, dims)
-}
-
-/// WP-MG2: [`plane_affine`] for a plane texture of `dims` (a slab's level-0 plane has fewer
-/// layers than the level grid; its layers start at the grid's first).
-pub fn plane_affine_dims(
+/// The affine of the plane normal to `axis` at level index `index` of `level_grid`, for a
+/// texture of `dims` (extent 1 along the normal; a slab's level-0 plane has fewer layers
+/// than the level grid, starting at the grid's first).
+pub fn plane_affine(
     level_grid: &NodeGrid,
     axis: Axis,
     index: usize,
@@ -358,7 +326,9 @@ mod tests {
             let g = grid.level_grid(factors);
             let p = g.node_world_km([5, 3, 4]).to_array();
             for (axis, idx) in [(Axis::X, 5), (Axis::Y, 3), (Axis::Z, 4)] {
-                let [u, v, w] = apply(&plane_affine(&g, axis, idx), p);
+                let mut dims = g.shape;
+                dims[axis.index()] = 1;
+                let [u, v, w] = apply(&plane_affine(&g, axis, idx, dims), p);
                 let along = [w, v, u][axis.index()];
                 assert!((along - 0.5).abs() < 1e-12, "{factors:?} {axis:?}");
             }

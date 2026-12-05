@@ -1,1 +1,0 @@
-[db0.5_zfp] ok=True ratio=18.75 hmag_lv_p999=0.23 

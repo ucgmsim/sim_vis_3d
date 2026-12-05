@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// The session camera (§12.1). Lives here rather than in svs-session because the camera
 /// maths below needs it and svs-core cannot depend on the session; svs-session re-exports it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Camera {
     /// Orbit centre, world km.
@@ -26,19 +26,19 @@ pub struct Camera {
     pub vertical_exaggeration: f64,
 }
 
-/// R0 default: eye azimuth from the south-west (§12.1 "from the south-west").
+/// Default eye azimuth from the south-west (§12.1 "from the south-west").
 pub const DEFAULT_YAW_DEG: f64 = 225.0;
 /// Default pitch (§12.1).
 pub const DEFAULT_PITCH_DEG: f64 = 35.0;
-/// R0 default: eye distance with no scene (`ViewState::initial` frames the domain).
-pub const DEFAULT_DISTANCE_KM: f64 = 50.0;
-/// R0 default: perspective vertical field of view (design silent).
+/// Default eye distance with no scene (`ViewState::initial` frames the domain).
+pub(crate) const DEFAULT_DISTANCE_KM: f64 = 50.0;
+/// Default perspective vertical field of view.
 pub const DEFAULT_FOV_Y_DEG: f64 = 30.0;
 /// Default vertical exaggeration (§12.1).
 pub const DEFAULT_VERTICAL_EXAGGERATION: f64 = 1.0;
 
 impl Default for Camera {
-    /// R0: the design gives the initial camera only relative to the domain ("framing the
+    /// The design gives the initial camera only relative to the domain ("framing the
     /// domain from the south-west at pitch 35°", computed by `ViewState::initial`). With no
     /// scene: target at the origin and the `DEFAULT_*` constants above.
     fn default() -> Self {
@@ -54,7 +54,7 @@ impl Default for Camera {
 }
 
 /// Camera projection (§12.1).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Projection {
     /// Perspective with a vertical field of view.
@@ -70,7 +70,7 @@ pub enum Projection {
 }
 
 impl Default for Projection {
-    /// R0: [`DEFAULT_FOV_Y_DEG`] (design silent).
+    /// [`DEFAULT_FOV_Y_DEG`].
     fn default() -> Self {
         Projection::Perspective { fov_y_deg: DEFAULT_FOV_Y_DEG }
     }
@@ -98,17 +98,17 @@ pub struct CameraMatrices {
     pub eye_km: DVec3,
 }
 
-/// R4: perspective near plane as a fraction of `distance_km` (design silent). Together
+/// Perspective near plane as a fraction of `distance_km`. Together
 /// with [`FAR_FACTOR`] and [`MIN_FAR_KM`] this keeps Depth32Float resolution below a few
 /// metres anywhere in a framed domain.
-pub const NEAR_FRACTION: f64 = 0.01;
-/// R4: the far plane is `max(FAR_FACTOR · distance_km, MIN_FAR_KM)` (perspective), and the
+pub(crate) const NEAR_FRACTION: f64 = 0.01;
+/// The far plane is `max(FAR_FACTOR · distance_km, MIN_FAR_KM)` (perspective), and the
 /// orthographic depth range is ± that around the eye.
-pub const FAR_FACTOR: f64 = 100.0;
-/// R4: smallest far plane (km), so a camera zoomed close in still sees across the domain.
-pub const MIN_FAR_KM: f64 = 2000.0;
+pub(crate) const FAR_FACTOR: f64 = 100.0;
+/// Smallest far plane (km), so a camera zoomed close in still sees across the domain.
+pub(crate) const MIN_FAR_KM: f64 = 2000.0;
 
-/// R4 pixel convention (design silent), used by [`Camera::project`] and
+/// The pixel convention, used by [`Camera::project`] and
 /// [`Camera::ray_through_pixel`] alike: x right, y down, in physical pixels, with **integer
 /// values at pixel centres** (the centre of the top-left pixel is (0, 0); pixel (i, j)
 /// covers [i − ½, i + ½) × [j − ½, j + ½)). So `floor(project(p) + 0.5)` is the pixel a
@@ -162,7 +162,7 @@ impl Camera {
 
     /// (near, far) of the projection in view-space distance along `forward` (km).
     /// Perspective: (0.01 d, max(100 d, 2000 km)); orthographic: symmetric about the eye.
-    pub fn clip_planes(&self) -> (f64, f64) {
+    pub(crate) fn clip_planes(&self) -> (f64, f64) {
         let d = self.distance_km.abs().max(1e-9);
         let far = (FAR_FACTOR * d).max(MIN_FAR_KM);
         match self.projection {

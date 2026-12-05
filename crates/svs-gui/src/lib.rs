@@ -9,20 +9,18 @@
 //! test feeds synthetic pointer and key events and checks the session (see
 //! `tests/headless.rs`).
 //!
-//! Owner: WP-R6 (with `crates/svs/src/view.rs`, which hosts it in eframe).
-//!
-//! `// R6:` decisions (design silent or overridden):
-//! - Mouse (§17.2 revised by the WP-R6 brief): left-drag on a face moves that cut, on a
+//! Interaction:
+//! - Mouse (§17.2): left-drag on a face moves that cut, on a
 //!   free slice moves the slice, elsewhere orbits; right- or middle-drag (or Shift + left
 //!   on the background) pans; wheel zooms about the point under the pointer; click (no
-//!   drag) drops a pick and selects a clicked slice; double-click on a face resets its cut
-//!   and takes back the pick its first click dropped; Shift+click on a face adds a free
+//!   drag) selects a clicked slice and names a clicked town or station; double-click on a
+//!   face resets its cut; Shift+click on a face adds a free
 //!   slice on it (drag it off the face into the cut-away part).
 //! - Drags send absolute positions (`set_cut`/`move_slice` with `position_km`, cameras
 //!   from the drag-start camera), so a dropped frame loses nothing; one batch per frame.
 //! - Keys: `1` looks along grid north (from the south), `2` along grid east (from the
 //!   west), `3` straight down with grid north up; `m` is the map view (map north up).
-//! - "Vs overlay" is the block faces' layer (`DisplayState::face_layer`, added in R6).
+//! - "Vs overlay" is the block faces' layer (`DisplayState::face_layer`).
 
 pub mod interact;
 mod panels;
@@ -40,7 +38,7 @@ use svs_session::{
 
 /// What the host (eframe app in `svs view`, or a test) provides for the 3D view.
 ///
-/// R6: the host renders the scene (the engine ticks at the requested size) and returns an
+/// The host renders the scene (the engine ticks at the requested size) and returns an
 /// egui texture id for its colour target, registered as a native texture.
 pub trait ViewHost {
     /// The 3D view is `size_px` physical pixels: render at that size (the engine's
@@ -79,8 +77,6 @@ pub struct GuiOptions {
 pub enum Selection {
     /// A free slice.
     Slice(u32),
-    /// A pick.
-    Pick(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,7 +84,7 @@ enum DragMode {
     Orbit,
     Pan,
     Face { face: Face, grab: DVec3 },
-    Slice { id: u32, grab: DVec3, normal: DVec3, axis: Option<Axis>, applied: f64 },
+    Slice { id: u32, grab: DVec3, normal: DVec3, axis: Axis },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,13 +102,11 @@ pub struct Gui {
     drag_cmd: Option<Command>,
     drag: Option<Drag>,
     hover: Option<Hit>,
-    /// WP-CTX2: the name of a clicked town or station, for the status line.
+    /// The name of a clicked town or station, for the status line.
     place_note: Option<String>,
     readout: Option<String>,
     selection: Option<Selection>,
     message: Option<String>,
-    last_click_pick: Option<(u32, f64)>,
-    pending_pick_select: bool,
     view_rect: Rect,
     view_px: [u32; 2],
     pixels_per_point: f32,
@@ -137,8 +131,6 @@ impl Gui {
             readout: None,
             selection: None,
             message: None,
-            last_click_pick: None,
-            pending_pick_select: false,
             view_rect: Rect::NOTHING,
             view_px: [1, 1],
             pixels_per_point: 1.0,
@@ -175,7 +167,7 @@ impl Gui {
         self.hover
     }
 
-    /// WP-TOPO2: the hover / drag highlight as drawn (world km, true scale): the face or
+    /// The hover / drag highlight as drawn (world km, true scale): the face or
     /// slice outline displaced by the relief ([`interact::shown_outline`]).
     pub fn highlight_outline_km(&self, state: &svs_session::ViewState) -> Option<Vec<DVec3>> {
         let cam = &state.camera;
@@ -190,7 +182,7 @@ impl Gui {
                 .slices
                 .iter()
                 .find(|s| s.id == id)
-                .and_then(|s| interact::slice_outline(&self.scene().grid, &s.orientation)),
+                .map(|s| interact::slice_outline(&self.scene().grid, &s.orientation)),
             Some(_) => None,
             None => self.hover.map(|h| h.outline),
         };
@@ -262,7 +254,6 @@ impl Gui {
         if commands.is_empty() {
             return;
         }
-        let picks = commands.iter().any(|c| matches!(c, Command::AddPick { .. }));
         let batch = CommandBatch { commands: commands.clone(), if_revision: None };
         match self.session.submit(Origin::Gui, batch) {
             Ok(applied) => {
@@ -270,28 +261,17 @@ impl Gui {
                 if let Some(m) = self.place_note.take() {
                     self.message = Some(m);
                 }
-                if picks && let Some(&id) = applied.created.picks.last() {
-                    self.selection = Some(Selection::Pick(id));
-                    if self.pending_pick_select {
-                        self.last_click_pick = Some((id, self.last_click_time()));
-                    }
-                }
                 if let Some(&id) = applied.created.slices.last() {
                     self.selection = Some(Selection::Slice(id));
                 }
             }
             Err(e) => self.message = Some(e.message.clone()),
         }
-        self.pending_pick_select = false;
         self.sent.extend(commands);
     }
 
-    fn last_click_time(&self) -> f64 {
-        self.last_click_pick.map_or(0.0, |p| p.1)
-    }
-
     // -----------------------------------------------------------------------------------
-    // keyboard (§17.2, revised by the WP-R6 brief)
+    // keyboard (§17.2)
     // -----------------------------------------------------------------------------------
 
     fn keyboard(&mut self, ctx: &egui::Context, snap: &Snapshot) {
@@ -348,17 +328,14 @@ impl Gui {
             Some(Selection::Slice(id)) if snap.state.slices.iter().any(|s| s.id == id) => {
                 self.push(Command::RemoveSlice { id });
             }
-            Some(Selection::Pick(id)) if snap.state.picks.iter().any(|p| p.id == id) => {
-                self.push(Command::RemovePick { id });
-            }
             _ => {}
         }
     }
 
     /// Queues a camera preset (and frames the domain from its direction).
-    /// WP-TOPO2: the same `set_view` command as `svs ctl view`, so the keys and the API
+    /// The same `set_view` command as `svs ctl view`, so the keys and the API
     /// agree (map view: orthographic, map north up).
-    pub fn camera_preset(&mut self, preset: CameraPreset) {
+    pub(crate) fn camera_preset(&mut self, preset: CameraPreset) {
         let view = match preset {
             CameraPreset::Default => ViewPreset::Default,
             CameraPreset::Map => ViewPreset::Map,
@@ -397,7 +374,7 @@ impl Gui {
             size_px[1] as f32,
         ]));
         let painter = ui.painter_at(rect);
-        // WP-L1: until the first frame is presented the view says what it is doing instead
+        // Until the first frame is presented the view says what it is doing instead
         // of staying blank.
         let presented = self.session.status().frame_stats.presented > 0;
         match host.view_texture(size_px).filter(|_| presented) {
@@ -433,7 +410,7 @@ impl Gui {
         self.decorate(&painter, snap);
     }
 
-    /// WP-CTX2: "name (town)" of the visible place marker within 8 points of `pos`.
+    /// "name (town)" of the visible place marker within 8 points of `pos`.
     fn place_under(
         &self,
         scene: &SceneInfo,
@@ -455,13 +432,12 @@ impl Gui {
     fn interact(&mut self, ctx: &egui::Context, resp: &egui::Response, snap: &Snapshot) {
         let state = &snap.state;
         let scene = self.session.scene().clone();
-        let (hover_pos, press_origin, pointer, shift, time) = ctx.input(|i| {
+        let (hover_pos, press_origin, pointer, shift) = ctx.input(|i| {
             (
                 i.pointer.hover_pos(),
                 i.pointer.press_origin(),
                 i.pointer.interact_pos(),
                 i.modifiers.shift,
-                i.time,
             )
         });
 
@@ -474,7 +450,7 @@ impl Gui {
                 None
             };
             self.readout = self.hover.map(|h| self.describe(&scene, state, &h));
-            // WP-CTX2: a town or station marker under the pointer names itself.
+            // A town or station marker under the pointer names itself.
             if resp.hovered()
                 && let Some(name) = hover_pos.and_then(|p| self.place_under(&scene, state, p))
             {
@@ -527,10 +503,10 @@ impl Gui {
                     Target::Face(face) => DragMode::Face { face, grab: h.point_km },
                     Target::Slice(id) => {
                         let o = state.slices.iter().find(|s| s.id == id).map(|s| s.orientation);
-                        match o.and_then(|o| interact::slice_normal(&o)) {
+                        match o.map(|o| interact::slice_normal(&o)) {
                             Some((normal, axis)) => {
                                 self.selection = Some(Selection::Slice(id));
-                                DragMode::Slice { id, grab: h.point_km, normal, axis, applied: 0.0 }
+                                DragMode::Slice { id, grab: h.point_km, normal, axis }
                             }
                             None => DragMode::Orbit,
                         }
@@ -577,7 +553,7 @@ impl Gui {
                     let n = face.outward_normal();
                     if let Some(s) = interact::drag_along(&drag.camera, &ray, *grab, n) {
                         let axis = face.axis();
-                        // WP-TOPO: the cut is an index-space position.
+                        // The cut is an index-space position.
                         let km = interact::user_position_of(
                             axis,
                             interact::flat_point(self.session.scene(), *grab + n * s),
@@ -595,38 +571,18 @@ impl Gui {
                         ));
                     }
                 }
-                DragMode::Slice { id, grab, normal, axis, applied } => {
+                DragMode::Slice { id, grab, normal, axis } => {
                     let ray = self.ray_at(&drag.camera, p);
                     if let Some(s) = interact::drag_along(&drag.camera, &ray, *grab, *normal) {
-                        match axis {
-                            Some(a) => {
-                                let km = interact::user_position_of(
-                                    *a,
-                                    interact::flat_point(self.session.scene(), *grab + *normal * s),
-                                );
-                                self.drag_cmd = Some(Command::MoveSlice {
-                                    id: *id,
-                                    to: SlicePosition::PositionKm(km),
-                                });
-                                self.readout = Some(format!(
-                                    "slice {id}: {km:.2} km {}",
-                                    interact::axis_meaning(*a)
-                                ));
-                            }
-                            None => {
-                                // Oblique: relative moves (no absolute axis position).
-                                let delta = s - *applied;
-                                if delta.abs() > 1e-9 {
-                                    self.drag_cmd = Some(Command::MoveSlice {
-                                        id: *id,
-                                        to: SlicePosition::DeltaKm(delta),
-                                    });
-                                    *applied = s;
-                                }
-                                self.readout =
-                                    Some(format!("slice {id}: moved {s:.2} km along its normal"));
-                            }
-                        }
+                        let a = axis;
+                        let km = interact::user_position_of(
+                            *a,
+                            interact::flat_point(self.session.scene(), *grab + *normal * s),
+                        );
+                        self.drag_cmd =
+                            Some(Command::MoveSlice { id: *id, to: SlicePosition::PositionKm(km) });
+                        self.readout =
+                            Some(format!("slice {id}: {km:.2} km {}", interact::axis_meaning(*a)));
                     }
                 }
             }
@@ -636,7 +592,7 @@ impl Gui {
             self.drag = None;
         }
 
-        // WP-CTX2: clicking a town or station marker shows its name in the status line.
+        // Clicking a town or station marker shows its name in the status line.
         if resp.clicked_by(egui::PointerButton::Primary)
             && let Some(name) = hover_pos.and_then(|p| self.place_under(&scene, state, p))
         {
@@ -645,12 +601,6 @@ impl Gui {
         }
         // Clicks.
         if resp.double_clicked() {
-            if let Some((id, t)) = self.last_click_pick.take()
-                && id != u32::MAX
-                && time - t < 1.0
-            {
-                self.push(Command::RemovePick { id });
-            }
             if let Some(Hit { target: Target::Face(face), .. }) = self.hover {
                 let (axis, side) = face.cut();
                 let a = face.axis().index();
@@ -671,13 +621,8 @@ impl Gui {
                     };
                     self.push(Command::AddSlice { spec, label: None });
                 }
-            } else {
-                if let Target::Slice(id) = hit.target {
-                    self.selection = Some(Selection::Slice(id));
-                }
-                self.push(Command::AddPick { hit: interact::pick_hit(&scene, state, &hit) });
-                self.pending_pick_select = true;
-                self.last_click_pick = Some((u32::MAX, time));
+            } else if let Target::Slice(id) = hit.target {
+                self.selection = Some(Selection::Slice(id));
             }
         }
     }
@@ -704,34 +649,13 @@ impl Gui {
     fn decorate(&self, painter: &egui::Painter, snap: &Snapshot) {
         let state = &snap.state;
         let cam = &state.camera;
-        // Hover / drag highlight, following the relief (WP-TOPO2).
+        // Hover / drag highlight, following the relief.
         if let Some(c) = self.highlight_outline_km(state) {
             let pts: Vec<Pos2> = c.iter().map(|p| self.screen_of(cam, *p)).collect();
             painter.add(egui::Shape::closed_line(
                 pts,
                 Stroke::new(2.5, Color32::from_rgb(255, 214, 10)),
             ));
-        }
-        // Pick labels (§26.2: a marker with a position label; the marker is the renderer's).
-        if state.layers.pick_markers {
-            for p in &state.picks {
-                let (px, vis) = cam.project(self.view_px, p.node_km);
-                if !vis {
-                    continue;
-                }
-                let pos = self.view_rect.min
-                    + Vec2::new(px[0] as f32, px[1] as f32) / self.pixels_per_point;
-                let sel = self.selection == Some(Selection::Pick(p.id));
-                let c = Color32::from_rgb(p.colour[0], p.colour[1], p.colour[2]);
-                let text = format!("{}: {}", p.id, p.label);
-                painter.text(
-                    pos + Vec2::new(9.0, -9.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    &text,
-                    egui::FontId::proportional(12.0),
-                    if sel { Color32::WHITE } else { c },
-                );
-            }
         }
         // Read-out next to the pointer.
         if let (Some(r), Some(pos)) =
@@ -751,10 +675,10 @@ impl Gui {
 
 /// Camera presets (side panel, keys `m`, `1`–`3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CameraPreset {
+pub(crate) enum CameraPreset {
     /// The initial camera.
     Default,
-    /// Straight down, map north up (§17.2; R6 fix).
+    /// Straight down, map north up (§17.2).
     Map,
     /// Horizontal, looking along grid north (from the south).
     AlongNorth,
@@ -765,25 +689,15 @@ pub enum CameraPreset {
 }
 
 /// The time of the frame nearest to `t` (s).
-pub fn nearest_frame(scene: &SceneInfo, t: f64) -> u32 {
+pub(crate) fn nearest_frame(scene: &SceneInfo, t: f64) -> u32 {
     let ts = &scene.frame_times_s;
     (0..ts.len()).min_by(|&a, &b| (ts[a] - t).abs().total_cmp(&(ts[b] - t).abs())).unwrap_or(0)
         as u32
 }
 
-/// WP-TOPO2: the status-line note of a relief drawn with the linear layer-weight fallback
-/// (a store without `/grid/layer_weight`); `None` otherwise.
-pub fn relief_note(scene: &SceneInfo) -> Option<&'static str> {
-    scene
-        .topography
-        .as_deref()
-        .filter(|t| t.layer_weight_fallback)
-        .map(|_| "relief: linear layer-weight fallback")
-}
-
-/// WP-L1: the loading state of the 3D view (before the first frame): the store's name, a
+/// The loading state of the 3D view (before the first frame): the store's name, a
 /// line of text and a turning arc.
-pub fn paint_loading(painter: &egui::Painter, rect: Rect, title: &str, time_s: f64) {
+pub(crate) fn paint_loading(painter: &egui::Painter, rect: Rect, title: &str, time_s: f64) {
     let c = rect.center();
     let colour = Color32::from_gray(200);
     painter.text(

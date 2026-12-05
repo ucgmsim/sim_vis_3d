@@ -15,7 +15,6 @@ same file and moved into place, so a reader never sees half a group.
 import csv
 import itertools
 import json
-import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,8 +27,6 @@ from numpy.typing import NDArray
 from sim_vis_3d.geometry import M_PER_KM, Sw4Georef
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import layout as lay
-
-logger = logging.getLogger(__name__)
 
 DEFAULT_CONTEXT_DIR: Final = Path(__file__).resolve().parents[2] / "data" / "context"
 """The bundled tables, at the repository's ``data/context``."""
@@ -650,16 +647,6 @@ def write_context(file: h5py.File, context: Context) -> None:
         del file[fmt.CONTEXT]
     file.move(TEMPORARY_GROUP, fmt.CONTEXT)
     file.flush()
-
-
-def remove_context(file: h5py.File) -> bool:
-    """Delete a store's ``/context`` group; return whether it had one."""
-    if TEMPORARY_GROUP in file:
-        del file[TEMPORARY_GROUP]
-    if fmt.CONTEXT in file:
-        del file[fmt.CONTEXT]
-        return True
-    return False
 
 
 def add_context(

@@ -1,4 +1,4 @@
-"""The golden vectors are current, decodable and agree with the reference (DESIGN.md §18.1)."""
+"""The golden vectors are current, decodable and agree with the reference."""
 
 import json
 import math
@@ -146,7 +146,7 @@ def test_bits_match_decimals() -> None:
 
     visit(_load("geometry.json"))
     visit(_load("colour.json"))
-    assert checked > 20_000
+    assert checked > 10_000
 
 
 # ==========================================================================
@@ -169,7 +169,7 @@ def test_geometry_counts() -> None:
             assert {"halfway", "halfway_below", "halfway_above", "out_of_range"} <= (
                 cases
             )
-    assert [g["azimuth_deg"] for g in content["georefs"]] == list(golden.ENU_AZIMUTHS)
+    assert "georefs" not in content
     assert all(len(c["crs_to_sw4"]) == 10 for c in content["crs"])
 
 
@@ -230,20 +230,6 @@ def test_level_origins_shift_on_all_axes() -> None:
             assert level["grid"]["origin_m"] == [o + offset for o in origin]
 
 
-@pytest.mark.filterwarnings("ignore::RuntimeWarning")
-def test_enu_vectors_match_to_enu() -> None:
-    """to_enu and from_enu reproduce the vectors bit for bit."""
-    real = golden.Sw4Georef.from_grid_command(golden.REAL_GRID_COMMAND)
-    for entry in _load("geometry.json")["georefs"]:
-        georef = golden.Sw4Georef(
-            real.lon, real.lat, _decode(entry["azimuth_deg"]), real.projection
-        )
-        for case in entry["enu"]:
-            v = [_decode(a) for a in case["v"]]
-            for result in (georef.to_enu(v), georef.from_enu(v)):
-                assert [_bits(float(a)) for a in result] == case["to_enu_bits"]
-
-
 # ==========================================================================
 # colour.json against colour.py
 # ==========================================================================
@@ -253,15 +239,12 @@ def test_colour_counts() -> None:
     """Every kind with every allowed scale, 500 values each."""
     content = _load("colour.json")
     blocks = content["normalisers"]
-    assert len(blocks) == 15
+    assert len(blocks) == 4
     assert {(b["kind"], b["normaliser"]["scale"]) for b in blocks} == {
-        (k.value, s.value)
-        for k in colour.DisplayKind
-        for s in colour.Scale
-        if not (colour.DISPLAY_SPECS[k].signed and s is colour.Scale.LOG)
+        (k.value, s.value) for k in colour.DisplayKind for s in colour.Scale
     }
     assert all(len(b["cases"]) == golden.NORMALISER_VALUES for b in blocks)
-    assert [len(b["cases"]) for b in content["display_scalars"]] == [100, 100]
+    assert "display_scalars" not in content
     assert len(content["vs"]) == 2
     assert len(content["slip"]["cases"]) == 50
 
@@ -275,7 +258,6 @@ def test_colour_cases_replay() -> None:
             colour.Scale(params["scale"]),
             vmax=params["vmax"],
             decades=params["decades"],
-            signed=params["signed"],
         )
         lut = colour.LUTS[block["lut"]]
         v = np.array([_decode(c["v"]) for c in block["cases"]])
@@ -295,12 +277,11 @@ def test_colour_edge_cases() -> None:
         for b in content["normalisers"]
         for c in b["cases"]
     }
-    assert by_tag["up", "asinh", "negative_zero"]["s"] == 0.5
-    assert by_tag["up", "asinh", "minus_vmax"]["s"] == 0.0
-    assert by_tag["hmag", "log", "vmax"]["s"] == 1.0
-    assert by_tag["hmag", "log", "sub_floor"]["index"] == 0
-    assert by_tag["hmag", "log", "nan"]["rgb"] == list(colour.MASKED_RGB)
-    assert by_tag["hmag", "log", "infinity"]["index"] == 255
+    assert by_tag["mag", "log", "vmax"]["s"] == 1.0
+    assert by_tag["mag", "log", "minus_vmax"]["s"] == 0.0
+    assert by_tag["mag", "log", "sub_floor"]["index"] == 0
+    assert by_tag["mag", "log", "nan"]["rgb"] == list(colour.MASKED_RGB)
+    assert by_tag["mag", "log", "infinity"]["index"] == 255
     lut_cases: dict[str, dict] = {}
     for case in content["lut_index"]:
         lut_cases.setdefault(case["tag"], case)

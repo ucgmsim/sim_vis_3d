@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// Checks a store.
-pub fn run(store: &Path, deep: bool) -> ExitCode {
+pub(crate) fn run(store: &Path, deep: bool) -> ExitCode {
     let s = match svs_store::Hdf5Store::open(store) {
         Ok(s) => s,
         Err(e) => {

@@ -1,4 +1,4 @@
-//! Topography for display (WP-TOPO): the relief of a curvilinear (topography-following)
+//! Topography for display: the relief of a curvilinear (topography-following)
 //! top grid, rebuilt from the store's `/grid/surface_elevation_m`, `/grid/layer_depth_m`
 //! and `/grid/layer_weight`.
 //!
@@ -14,7 +14,7 @@
 //! SW4's grid is separable in exactly this form (least-squares w fits the RCH case's z to
 //! < 1 m); stores without `/grid/layer_weight` fall back to w linear in d(k).
 //!
-//! TOPO: this is the brief's `z = −e·w + d'` with `d'(k) = d(k) + ē·w(k)` (so `d'(0) = 0`
+//! Equivalently `z = −e·w + d'` with `d'(k) = d(k) + ē·w(k)` (so `d'(0) = 0`
 //! and the bottom stays at `d(nk − 1)`); written with ē so the mean depths are kept.
 //!
 //! A world point (km, Z up, exaggeration undone) maps through fractional level-0 indices
@@ -66,34 +66,28 @@ pub struct Topography {
     pub layer_depth_m: Vec<f32>,
     /// w(k): per-layer weight.
     pub layer_weight: Vec<f32>,
-    /// WP-TOPO2: whether w(k) is the linear fallback (the store has no
-    /// `/grid/layer_weight`, an older conversion).
-    pub layer_weight_fallback: bool,
-    /// WP-L1: [min, max] of level 0, computed once: [`Self::elevation_range_m`] was a scan
+    /// [min, max] of level 0, computed once: [`Self::elevation_range_m`] was a scan
     /// of every node, called per face per frame (≈ 50 ms a frame on a 3261 × 1541 grid).
     range_m: [f64; 2],
 }
 
-/// TOPO: hill-shade light (§WP-TOPO 4): from the north-west at 45° altitude.
-pub const LIGHT_AZIMUTH_DEG: f64 = 315.0;
+/// Hill-shade light: from the north-west at 45° altitude.
+pub(crate) const LIGHT_AZIMUTH_DEG: f64 = 315.0;
 /// Hill-shade light altitude (degrees).
-pub const LIGHT_ALTITUDE_DEG: f64 = 45.0;
+pub(crate) const LIGHT_ALTITUDE_DEG: f64 = 45.0;
 /// Hill-shade ambient: the darkest factor a slope facing away from the light gets.
 pub const SHADE_AMBIENT: f64 = 0.5;
-/// WP-TOPO2: additive sky light of the hill shade, weighted by the colour's darkness
+/// Additive sky light of the hill shade, weighted by the colour's darkness
 /// (1 − luma) and by the Lambert term, so relief reads on near-black colours.
 pub const SHADE_SKY: f64 = 0.24;
-/// Neutral grey of the bare relief (`relief` face layer), 0..1.
-pub const RELIEF_GREY: f32 = 0.62;
-
 impl Topography {
     /// Builds the relief. `elevation_m` is `[i][j]` of the grid's (ni, nj); `layer_depth_m`
-    /// has nk entries; `layer_weight` defaults to `1 − (d(k) − d(0)) / (d(nk−1) − d(0))`.
+    /// and `layer_weight` have nk entries.
     pub fn new(
         grid: NodeGrid,
         elevation_m: Vec<f32>,
         layer_depth_m: Vec<f32>,
-        layer_weight: Option<Vec<f32>>,
+        layer_weight: Vec<f32>,
     ) -> Result<Topography, String> {
         let [ni, nj, nk] = grid.shape;
         if ni == 0 || nj == 0 || nk == 0 {
@@ -111,20 +105,10 @@ impl Topography {
         if elevation_m.iter().chain(&layer_depth_m).any(|v| !v.is_finite()) {
             return Err("topography: non-finite elevation or layer depth".into());
         }
-        let layer_weight_fallback = layer_weight.is_none();
-        let layer_weight = match layer_weight {
-            Some(w) if w.len() == nk && w.iter().all(|v| v.is_finite()) => w,
-            Some(w) => return Err(format!("topography: bad layer weight ({} values)", w.len())),
-            None => {
-                let d0 = f64::from(layer_depth_m[0]);
-                let span = f64::from(layer_depth_m[nk - 1]) - d0;
-                layer_depth_m
-                    .iter()
-                    .map(|&d| if span > 0.0 { 1.0 - (f64::from(d) - d0) / span } else { 1.0 })
-                    .map(|w| w as f32)
-                    .collect()
-            }
-        };
+        if layer_weight.len() != nk || !layer_weight.iter().all(|v| v.is_finite()) {
+            let n = layer_weight.len();
+            return Err(format!("topography: bad layer weight ({n} values)"));
+        }
         let mut levels = vec![ElevationLevel { factor: 1, shape: [ni, nj], elevation_m }];
         loop {
             let last = levels.last().expect("level 0");
@@ -133,7 +117,7 @@ impl Topography {
                 break;
             }
             let shape = [a.div_ceil(2), b.div_ceil(2)];
-            // WP-L1: row pairs, no per-node bounds arithmetic (≈ 4× faster on 3261 × 1541);
+            // Row pairs, no per-node bounds arithmetic (≈ 4× faster on 3261 × 1541);
             // the same means in the same order (pairs along j, then the rows) as before.
             let mut out = Vec::with_capacity(shape[0] * shape[1]);
             let e = &last.elevation_m;
@@ -163,12 +147,12 @@ impl Topography {
         let range_m = levels[0].elevation_m.iter().fold([f64::MAX, f64::MIN], |[lo, hi], &e| {
             [lo.min(f64::from(e)), hi.max(f64::from(e))]
         });
-        Ok(Topography { grid, levels, layer_depth_m, layer_weight, layer_weight_fallback, range_m })
+        Ok(Topography { grid, levels, layer_depth_m, layer_weight, range_m })
     }
 
-    /// WP-L2: the same relief over another layer profile (a stacked scene grid with this
+    /// The same relief over another layer profile (a stacked scene grid with this
     /// grid's (ni, nj)), reusing the elevation pyramid instead of rebuilding it.
-    pub fn restacked(
+    pub(crate) fn restacked(
         &self,
         grid: NodeGrid,
         layer_depth_m: Vec<f32>,
@@ -189,7 +173,6 @@ impl Topography {
             levels: self.levels.clone(),
             layer_depth_m,
             layer_weight,
-            layer_weight_fallback: false,
             range_m: self.range_m,
         })
     }
@@ -228,7 +211,7 @@ impl Topography {
     }
 
     /// Model SW4 depth (m, down) at fractional level-0 (i, j, k), k clamped.
-    pub fn depth_m(&self, level: usize, fi: f64, fj: f64, fk: f64) -> f64 {
+    pub(crate) fn depth_m(&self, level: usize, fi: f64, fj: f64, fk: f64) -> f64 {
         let (d, w) = self.profile(fk);
         d - (self.elevation_at(level, fi, fj) - self.mean_elevation_m()) * w
     }
@@ -244,7 +227,7 @@ impl Topography {
         DVec3::new(p.x, p.y, p.z - delta / 1000.0)
     }
 
-    /// WP-TOPO2: the true-scale z range (km) the relief moves flat points with z in
+    /// The true-scale z range (km) the relief moves flat points with z in
     /// `[z_lo, z_hi]` to, over every elevation of the grid (bounds for culling and level
     /// selection). Evaluated at both ends and every layer in between, with the lowest and
     /// highest ground.
@@ -307,7 +290,7 @@ impl Topography {
         DVec3::new(q.x, q.y, zf)
     }
 
-    /// TOPO (§WP-TOPO 5): how far (km, up) to lift a source point drawn at world (x, y).
+    /// How far (km, up) to lift a source point drawn at world (x, y).
     /// SW4 places rupture and point-source depths below the LOCAL free surface (its
     /// `depth` is measured from the topography), so the source sits e(x, y) above the
     /// position its nominal depth gives; the full elevation, not e·w, because the drawn
@@ -322,7 +305,7 @@ impl Topography {
     pub fn light_world(georef: &crate::geometry::Sw4Georef) -> DVec3 {
         let (sa, ca) = LIGHT_AZIMUTH_DEG.to_radians().sin_cos();
         let (se, ce) = LIGHT_ALTITUDE_DEG.to_radians().sin_cos();
-        let sw4 = georef.from_enu([sa * ce, ca * ce, se]);
+        let sw4 = georef.enu_to_sw4([sa * ce, ca * ce, se]);
         // World (X, Y, Z) = (y, x, −z).
         DVec3::new(sw4[1], sw4[0], -sw4[2]).normalize()
     }
@@ -334,7 +317,7 @@ impl Topography {
         1.0 + strength * (1.0 - SHADE_AMBIENT) * (lambert - 1.0)
     }
 
-    /// WP-TOPO2: the shaded colour (`slices.wgsl` `fs_slice`): `rgb·shade_factor +
+    /// The shaded colour (`slices.wgsl` `fs_slice`): `rgb·shade_factor +
     /// strength·SHADE_SKY·(1 − luma)·max(n·L, 0)/L_z`, clamped to [0, 1]. Strength 0
     /// returns `rgb` unchanged.
     pub fn shade_rgb(rgb: [f64; 3], n: DVec3, light: DVec3, strength: f64) -> [f64; 3] {
@@ -368,7 +351,7 @@ impl Topography {
             .iter()
             .map(|&w| (-mean * f64::from(w) + bottom * (1.0 - f64::from(w))) as f32)
             .collect();
-        Topography::new(grid, e, depth, Some(weight)).expect("valid synthetic hill")
+        Topography::new(grid, e, depth, weight).expect("valid synthetic hill")
     }
 }
 
@@ -427,7 +410,7 @@ mod tests {
         assert!(Topography::shade_factor(DVec3::new(-0.3, 0.3, 0.9).normalize(), l, 1.0) > 1.0);
     }
 
-    /// WP-TOPO2: the shown z range bounds every displaced point of the slab.
+    /// The shown z range bounds every displaced point of the slab.
     #[test]
     fn shown_z_range_bounds_the_displaced_points() {
         let t = hill();
@@ -447,7 +430,7 @@ mod tests {
         assert!(seen[1] - seen[0] > 0.5 * (hi - lo), "range {lo}..{hi} too loose: {seen:?}");
     }
 
-    /// WP-TOPO2: relief reads on near-black colours (lit vs shadowed slopes differ by
+    /// Relief reads on near-black colours (lit vs shadowed slopes differ by
     /// > 0.2), bright colours change little, and strength 0 is the identity.
     #[test]
     fn shade_rgb_lifts_dark_colours_only() {

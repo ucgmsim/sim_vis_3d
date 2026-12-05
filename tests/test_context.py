@@ -262,9 +262,7 @@ def stores(
 ) -> dict[str, Path]:
     """A flat and a curvilinear store, and context tables around them."""
     root = tmp_path_factory.mktemp("context")
-    options = pp.PrepareOptions(
-        workers=1, quantity_check_tail_s=0.0, pyramid_max_values=8000
-    )
+    options = pp.PrepareOptions(workers=1, pyramid_max_values=8000)
     out = {"flat": root / "flat.svs.h5", "topo": root / "topo.svs.h5"}
     for name, case in (
         ("flat", make_fake_case()),
@@ -339,10 +337,6 @@ def test_refresh_without_basins(stores: dict[str, Path], tmp_path: Path) -> None
     with h5py.File(path, "r") as file:
         stored = ctx.read_context(file)
     assert stored is not None and "basin" not in stored.lines
-    with h5py.File(path, "r+") as file:
-        assert ctx.remove_context(file) is True
-        assert ctx.remove_context(file) is False
-    assert schema.validate_store(path) == []
 
 
 def test_interrupted_write_leaves_old_group(
@@ -390,7 +384,8 @@ def test_missing_tables_raise(tmp_path: Path) -> None:
 
 
 def test_cli_context_command(stores: dict[str, Path], tmp_path: Path) -> None:
-    """``sim-vis-3d context`` adds the group; ``info`` reports it; --remove drops it."""
+    """``sim-vis-3d context`` adds the group; ``info`` reports it; a refresh
+    without basins replaces it."""
     path = _copy(stores, "topo", tmp_path)
     runner = CliRunner()
     result = runner.invoke(
@@ -407,10 +402,6 @@ def test_cli_context_command(stores: dict[str, Path], tmp_path: Path) -> None:
     )
     assert result.exit_code == 0, result.output
     assert "basin" not in json.loads(result.output)["context"]
-    result = runner.invoke(app, ["context", str(path), "--remove"])
-    assert result.exit_code == 0
-    with h5py.File(path, "r") as file:
-        assert fmt.CONTEXT not in file
 
 
 def test_bundled_tables_cover_the_real_cases() -> None:

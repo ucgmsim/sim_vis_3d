@@ -50,12 +50,9 @@
         rustfmt
         rust-analyzer
         pkg-config
-        cmake
-        clang
         hdf5
         mesa
         uv
-        hyperfine
         vulkaninfo
       ];
 
@@ -68,8 +65,6 @@
         pkgs.mkShell {
           inherit name;
           packages = buildTools ++ runtimeLibs ++ extra;
-          # bindgen (zfp-sys) needs libclang.
-          LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
           SVS_LAVAPIPE_ICD = lavapipeIcd;
           shellHook = ''
             # Repo root: the nearest ancestor holding this flake (nix develop may run in a subdirectory).

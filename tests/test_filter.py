@@ -210,7 +210,7 @@ def test_filter_is_sw4_evaluate(spec: PrefilterSpec) -> None:
 
 def test_zero_padded_equals_forward_backward_sosfilt() -> None:
     """On a zero-padded series, SW4's filter is scipy's sosfilt forwards and
-    backwards with zero state (DESIGN.md §5.3), not sosfiltfilt's padding.
+    backwards with zero state, not sosfiltfilt's padding.
 
     Only nearly: SW4 starts the backward pass from the forward pass's last
     value, which after SW4's padding of 12 decay times is about e^-12 of the
@@ -348,7 +348,7 @@ def test_moment_rate_is_the_transcription(
 
 def test_real_moment_rate_is_the_transcription(real_case: Path) -> None:
     """On the real rupture's moment rate with the real case's prefilter: the
-    transcription's values, DESIGN.md §6's grid (-8.94 s, 5024 samples) and
+    transcription's values,'s grid (-8.94 s, 5024 samples) and
     the moment kept."""
     if not REAL_FIELDS.exists():
         pytest.skip("the real rupture (sw4_case/inputs/rupture) is absent")

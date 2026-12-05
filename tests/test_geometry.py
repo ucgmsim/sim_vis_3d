@@ -49,7 +49,7 @@ AZIMUTHS = (0.0, 30.0, 359.76569985, 123.4, -45.0)
 the real case's."""
 
 GRID = NodeGrid(h_m=200.0, origin_m=(6000.0, 6000.0, 0.0), shape=(40, 36, 20))
-"""The fixtures' grid (DESIGN.md §20): distinct extents on every axis."""
+"""The fixtures' grid: distinct extents on every axis."""
 
 ODD_GRID = NodeGrid(h_m=150.0, origin_m=(-1234.5, 777.0, 300.0), shape=(13, 9, 7))
 """A grid with odd extents and an offset origin, so every level edge-replicates."""
@@ -199,57 +199,6 @@ def test_crs_round_trip(azimuth: float) -> None:
 
 
 # --------------------------------------------------------------------------
-# Vector components
-# --------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("azimuth", AZIMUTHS)
-def test_to_enu_matches_map_displacement(azimuth: float) -> None:
-    """Rotating a vector equals mapping the displacement it describes, since
-    the map relation is affine; up is minus SW4's z (down)."""
-    georef = _georef(azimuth)
-    rng = np.random.default_rng(3)
-    v = rng.normal(size=(50, 3))
-    x, y = _random_xy(seed=4, n=50)
-    e1, n1 = georef.sw4_to_map(x + v[:, 0], y + v[:, 1])
-    e0, n0 = georef.sw4_to_map(x, y)
-    enu = georef.to_enu(v)
-    np.testing.assert_allclose(enu[:, 0], e1 - e0, atol=1e-8)
-    np.testing.assert_allclose(enu[:, 1], n1 - n0, atol=1e-8)
-    np.testing.assert_array_equal(enu[:, 2], -v[:, 2])
-
-
-def test_to_enu_at_30_degrees() -> None:
-    """Unit SW4 components at azimuth 30, worked by hand."""
-    enu = _georef(30.0).to_enu(np.eye(3))
-    c = math.cos(math.radians(30))
-    np.testing.assert_allclose(enu, [[0.5, c, 0.0], [c, -0.5, 0.0], [0.0, 0.0, -1.0]])
-
-
-def test_to_enu_at_the_real_azimuth() -> None:
-    """At 359.7657 degrees x points north and very slightly west, y east and
-    very slightly north."""
-    enu = _georef(359.76569985).to_enu(np.eye(3))
-    a = math.radians(359.76569985 - 360.0)
-    np.testing.assert_allclose(enu[0], [math.sin(a), math.cos(a), 0.0])
-    np.testing.assert_allclose(enu[1], [math.cos(a), -math.sin(a), 0.0])
-    assert enu[0, 0] < 0 < enu[1, 1]
-
-
-@pytest.mark.parametrize("azimuth", AZIMUTHS)
-def test_enu_round_trip_and_handedness(azimuth: float) -> None:
-    """from_enu inverts to_enu, the rotation keeps lengths, and it is proper
-    (determinant +1: both frames are right-handed)."""
-    georef = _georef(azimuth)
-    v = np.random.default_rng(5).normal(size=(4, 7, 3))
-    np.testing.assert_allclose(georef.from_enu(georef.to_enu(v)), v, atol=1e-12)
-    np.testing.assert_allclose(
-        np.linalg.norm(georef.to_enu(v), axis=-1), np.linalg.norm(v, axis=-1)
-    )
-    assert np.linalg.det(georef.to_enu(np.eye(3))) == pytest.approx(1.0)
-
-
-# --------------------------------------------------------------------------
 # World frame
 # --------------------------------------------------------------------------
 
@@ -363,7 +312,7 @@ def test_plane_shape(level: int) -> None:
 
 
 def test_pixel_to_node_by_hand() -> None:
-    """The §3 table, at level 0 (nk = 20)."""
+    """The plane table, at level 0 (nk = 20)."""
     assert pixel_to_node(GRID, Axis.Z, 7, 3, 5) == (3, 5, 7)
     assert pixel_to_node(GRID, Axis.X, 7, 3, 5) == (7, 5, 16)
     assert pixel_to_node(GRID, Axis.Y, 7, 3, 5) == (5, 7, 16)
@@ -453,7 +402,7 @@ def test_plane_pose_rotation_is_proper_and_matches_its_quaternion(axis: Axis) ->
 
 
 def test_plane_pose_table() -> None:
-    """The §3 table: local axes, quaternions and origins, by hand."""
+    """The plane table: local axes, quaternions and origins, by hand."""
     depth = plane_pose(GRID, Axis.Z, 5)
     assert depth.quaternion_xyzw == (0.0, 0.0, 0.0, 1.0)
     assert depth.normal_km == (0.0, 0.0, 1.0)

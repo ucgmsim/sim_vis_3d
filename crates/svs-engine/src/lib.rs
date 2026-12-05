@@ -11,9 +11,7 @@
 //! [`EngineOptions::auto_tick`] is set) plans, uploads, renders and drives playback; it
 //! never calls the store and never waits for a decode.
 //!
-//! Owner: WP-R5.
-//!
-//! `// R5:` decisions (design silent or overridden):
+//! Behaviour:
 //! - Requests are keyed by data identity ([`DataKey`]: source, level, frame), so a face and
 //!   a free slice on the same plane share one decode and one texture.
 //! - A plane whose selected level is the coarsest is drawn from the coarsest volume (always
@@ -36,7 +34,6 @@ mod lod;
 mod overlay_pass;
 mod plan;
 mod pool;
-mod scene;
 
 pub use faces::{
     BlockBox, FACE_ID_BASE, FRONT_EPS, Face, FacePlane, slice_hidden_by_block, visible_faces,
@@ -47,10 +44,10 @@ pub use lod::{
 };
 pub use plan::{DataKey, Plan, PlaneKind, PlannedPlane, Source, plan, values_of};
 pub use pool::PoolCounters;
-pub use scene::scene_info;
+pub use svs_store::scene_info;
 
 use pool::{Decoded, Done, Pool};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -63,29 +60,26 @@ use svs_render::{
 };
 use svs_session::{
     ApiError, Applied, BoxFuture, CameraPatch, Command, CommandBatch, CommandError, ErrorCode,
-    Event, FrameStats, LevelStatus, MemoryStatus, MomentCurve, MomentRate, Origin, Pending,
-    PlaneLevel, PlaybackStatus, ReadyEvent, ScreenshotMeta, ScreenshotRequest, SessionHandle,
-    Slice, SliceImageMeta, SliceImageQuery, SliceSource, SliceStatus, Snapshot, StateEvent, Status,
-    ViewState,
+    FrameStats, LevelStatus, MemoryStatus, MomentRate, Origin, Pending, PlaneLevel, PlaybackStatus,
+    ScreenshotMeta, ScreenshotRequest, SessionHandle, Slice, SliceSource, SliceStatus, Snapshot,
+    Status, ViewState,
 };
 use svs_store::{SceneStore, StaticField};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 
 /// Default decode-ahead ring cap (§27.5): 1 GiB.
 pub const DEFAULT_RING_BYTES: u64 = 1 << 30;
 /// Default offscreen viewport of [`Engine::tick`] (physical px).
-pub const DEFAULT_VIEWPORT: [u32; 2] = [1920, 1080];
-/// R5: most frames decoded ahead while playing (the ring cap may allow fewer).
-pub const MAX_AHEAD: usize = 64;
-/// R5: a change of camera, slices, cuts or layers within this long counts as dragging
+pub(crate) const DEFAULT_VIEWPORT: [u32; 2] = [1920, 1080];
+/// Most frames decoded ahead while playing (the ring cap may allow fewer).
+pub(crate) const MAX_AHEAD: usize = 64;
+/// A change of camera, slices, cuts or layers within this long counts as dragging
 /// (§27.4 "while playing or dragging").
-pub const INTERACTION_HOLD: Duration = Duration::from_millis(200);
-/// R5: the decode budget is this fraction of the playback period (§16.2's 0.7).
-pub const BUDGET_FRACTION: f64 = 0.7;
-/// R5: decode cost assumed before the first measurement (s per value).
-pub const DEFAULT_SECONDS_PER_VALUE: f64 = 10e-9;
-/// Ring of past events (`GET /events?since=`).
-pub const EVENT_RING: usize = 1024;
+pub(crate) const INTERACTION_HOLD: Duration = Duration::from_millis(200);
+/// The decode budget is this fraction of the playback period (§16.2's 0.7).
+pub(crate) const BUDGET_FRACTION: f64 = 0.7;
+/// Decode cost assumed before the first measurement (s per value).
+pub(crate) const DEFAULT_SECONDS_PER_VALUE: f64 = 10e-9;
 
 /// Errors starting an engine.
 #[derive(Debug, thiserror::Error)]
@@ -138,7 +132,7 @@ pub struct EngineOptions {
     /// Budgets.
     pub budgets: Budgets,
     /// Initial view (`--state VIEW.json`); `None` = `ViewState::initial`.
-    pub initial_view: Option<svs_session::SavedView>,
+    pub initial_view: Option<ViewState>,
     /// Decode-ahead ring cap (bytes of decoded data held for future frames and the
     /// current one), §27.5.
     pub ring_bytes: u64,
@@ -171,16 +165,7 @@ pub struct Screenshot {
     pub meta: ScreenshotMeta,
 }
 
-/// A slice image (§13.6): metadata and values.
-#[derive(Debug, Clone)]
-pub struct SliceImage {
-    /// Metadata.
-    pub meta: SliceImageMeta,
-    /// Values, C order of `meta.shape`.
-    pub values: svs_session::SliceImageData,
-}
-
-/// WP-L2: [`Engine::start`] phases (ms).
+/// [`Engine::start`] phases (ms).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StartTimings {
     /// `scene_info` (stacking, relief summary).
@@ -225,7 +210,7 @@ struct Presented {
 enum GpuTex {
     Volume(ResidentVolume),
     Static(ResidentStatic),
-    /// A plane texture, its companding and (WP-L2) its crop's level (i, j) offset.
+    /// A plane texture, its companding and its crop's level (i, j) offset.
     Plane(wgpu::Texture, svs_store::Companding, [u32; 2]),
 }
 
@@ -262,14 +247,14 @@ struct Core {
     discarded: u64,
     last_record: Option<DrawRecord>,
     plan: Option<Plan>,
-    /// WP-L2: the crop each visible piece last asked for (hysteresis, [`crop::apply`]).
+    /// The crop each visible piece last asked for (hysteresis, [`crop::apply`]).
     crops: HashMap<crop::CropId, Option<svs_store::Crop>>,
 }
 
 struct Inner {
     store: Arc<dyn SceneStore>,
     scene: SceneInfo,
-    /// WP-L2: the store's lateral chunk extents, for cropped plane reads.
+    /// The store's lateral chunk extents, for cropped plane reads.
     chunks: crop::Chunks,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
@@ -282,13 +267,9 @@ struct Inner {
     status: Mutex<Arc<Status>>,
     status_cv: Condvar,
     status_tx: watch::Sender<Arc<Status>>,
-    events_tx: broadcast::Sender<Event>,
-    ring: Mutex<VecDeque<(u64, Event)>>,
-    last_advance_event: Mutex<Option<Instant>>,
-    last_status_event: Mutex<Option<Instant>>,
     core: Mutex<Core>,
     overlay: Mutex<Option<overlay_pass::OverlayPass>>,
-    moment: Mutex<BTreeMap<MomentCurve, Arc<MomentRate>>>,
+    moment: std::sync::OnceLock<Option<Arc<MomentRate>>>,
     gui_view_rect: Mutex<Option<[f32; 4]>>,
     shutdown: AtomicBool,
     ever_ready: AtomicBool,
@@ -318,7 +299,7 @@ fn next_frame(frame: u32, direction: i8, nt: usize, looping: bool) -> Option<u32
 
 /// The state handed to the renderer: block faces as synthetic axis slices (ids from
 /// [`FACE_ID_BASE`]) clipped to the block, the top face as the surface, free slices kept.
-pub fn render_state(state: &ViewState, plan: &Plan) -> (ViewState, DrawClips) {
+pub(crate) fn render_state(state: &ViewState, plan: &Plan) -> (ViewState, DrawClips) {
     let mut rs = state.clone();
     let mut clips = DrawClips::default();
     rs.slices = Vec::new();
@@ -362,15 +343,6 @@ impl Inner {
         lock(&self.status).clone()
     }
 
-    fn push_event(&self, revision: u64, e: Event) {
-        let _ = self.events_tx.send(e.clone());
-        let mut r = lock(&self.ring);
-        r.push_back((revision, e));
-        while r.len() > EVENT_RING {
-            r.pop_front();
-        }
-    }
-
     fn submit(&self, origin: Origin, batch: CommandBatch) -> Result<Applied, CommandError> {
         let mut s = lock(&self.session);
         let (next, applied) = svs_session::apply(&self.scene, &s, origin.clone(), &batch)?;
@@ -378,26 +350,6 @@ impl Inner {
         *s = next.clone();
         let _ = self.snap_tx.send(next);
         drop(s);
-        let coalesce = matches!(origin, Origin::Playback) && applied.ops == ["advance"] && {
-            let mut last = lock(&self.last_advance_event);
-            let now = Instant::now();
-            let skip = last.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100));
-            if !skip {
-                *last = Some(now);
-            }
-            skip
-        };
-        if !coalesce {
-            self.push_event(
-                applied.revision,
-                Event::State(StateEvent {
-                    revision: applied.revision,
-                    origin,
-                    ops: applied.ops.clone(),
-                    changed: applied.changed.clone(),
-                }),
-            );
-        }
         Ok(applied)
     }
 
@@ -470,11 +422,6 @@ impl Inner {
                 Err(e) => {
                     log::warn!("decode failed for {:?}: {e}", d.key);
                     core.failed.insert(d.key);
-                    let rev = self.snapshot().revision;
-                    let mut err = ApiError::new(ErrorCode::DecodeFailed, e.to_string());
-                    err.detail =
-                        Some(serde_json::json!({"frame": d.key.frame, "level": d.key.level}));
-                    self.push_event(rev, Event::Error(err));
                 }
             }
         }
@@ -543,7 +490,7 @@ impl Inner {
         if let Some(GpuTex::Volume(v)) = get(&keys[0]) {
             resident.volume = Some(v.clone());
         }
-        // WP-MG2: the shown lower grids' coarsest volumes and statics.
+        // The shown lower grids' coarsest volumes and statics.
         for &(grid, level) in &p.lower {
             let mut r = svs_render::ResidentGrid { grid, volume: None, peak: None, vs: None };
             if let Some(GpuTex::Volume(v)) =
@@ -557,7 +504,7 @@ impl Inner {
                     match s {
                         StaticField::Vs => r.vs = Some(st.clone()),
                         StaticField::PeakMag => r.peak = Some(st.clone()),
-                        StaticField::Mask | StaticField::SurfaceVs => {}
+                        StaticField::SurfaceVs => {}
                     }
                 }
             }
@@ -599,7 +546,6 @@ impl Inner {
                 match s {
                     StaticField::Vs => resident.vs = Some(st.clone()),
                     StaticField::PeakMag => resident.peak = Some(st.clone()),
-                    StaticField::Mask => resident.mask = Some(st.clone()),
                     StaticField::SurfaceVs => resident.surface_vs = Some(st.clone()),
                 }
             }
@@ -613,7 +559,7 @@ impl Inner {
             &resident,
             &clips,
         );
-        // WP-L1: wait for the frame on the device. Without a poll nothing in the headless
+        // Wait for the frame on the device. Without a poll nothing in the headless
         // engine (serve, benchmarks) ever reclaims finished submissions, so textures
         // replaced every frame and their staging buffers piled up until wgpu ran out of
         // memory at production scale; it also makes render_ms GPU time, not encode time.
@@ -657,7 +603,7 @@ impl Inner {
             core.last_interaction.is_some_and(|t| now.duration_since(t) < INTERACTION_HOLD);
         let playing = snap.state.time.playing;
         let mut p = plan(&self.scene, &snap.state, core.viewport);
-        // WP-L2: each piece reads only the chunks its view needs (before the budget test,
+        // Each piece reads only the chunks its view needs (before the budget test,
         // which then counts the cropped values).
         crop::apply(&mut p, &self.scene, &self.chunks, &mut core.crops);
         if (playing || interacting) && self.over_budget(core, &p, &snap.state, playing) {
@@ -719,7 +665,7 @@ impl Inner {
         let resident = keys.iter().filter(|k| core.cache.contains_key(k)).count();
         let complete = resident == keys.len();
         let same_frame = core.presented.is_none_or(|q| q.frame == frame);
-        // WP-L2 coarse first: on open, a scrub or a camera jump, present as soon as the
+        // Coarse first: on open, a scrub or a camera jump, present as soon as the
         // coarsest volumes (grid 0 and the shown lower grids) of the frame are resident, and
         // again as finer planes arrive. While playing, a new frame is shown only complete
         // (the advance waits for it), as before.
@@ -771,7 +717,7 @@ impl Inner {
             shown: Some(p.coarse),
         });
         for pl in &p.planes {
-            // WP-L2: a plane not yet resident is drawn from its grid's coarsest volume.
+            // A plane not yet resident is drawn from its grid's coarsest volume.
             let coarsest = |g: u8| {
                 if g == 0 { Some(p.coarse) } else { p.lower.iter().find(|l| l.0 == g).map(|l| l.1) }
             };
@@ -805,15 +751,8 @@ impl Inner {
         core.presented = Some(sig);
         core.stats = stats.clone();
         if complete && core.ready_revision.is_none_or(|r| snap.revision >= r) {
-            let first = core.ready_revision.is_none_or(|r| snap.revision > r);
             core.ready_revision = Some(snap.revision);
             self.ever_ready.store(true, Ordering::Release);
-            if first {
-                self.push_event(
-                    snap.revision,
-                    Event::Ready(ReadyEvent { revision: snap.revision, shown_frame: frame }),
-                );
-            }
         }
         Some(stats)
     }
@@ -892,14 +831,7 @@ impl Inner {
             *cur = st.clone();
             drop(cur);
             self.status_cv.notify_all();
-            let _ = self.status_tx.send(st.clone());
-            let mut last = lock(&self.last_status_event);
-            let now = Instant::now();
-            if last.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(250)) {
-                *last = Some(now);
-                drop(last);
-                self.push_event(snap.revision, Event::Status(Box::new((*st).clone())));
-            }
+            let _ = self.status_tx.send(st);
         }
     }
 
@@ -1010,7 +942,7 @@ impl Inner {
     }
 }
 
-/// WP-L2: the level (i, j) of a cropped texture's first texel (`[0, 0]` uncropped).
+/// The level (i, j) of a cropped texture's first texel (`[0, 0]` uncropped).
 fn crop_offset(source: Source) -> [u32; 2] {
     match source {
         Source::Surface { crop: Some(c) } => [c[0][0], c[1][0]],
@@ -1058,7 +990,7 @@ impl Engine {
         let mut state = ViewState::initial(&scene);
         if let Some(view) = &options.initial_view {
             let batch = CommandBatch {
-                commands: vec![Command::LoadView { view: Box::new(view.clone()), strict: false }],
+                commands: vec![Command::LoadView { view: Box::new(view.clone()) }],
                 if_revision: None,
             };
             state = svs_session::reduce(&scene, &state, &batch)
@@ -1087,7 +1019,6 @@ impl Engine {
         });
         let (snap_tx, _) = watch::channel(snap.clone());
         let (status_tx, _) = watch::channel(status.clone());
-        let (events_tx, _) = broadcast::channel(EVENT_RING);
         let inner = Arc::new(Inner {
             pool: Pool::new(store.clone(), options.budgets.decode_threads),
             store,
@@ -1124,12 +1055,8 @@ impl Engine {
             status: Mutex::new(status),
             status_cv: Condvar::new(),
             status_tx,
-            events_tx,
-            ring: Mutex::new(VecDeque::new()),
-            last_advance_event: Mutex::new(None),
-            last_status_event: Mutex::new(None),
             overlay: Mutex::new(None),
-            moment: Mutex::new(BTreeMap::new()),
+            moment: std::sync::OnceLock::new(),
             gui_view_rect: Mutex::new(None),
             shutdown: AtomicBool::new(false),
             ever_ready: AtomicBool::new(false),
@@ -1163,7 +1090,7 @@ impl Engine {
         Ok(Arc::new(Engine { inner }))
     }
 
-    /// WP-L2: where [`Engine::start`] spent its time.
+    /// Where [`Engine::start`] spent its time.
     pub fn start_timings(&self) -> StartTimings {
         *lock(&self.inner.start_timings)
     }
@@ -1193,20 +1120,6 @@ impl Engine {
         self.inner.status_tx.subscribe()
     }
 
-    /// Live events (§12.4; `Advance` coalesced to ≤ 10/s, status to ≤ 4/s).
-    pub fn subscribe_events(&self) -> broadcast::Receiver<Event> {
-        self.inner.events_tx.subscribe()
-    }
-
-    /// Events of the last-1024 ring after `revision` (`GET /events?since=`).
-    pub fn events_since(&self, revision: u64) -> Vec<Event> {
-        lock(&self.inner.ring)
-            .iter()
-            .filter(|(r, _)| *r > revision)
-            .map(|(_, e)| e.clone())
-            .collect()
-    }
-
     /// One frame of the render thread: absorbs finished decodes, plans the current
     /// snapshot at the viewport (§27.3–§27.8), re-queues requests (stale ones dropped),
     /// advances playback through `Advance` commands when the next frame is resident and
@@ -1230,7 +1143,7 @@ impl Engine {
         Some((t.read_rgba(gpu), t.size))
     }
 
-    /// The colour texture [`Self::tick`] last rendered into (R6: `svs view` shows it as a
+    /// The colour texture [`Self::tick`] last rendered into (`svs view` shows it as a
     /// native egui texture; `Rgba8Unorm` holding sRGB bytes is what egui-wgpu expects),
     /// its size, and the number of frames presented so far. The texture is replaced when
     /// the viewport changes.
@@ -1240,14 +1153,9 @@ impl Engine {
         Some((t.color.clone(), t.size, core.stats.presented))
     }
 
-    /// The store's LUTs (R6: the GUI paints the same overlays as screenshots).
+    /// The store's LUTs (the GUI paints the same overlays as screenshots).
     pub fn luts(&self) -> &Luts {
         &self.inner.luts
-    }
-
-    /// The overlay extras of the store (R6: the envelope badge).
-    pub fn overlay_extras(&self) -> svs_render::overlay::OverlayExtras {
-        self.inner.overlay_extras
     }
 
     /// The plan [`Self::tick`] used last.
@@ -1324,7 +1232,7 @@ impl Engine {
     }
 
     /// Renders a screenshot on a worker thread (§13.5); overrides never touch the session.
-    /// R5: `wait: none` waits like `ready` (planes are always drawn at their level),
+    /// `wait: none` waits like `ready` (planes are always drawn at their level),
     /// `background`, `msaa` and `resolution` are not yet honoured.
     pub fn screenshot(
         &self,
@@ -1351,22 +1259,6 @@ impl Engine {
             img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
                 .map_err(|e| ApiError::new(ErrorCode::Unavailable, e.to_string()))?;
             Ok(Screenshot { png, meta })
-        })
-    }
-
-    /// A slice's plane image (§13.6). R5: not implemented here (WP-R7b, needs
-    /// `svs_store::plane_image`); `503 unavailable`.
-    pub fn slice_image(
-        &self,
-        slice_id: u32,
-        query: SliceImageQuery,
-    ) -> BoxFuture<'static, Result<SliceImage, ApiError>> {
-        let _ = query;
-        Box::pin(async move {
-            Err(ApiError::new(
-                ErrorCode::Unavailable,
-                format!("slice {slice_id}: slice images are WP-R7b"),
-            ))
         })
     }
 
@@ -1406,26 +1298,20 @@ impl SessionHandle for Engine {
     fn scene(&self) -> &SceneInfo {
         &self.inner.scene
     }
-    fn moment_rate(&self, curve: MomentCurve) -> Option<Arc<MomentRate>> {
-        let mut m = lock(&self.inner.moment);
-        if let Some(r) = m.get(&curve) {
-            return Some(r.clone());
-        }
-        let r = self.inner.store.rupture()?;
-        let rate = r.moment_rate.get(&curve)?.clone();
-        let m0_nm = match curve {
-            MomentCurve::Generator => r.m0_generator_nm,
-            _ => r.m0_sw4_nm,
-        };
-        let out = Arc::new(MomentRate {
-            curve,
-            time_s: r.moment_time_s.clone(),
-            rate_nm_s: rate,
-            m0_nm,
-            units: "N m/s".into(),
-        });
-        m.insert(curve, out.clone());
-        Some(out)
+    fn moment_rate(&self) -> Option<Arc<MomentRate>> {
+        let store = &self.inner.store;
+        self.inner
+            .moment
+            .get_or_init(|| {
+                let r = store.rupture()?;
+                Some(Arc::new(MomentRate {
+                    time_s: r.moment_time_s.clone(),
+                    rate_nm_s: r.moment_rate.clone(),
+                    m0_nm: r.m0_sw4_nm,
+                    units: "N m/s".into(),
+                }))
+            })
+            .clone()
     }
 }
 
