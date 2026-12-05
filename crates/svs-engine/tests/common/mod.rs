@@ -26,6 +26,8 @@ pub enum Kind {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Call {
+    /// WP-MG2: the grid read (0 for single-grid stores).
+    pub grid: u8,
     pub kind: Kind,
     pub level: u8,
     pub frame: usize,
@@ -78,7 +80,10 @@ impl Counting {
     }
 
     fn absent(&self, level: u8) -> svs_store::Result<()> {
-        if level < self.meta.volume_finest_level {
+        // Only the levels this fake hides (the inner store answers for its own).
+        if level < self.meta.volume_finest_level
+            && self.inner.meta().volume_finest_level < self.meta.volume_finest_level
+        {
             return Err(svs_store::StoreError::Absent(format!("volume level {level}")));
         }
         Ok(())
@@ -89,8 +94,18 @@ impl Counting {
         self.gate_cv.notify_all();
     }
 
+    /// WP-MG2: the two-grid synthetic store with a slab (`SyntheticStore::stacked`).
+    pub fn stacked() -> Arc<Self> {
+        Self::new(SyntheticStore::stacked())
+    }
+
     fn record(&self, kind: Kind, level: u8, frame: usize) {
+        self.record_grid(0, kind, level, frame);
+    }
+
+    fn record_grid(&self, grid: u8, kind: Kind, level: u8, frame: usize) {
         self.calls.lock().unwrap().push(Call {
+            grid,
             kind,
             level,
             frame,
@@ -146,6 +161,45 @@ impl SceneStore for Counting {
     }
     fn decode_cost(&self, level: u8) -> CostEstimate {
         self.inner.decode_cost(level)
+    }
+    fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3] {
+        if grid == 0 { self.level_shape(level) } else { self.inner.grid_level_shape(grid, level) }
+    }
+    fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> svs_store::Result<TexFrame> {
+        if grid == 0 {
+            return self.read_frame(level, frame);
+        }
+        self.record_grid(grid, Kind::Frame, level, frame);
+        self.inner.read_grid_frame(grid, level, frame)
+    }
+    fn read_grid_plane(
+        &self,
+        grid: u8,
+        axis: Axis,
+        index: usize,
+        frame: usize,
+        level: u8,
+    ) -> svs_store::Result<TexFrame> {
+        if grid == 0 {
+            return self.read_plane(axis, index, frame, level);
+        }
+        self.record_grid(grid, Kind::Plane(axis, index), level, frame);
+        self.inner.read_grid_plane(grid, axis, index, frame, level)
+    }
+    fn read_grid_static(
+        &self,
+        grid: u8,
+        what: StaticField,
+        level: u8,
+    ) -> svs_store::Result<TexFrame> {
+        if grid == 0 {
+            return self.read_static(what, level);
+        }
+        self.record_grid(grid, Kind::Static(what), level, 0);
+        self.inner.read_grid_static(grid, what, level)
+    }
+    fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
+        self.inner.grid_decode_cost(grid, level)
     }
 }
 

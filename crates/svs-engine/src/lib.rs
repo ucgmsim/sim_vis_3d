@@ -516,26 +516,55 @@ impl Inner {
         if let Some(GpuTex::Volume(v)) = get(&keys[0]) {
             resident.volume = Some(v.clone());
         }
+        // WP-MG2: the shown lower grids' coarsest volumes and statics.
+        for &(grid, level) in &p.lower {
+            let mut r = svs_render::ResidentGrid { grid, volume: None, peak: None, vs: None };
+            if let Some(GpuTex::Volume(v)) =
+                get(&DataKey { grid, source: Source::Volume, level, frame })
+            {
+                r.volume = Some(v.clone());
+            }
+            for s in &p.statics {
+                let key = DataKey { grid, source: Source::Static(*s), level, frame: 0 };
+                if let Some(GpuTex::Static(st)) = get(&key) {
+                    match s {
+                        StaticField::Vs => r.vs = Some(st.clone()),
+                        StaticField::PeakMag => r.peak = Some(st.clone()),
+                        StaticField::Mask => {}
+                    }
+                }
+            }
+            resident.grids.push(r);
+        }
         for pl in &p.planes {
             let Some(source) = pl.source else { continue };
-            let key = DataKey { source, level: pl.level, frame };
+            let key = DataKey { grid: pl.grid, source, level: pl.level, frame };
             match (source, get(&key)) {
                 (Source::Surface, Some(GpuTex::Volume(v))) => resident.surface = Some(v.clone()),
                 (Source::Plane { index, .. }, Some(GpuTex::Plane(t, c))) => {
-                    resident.planes.push(ResidentPlane {
-                        slice_id: pl.render_id,
-                        level: pl.level,
-                        index,
-                        frame,
-                        texture: t.clone(),
-                        companding: *c,
-                    })
+                    let dup = resident.planes.iter().any(|r| {
+                        r.slice_id == pl.render_id
+                            && r.grid == pl.grid
+                            && r.level == pl.level
+                            && r.index == index
+                    });
+                    if !dup {
+                        resident.planes.push(ResidentPlane {
+                            slice_id: pl.render_id,
+                            level: pl.level,
+                            index,
+                            frame,
+                            texture: t.clone(),
+                            companding: *c,
+                            grid: pl.grid,
+                        })
+                    }
                 }
                 _ => {}
             }
         }
         for s in &p.statics {
-            let key = DataKey { source: Source::Static(*s), level: p.coarse, frame: 0 };
+            let key = DataKey { grid: 0, source: Source::Static(*s), level: p.coarse, frame: 0 };
             if let Some(GpuTex::Static(st)) = get(&key) {
                 match s {
                     StaticField::Vs => resident.vs = Some(st.clone()),
@@ -696,7 +725,7 @@ impl Inner {
         for pl in &p.planes {
             let shown = pl.source.and_then(|source| {
                 core.cache
-                    .contains_key(&DataKey { source, level: pl.level, frame })
+                    .contains_key(&DataKey { grid: pl.grid, source, level: pl.level, frame })
                     .then_some(pl.level)
             });
             stats.levels.push(PlaneLevel { plane: pl.label(), level: pl.level, shown });
@@ -742,6 +771,7 @@ impl Inner {
                     Some(pl) => {
                         let plane = pl.source.is_some_and(|source| {
                             core.cache.contains_key(&DataKey {
+                                grid: pl.grid,
                                 source,
                                 level: pl.level,
                                 frame: shown_frame,

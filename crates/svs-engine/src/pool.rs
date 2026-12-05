@@ -64,12 +64,16 @@ pub(crate) struct Pool {
 }
 
 fn fetch(store: &dyn SceneStore, key: &DataKey) -> Result<TexFrame, StoreError> {
-    let (l, f) = (key.level, key.frame as usize);
-    match key.source {
-        Source::Volume => store.read_frame(l, f),
-        Source::Plane { axis, index } => store.read_plane(axis, index as usize, f, l),
-        Source::Surface => store.read_surface(f, l),
-        Source::Static(what) => store.read_static(what, l),
+    let (l, f, g) = (key.level, key.frame as usize, key.grid);
+    // WP-MG2: grid 0 through the single-grid calls (what every store implements).
+    match (key.source, g) {
+        (Source::Volume, 0) => store.read_frame(l, f),
+        (Source::Plane { axis, index }, 0) => store.read_plane(axis, index as usize, f, l),
+        (Source::Static(what), 0) => store.read_static(what, l),
+        (Source::Volume, g) => store.read_grid_frame(g, l, f),
+        (Source::Plane { axis, index }, g) => store.read_grid_plane(g, axis, index as usize, f, l),
+        (Source::Static(what), g) => store.read_grid_static(g, what, l),
+        (Source::Surface, _) => store.read_surface(f, l),
     }
 }
 

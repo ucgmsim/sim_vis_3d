@@ -22,6 +22,7 @@ mod fmath;
 pub mod geometry;
 pub mod rupture;
 pub mod scene;
+pub mod stack;
 pub mod texture;
 pub mod topo;
 
@@ -37,6 +38,7 @@ pub use scene::{
     DisplayDefaults, LevelInfo, MomentPair, RuptureSummary, SceneInfo, SegmentSummary,
     StoreFingerprint,
 };
+pub use stack::{GridInfo, Part};
 pub use svs_schema::{DisplayKind, LutName, MomentCurve};
 pub use texture::{TexBuf, TexFrame};
 pub use topo::Topography;

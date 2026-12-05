@@ -387,7 +387,9 @@ pub fn info_of(engine: &Engine) -> InfoResponse {
         envelope,
         time_stride: meta.time_stride,
         time_aggregate: meta.time_aggregate.clone(),
-        relief: sc.topography.as_deref().map(|t| ReliefInfo {
+        grids: svs_session::GridSummary::of_scene(sc),
+        // WP-MG2: a flat multi-grid store's depth-only relief is not reported.
+        relief: sc.topography.as_deref().filter(|_| sc.curvilinear).map(|t| ReliefInfo {
             elevation_range_m: t.elevation_range_m(),
             layer_weight: if t.layer_weight_fallback { "linear_fallback" } else { "stored" }.into(),
         }),

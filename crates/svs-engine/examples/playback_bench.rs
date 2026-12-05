@@ -68,6 +68,7 @@ impl LazyStore {
                 layout_json: None,
                 time_stride: 1,
                 time_aggregate: "none".into(),
+                grids: Vec::new(),
             },
             companding: Companding::standard(AMP, 1.05 * AMP).expect("valid"),
         }

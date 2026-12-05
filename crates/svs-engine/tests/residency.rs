@@ -101,8 +101,11 @@ fn level_zero_is_not_requested_when_a_coarser_level_suffices() {
     let st = e.status();
     assert_eq!(st.frame_stats.values_decoded, {
         let s = e.scene();
-        values_of(s, &svs_engine::DataKey { source: Source::Volume, level: 1, frame: 0 })
-            + values_of(s, &svs_engine::DataKey { source: Source::Surface, level: 1, frame: 0 })
+        values_of(s, &svs_engine::DataKey { grid: 0, source: Source::Volume, level: 1, frame: 0 })
+            + values_of(
+                s,
+                &svs_engine::DataKey { grid: 0, source: Source::Surface, level: 1, frame: 0 },
+            )
     });
 }
 

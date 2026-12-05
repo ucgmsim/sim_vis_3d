@@ -61,6 +61,7 @@ pub fn scene_info(store: &SyntheticStore) -> SceneInfo {
         topography: store.topography(),
         context_summary: store.context().map(|c| c.summary()),
         context: store.context(),
+        grids: Vec::new(),
         rupture: Some(RuptureSummary {
             segments: vec![SegmentSummary {
                 name: seg.name.clone(),
@@ -262,6 +263,7 @@ pub fn bare_state(scene: &SceneInfo, slices: &[(Orientation, SliceLayer)]) -> Vi
         rivers: false,
         roads: false,
         basins: false,
+        grid_outlines: false,
     };
     s
 }

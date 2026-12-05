@@ -57,6 +57,8 @@ pub const RUPTURE_DEPTH_BIAS: wgpu::DepthBiasState =
 /// R4: background (design silent): a dark neutral grey, distinct from `MASKED_RGB` (90)
 /// and "not yet ruptured" (60).
 pub const BACKGROUND_RGB: [u8; 3] = [24, 24, 28];
+/// WP-MG2: colour of the grid interface outlines (fainter than the box).
+pub const GRID_OUTLINE_RGB: [u8; 3] = [110, 110, 110];
 /// R4: domain box colour (design silent).
 pub const BOX_RGB: [u8; 3] = [170, 170, 170];
 /// R4: slice outline colour (design silent).
@@ -401,6 +403,22 @@ pub struct ResidentView {
     pub vs: Option<ResidentStatic>,
     /// Topography mask (value > 0.5 = above the free surface, drawn `MASKED_RGB`).
     pub mask: Option<ResidentStatic>,
+    /// WP-MG2: the grids below the top (multi-grid stores): their coarsest volume and
+    /// statics. The fields above are grid 0's.
+    pub grids: Vec<ResidentGrid>,
+}
+
+/// WP-MG2: what is resident of one grid below the top.
+#[derive(Debug, Clone)]
+pub struct ResidentGrid {
+    /// Grid number (≥ 1).
+    pub grid: u8,
+    /// Its coarsest volume for the shown frame.
+    pub volume: Option<ResidentVolume>,
+    /// Its static peak (codes).
+    pub peak: Option<ResidentStatic>,
+    /// Its static Vs (f16).
+    pub vs: Option<ResidentStatic>,
 }
 
 /// A resident wavefield volume (or surface frame): one `R8Unorm` 3D texture of codes
@@ -434,6 +452,8 @@ pub struct ResidentPlane {
     pub texture: wgpu::Texture,
     /// The dataset's companding.
     pub companding: Companding,
+    /// WP-MG2: the grid the plane belongs to (`index` is a node index of that grid's level).
+    pub grid: u8,
 }
 
 /// A resident single-component static volume.
@@ -613,6 +633,8 @@ fn pipeline(device: &wgpu::Device, spec: PipelineSpec) -> wgpu::RenderPipeline {
 struct SliceDraw {
     uniform: SliceU,
     texture: Option<wgpu::Texture>,
+    /// WP-MG2: the grid whose statics (Vs, peak) the draw samples.
+    grid: u8,
     /// Mesh cells (1 × 1 without relief).
     cells: u32,
 }
@@ -942,6 +964,18 @@ impl Renderer {
     }
 
     fn display_uniform(&self, state: &ViewState, resident: &ResidentView) -> DisplayU {
+        self.display_uniform_of(state, &resident.peak, &resident.vs, &resident.mask, 0)
+    }
+
+    /// The display uniform with grid `grid`'s statics (WP-MG2).
+    fn display_uniform_of(
+        &self,
+        state: &ViewState,
+        peak: &Option<ResidentStatic>,
+        vs: &Option<ResidentStatic>,
+        mask: &Option<ResidentStatic>,
+        grid: u8,
+    ) -> DisplayU {
         let scene = &self.scene;
         let spec = display_spec(state.display.kind);
         let (wave, surface) = wave_normalisers(scene, state);
@@ -953,7 +987,7 @@ impl Renderer {
         let stat = |s: &Option<ResidentStatic>| match s {
             Some(st) => (
                 rows_f32(upload::level_affine(
-                    &self.level_grid(st.level),
+                    &self.flat_level_grid(grid, st.level),
                     upload::texture_dims(&st.texture),
                 )),
                 st.decode,
@@ -961,9 +995,9 @@ impl Renderer {
             ),
             None => ([[0.0; 4]; 3], [0.0; 4], 0),
         };
-        let (peak, peak_q, has_peak) = stat(&resident.peak);
-        let (vs, vs_q, has_vs) = stat(&resident.vs);
-        let (mask, mask_q, has_mask) = stat(&resident.mask);
+        let (peak, peak_q, has_peak) = stat(peak);
+        let (vs, vs_q, has_vs) = stat(vs);
+        let (mask, mask_q, has_mask) = stat(mask);
         DisplayU {
             mode: [
                 kind_id(state.display.kind),
@@ -984,7 +1018,12 @@ impl Renderer {
         }
     }
 
-    /// The slices (and surface) to draw, in state order then the surface.
+    /// The slices (and surface) to draw, in state order then the surface. WP-MG2: an axis
+    /// slice is drawn as one piece per part of the scene it crosses (`svs_core::stack`),
+    /// each sampling its own grid's plane or volume; vertical pieces are the slice's quad
+    /// cut at the parts' shared boundary depth, so they meet on the same edge; a depth
+    /// slice lies in one part; an oblique slice is drawn once per grid, clipped to its
+    /// depth range. A single-part scene draws exactly as before.
     fn slice_draws(
         &self,
         state: &ViewState,
@@ -992,13 +1031,21 @@ impl Renderer {
         clips: &DrawClips,
     ) -> Vec<(SliceDraw, Vec<DVec3>)> {
         let grid = &self.scene.grid;
+        let grids = self.scene.grid_list();
+        let parts = self.scene.parts();
+        let single = parts.len() == 1;
         let (lo, hi) = geom::cell_box_km(grid);
         let far = [-1e30f32, -1e30, -1e30, 0.0];
         let far_hi = [1e30f32, 1e30, 1e30, 0.0];
-        let volume_source = || {
-            resident.volume.as_ref().map(|v| {
+        let volume_source = |g: u8| {
+            let v = if g == 0 {
+                resident.volume.as_ref()
+            } else {
+                resident.grids.iter().find(|r| r.grid == g).and_then(|r| r.volume.as_ref())
+            };
+            v.map(|v| {
                 let dims = upload::texture_dims(&v.texture);
-                let m = upload::level_affine(&self.level_grid(v.level), dims);
+                let m = upload::level_affine(&self.flat_level_grid(g, v.level), dims);
                 (m, v.companding, v.texture.clone())
             })
         };
@@ -1011,45 +1058,99 @@ impl Renderer {
                 SliceLayer::WaveOverVs { wave_opacity } => (2, wave_opacity),
                 SliceLayer::Relief => (3, 0.0),
             };
-            let (quad, outline, clip, source, normal) =
-                if let Some((axis, index)) = geom::axis_of(&slice.orientation) {
-                    let index = index.min(grid.shape[axis.index()].saturating_sub(1));
-                    if axis == Axis::Z && index == 0 {
-                        depth_at_top = true;
-                    }
-                    let mut quad = geom::axis_quad(grid, axis, index);
-                    if let Some(c) = clips.slices.iter().find(|c| c.0 == slice.id) {
-                        quad = clip_quad(&quad, c.1);
-                    }
-                    // The finest resident plane of this slice whose level index matches.
+            if let Some((axis, index)) = geom::axis_of(&slice.orientation) {
+                let index = index.min(grid.shape[axis.index()].saturating_sub(1));
+                if axis == Axis::Z && index == 0 {
+                    depth_at_top = true;
+                }
+                let mut quad = geom::axis_quad(grid, axis, index);
+                if let Some(c) = clips.slices.iter().find(|c| c.0 == slice.id) {
+                    quad = clip_quad(&quad, c.1);
+                }
+                let outline = quad.corners().to_vec();
+                let corners = quad.corners();
+                let zq = corners
+                    .iter()
+                    .fold([f64::MAX, f64::MIN], |a, c| [a[0].min(c.z), a[1].max(c.z)]);
+                let mut first = true;
+                for part in &parts {
+                    let g = &grids[usize::from(part.grid)];
+                    let piece = if single {
+                        quad
+                    } else if axis == Axis::Z {
+                        // A depth slice lies in the first part whose range holds it.
+                        let k = index as f64;
+                        let owner = parts
+                            .iter()
+                            .find(|p| k > p.k_range[0] - 1e-9 && k <= p.k_range[1] + 1e-9);
+                        if owner != Some(part) {
+                            continue;
+                        }
+                        quad
+                    } else {
+                        let [zb, zt] = part.z_range_km(grid, zq[0], zq[1]);
+                        if zt - zb <= 1e-12 {
+                            continue;
+                        }
+                        clip_quad(&quad, [[-1e30, -1e30, zb], [1e30, 1e30, zt]])
+                    };
+                    // The finest resident plane of this slice in this part whose level
+                    // index matches.
                     let plane = resident
                         .planes
                         .iter()
-                        .filter(|p| p.slice_id == slice.id)
+                        .filter(|p| p.slice_id == slice.id && p.grid == part.grid)
+                        .filter(|p| part.allows(g, p.level))
                         .filter(|p| {
-                            let g = self.level_grid(p.level);
-                            p.index as usize == upload::plane_index_at_level(grid, &g, axis, index)
+                            let lg = self.flat_level_grid(part.grid, p.level);
+                            p.index as usize == upload::plane_index_at_level(grid, &lg, axis, index)
                         })
                         .min_by_key(|p| p.level);
                     let source = match plane {
                         Some(p) => {
-                            let g = self.level_grid(p.level);
-                            let m = upload::plane_affine(&g, axis, p.index as usize);
+                            let lg = self.flat_level_grid(part.grid, p.level);
+                            let dims = upload::texture_dims(&p.texture);
+                            let m = upload::plane_affine_dims(&lg, axis, p.index as usize, dims);
                             Some((m, p.companding, p.texture.clone()))
                         }
-                        None => volume_source(),
+                        None => volume_source(part.grid),
                     };
-                    (quad, quad.corners().to_vec(), (far, far_hi), source, Some(axis))
-                } else {
-                    let Some(plane) = geom::oblique_of(&slice.orientation) else { continue };
-                    let Some((poly, quad)) = geom::oblique_polygon(grid, &plane) else { continue };
-                    // A hair of slack so fragments on the box faces survive f32 rounding.
-                    let eps = DVec3::splat(1e-5);
-                    (quad, poly, (v4(lo - eps), v4(hi + eps)), volume_source(), None)
-                };
-            let mut d = self.slice_draw(&quad, clip, source, [layer, 0], opacity);
-            self.topo_mesh(&mut d, &quad, normal, state.display.relief_shading);
-            out.push((d, outline));
+                    let mut d = self.slice_draw(&piece, (far, far_hi), source, [layer, 0], opacity);
+                    d.grid = part.grid;
+                    self.topo_mesh(&mut d, &piece, Some(axis), state.display.relief_shading);
+                    out.push((d, if first { outline.clone() } else { Vec::new() }));
+                    first = false;
+                }
+            } else {
+                let Some(plane) = geom::oblique_of(&slice.orientation) else { continue };
+                let Some((poly, quad)) = geom::oblique_polygon(grid, &plane) else { continue };
+                // A hair of slack so fragments on the box faces survive f32 rounding.
+                let eps = DVec3::splat(1e-5);
+                let mut first = true;
+                for (n, g) in grids.iter().enumerate() {
+                    let (mut clip_lo, mut clip_hi) = (lo - eps, hi + eps);
+                    if !single {
+                        // The grid's depth range (its parts, top to bottom).
+                        let mine: Vec<_> = parts.iter().filter(|p| p.grid == g.n).collect();
+                        let top = mine.first().map(|p| p.z_range_km(grid, lo.z, hi.z)[1]);
+                        let bot = mine.last().map(|p| p.z_range_km(grid, lo.z, hi.z)[0]);
+                        let (Some(top), Some(bot)) = (top, bot) else { continue };
+                        clip_lo.z = bot;
+                        clip_hi.z = top;
+                    }
+                    let mut d = self.slice_draw(
+                        &quad,
+                        (v4(clip_lo), v4(clip_hi)),
+                        volume_source(n as u8),
+                        [layer, 0],
+                        opacity,
+                    );
+                    d.grid = n as u8;
+                    self.topo_mesh(&mut d, &quad, None, state.display.relief_shading);
+                    out.push((d, if first { poly.clone() } else { Vec::new() }));
+                    first = false;
+                }
+            }
         }
         if state.layers.surface && !depth_at_top {
             let mut quad = geom::axis_quad(grid, Axis::Z, 0);
@@ -1061,13 +1162,22 @@ impl Renderer {
                     let g = self.surface_level_grid(s.level);
                     Some((upload::plane_affine(&g, Axis::Z, 0), s.companding, s.texture.clone()))
                 }
-                None => volume_source(),
+                None => volume_source(0),
             };
             let mut d = self.slice_draw(&quad, (far, far_hi), source, [0, 1], 0.0);
             self.topo_mesh(&mut d, &quad, Some(Axis::Z), state.display.relief_shading);
             out.push((d, Vec::new()));
         }
         out
+    }
+
+    /// WP-MG2: the level grid of grid `grid` at `level` in the flat scene space (the
+    /// renderer's [`Self::level_grid`] for a single-grid scene).
+    pub fn flat_level_grid(&self, grid: u8, level: u8) -> NodeGrid {
+        if self.scene.grids.len() <= 1 && grid == 0 {
+            return self.level_grid(level);
+        }
+        self.scene.grid_list()[usize::from(grid)].flat_level(&self.scene.grid, level)
     }
 
     /// WP-TOPO: turn a draw into a displaced height-field mesh (no-op without relief).
@@ -1188,6 +1298,7 @@ impl Renderer {
             },
             texture,
             cells: 1,
+            grid: 0,
         }
     }
 
@@ -1229,7 +1340,6 @@ impl Renderer {
                 LINE_DEPTH_PULL,
             ],
         };
-        let display_u = self.display_uniform(state, resident);
         let uniform = |label, bytes: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -1238,46 +1348,63 @@ impl Renderer {
             })
         };
         let frame_buf = uniform("svs frame", bytemuck::bytes_of(&frame_u));
-        let display_buf = uniform("svs display", bytemuck::bytes_of(&display_u));
         let static_view = |s: &Option<ResidentStatic>| {
             s.as_ref().map(|s| s.texture.create_view(&Default::default()))
         };
-        let (peak_v, vs_v, mask_v) =
-            (static_view(&resident.peak), static_view(&resident.vs), static_view(&resident.mask));
-        let group0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("svs group 0"),
-            layout: &self.group0_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: display_buf.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.lut_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(
-                        peak_v.as_ref().unwrap_or(&self.dummy_view),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(
-                        vs_v.as_ref().unwrap_or(&self.dummy_view),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(
-                        mask_v.as_ref().unwrap_or(&self.dummy_view),
-                    ),
-                },
-            ],
-        });
+        // Group 0 of one grid: the frame, its display uniform (its statics' affines) and
+        // its static textures (WP-MG2: one per grid drawn; grid 0's for everything else).
+        let make_group0 = |display_u: &DisplayU,
+                           peak: &Option<ResidentStatic>,
+                           vs: &Option<ResidentStatic>,
+                           mask: &Option<ResidentStatic>| {
+            let display_buf = uniform("svs display", bytemuck::bytes_of(display_u));
+            let (peak_v, vs_v, mask_v) = (static_view(peak), static_view(vs), static_view(mask));
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("svs group 0"),
+                layout: &self.group0_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: display_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.lut_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(
+                            peak_v.as_ref().unwrap_or(&self.dummy_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(
+                            vs_v.as_ref().unwrap_or(&self.dummy_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(
+                            mask_v.as_ref().unwrap_or(&self.dummy_view),
+                        ),
+                    },
+                ],
+            })
+        };
+        let display_u = self.display_uniform(state, resident);
+        let group0 = make_group0(&display_u, &resident.peak, &resident.vs, &resident.mask);
+        let lower_groups: Vec<(u8, wgpu::BindGroup)> = resident
+            .grids
+            .iter()
+            .map(|r| {
+                let none = None;
+                let u = self.display_uniform_of(state, &r.peak, &r.vs, &none, r.grid);
+                (r.grid, make_group0(&u, &r.peak, &r.vs, &none))
+            })
+            .collect();
 
         // WP-TOPO2: the relief mesh resolution of this frame, from the screen.
         if let Some(t) = &self.topo {
@@ -1344,6 +1471,45 @@ impl Renderer {
                             pos: [v.x as f32, v.y as f32, v.z as f32],
                             colour: rgba(BOX_RGB),
                         });
+                    }
+                }
+            }
+        }
+        // WP-MG2: light outlines of each grid's depth range, so the stack is visible.
+        if state.layers.grid_outlines && self.scene.multi_grid() {
+            let (lo, hi) = match clips.slices.first().map(|c| c.1).or(clips.surface) {
+                Some([a, b]) => (DVec3::from_array(a), DVec3::from_array(b)),
+                None => geom::cell_box_km(&self.scene.grid),
+            };
+            let grid = &self.scene.grid;
+            for part in self.scene.parts().iter().filter(|p| p.k_range[0].is_finite()) {
+                // Only grid interfaces (not slab boundaries): the first part of each grid.
+                if self
+                    .scene
+                    .parts()
+                    .iter()
+                    .any(|q| q.grid == part.grid && q.k_range[0] < part.k_range[0])
+                {
+                    continue;
+                }
+                let z = -(grid.origin_m[2] + part.k_range[0] * grid.h_m[2]) / 1000.0;
+                if z <= lo.z || z >= hi.z {
+                    continue;
+                }
+                let c = [
+                    DVec3::new(lo.x, lo.y, z),
+                    DVec3::new(hi.x, lo.y, z),
+                    DVec3::new(hi.x, hi.y, z),
+                    DVec3::new(lo.x, hi.y, z),
+                ];
+                for e in 0..4 {
+                    for w in self.line_points(c[e], c[(e + 1) % 4]).windows(2) {
+                        for v in w {
+                            lines.push(LineVertex {
+                                pos: [v.x as f32, v.y as f32, v.z as f32],
+                                colour: rgba(GRID_OUTLINE_RGB),
+                            });
+                        }
                     }
                 }
             }
@@ -1493,9 +1659,20 @@ impl Renderer {
             pass.set_bind_group(0, &group0, &[]);
 
             pass.set_pipeline(&self.slice_pipeline);
+            let mut bound = 0u8;
             for (g, (d, _)) in slice_groups.iter().zip(&draws) {
+                // WP-MG2: a piece of a lower grid samples that grid's statics.
+                let want = if lower_groups.iter().any(|l| l.0 == d.grid) { d.grid } else { 0 };
+                if want != bound {
+                    let g0 = lower_groups.iter().find(|l| l.0 == want).map_or(&group0, |l| &l.1);
+                    pass.set_bind_group(0, g0, &[]);
+                    bound = want;
+                }
                 pass.set_bind_group(1, g, &[]);
                 pass.draw(0..6 * d.cells, 0..1);
+            }
+            if bound != 0 {
+                pass.set_bind_group(0, &group0, &[]);
             }
 
             if !rupture_groups.is_empty() {

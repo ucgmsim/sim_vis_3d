@@ -187,7 +187,7 @@ impl ResidentPlane {
         let companding = codes_of(t)?;
         let label = format!("plane {slice_id} L{level}@{index} f{frame}");
         let texture = texture_3d(gpu, &label, t.dims, &t.buf)?;
-        Ok(ResidentPlane { slice_id, level, index, frame, texture, companding })
+        Ok(ResidentPlane { slice_id, level, index, frame, texture, companding, grid: 0 })
     }
 }
 
@@ -237,6 +237,20 @@ pub fn plane_affine(level_grid: &NodeGrid, axis: Axis, index: usize) -> [[f64; 4
     origin[a] += index as f64 * level_grid.h_m[a];
     let mut dims = level_grid.shape;
     dims[a] = 1;
+    tex_from_world(origin, level_grid.h_m, dims)
+}
+
+/// WP-MG2: [`plane_affine`] for a plane texture of `dims` (a slab's level-0 plane has fewer
+/// layers than the level grid; its layers start at the grid's first).
+pub fn plane_affine_dims(
+    level_grid: &NodeGrid,
+    axis: Axis,
+    index: usize,
+    dims: [usize; 3],
+) -> [[f64; 4]; 3] {
+    let a = axis.index();
+    let mut origin = level_grid.origin_m;
+    origin[a] += index as f64 * level_grid.h_m[a];
     tex_from_world(origin, level_grid.h_m, dims)
 }
 

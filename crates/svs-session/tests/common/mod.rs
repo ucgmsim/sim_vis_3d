@@ -54,6 +54,7 @@ pub fn scene() -> SceneInfo {
         topography: None,
         context: None,
         context_summary: None,
+        grids: Vec::new(),
         rupture: Some(RuptureSummary {
             segments: vec![SegmentSummary {
                 name: "seg0".into(),
@@ -129,7 +130,7 @@ pub fn ok(scene: &SceneInfo, s: &Snapshot, commands: Vec<Command>) -> (Snapshot,
 pub fn hit(scene_node: [u32; 3], target: PickTarget) -> PickHit {
     let [i, j, k] = scene_node.map(f64::from);
     let node_km = [j * 0.2, i * 0.2, -k * 0.2];
-    PickHit { target, hit_km: node_km, node: scene_node, node_km, rupture: None }
+    PickHit { target, hit_km: node_km, node: scene_node, node_km, rupture: None, grid: None }
 }
 
 /// Invariants every reachable state keeps (§18.3).

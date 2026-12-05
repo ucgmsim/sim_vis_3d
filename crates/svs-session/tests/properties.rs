@@ -148,7 +148,7 @@ fn random_command(r: &mut Rng, scene: &SceneInfo, other: &SceneInfo, s: &ViewSta
             let node_km =
                 [0.2 * f64::from(node[1]), 0.2 * f64::from(node[0]), -0.2 * f64::from(node[2])];
             Command::AddPick {
-                hit: PickHit { target, hit_km: node_km, node, node_km, rupture: None },
+                hit: PickHit { target, hit_km: node_km, node, node_km, rupture: None, grid: None },
             }
         }
         23 => Command::RemovePick { id: some_id(r, &picks) },

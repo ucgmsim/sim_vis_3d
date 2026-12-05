@@ -114,6 +114,48 @@ pub trait SceneStore: Send + Sync {
     fn context(&self) -> Option<std::sync::Arc<svs_core::Context>> {
         None
     }
+    /// WP-MG2: (ni_L, nj_L, nk_L) of grid `grid`'s `/grids/{n}/vol{L}/mag` (grid 0 is
+    /// [`Self::level_shape`]); level 0 of a slab has `level0_nk` layers.
+    fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3] {
+        if grid == 0 { self.level_shape(level) } else { [0; 3] }
+    }
+    /// WP-MG2: [`Self::read_frame`] of grid `grid` (`Absent` for a grid the store lacks).
+    fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> Result<TexFrame> {
+        if grid == 0 {
+            self.read_frame(level, frame)
+        } else {
+            Err(StoreError::Absent(format!("grid {grid} (single-grid store)")))
+        }
+    }
+    /// WP-MG2: [`Self::read_plane`] of grid `grid`, `index` a level-`level` index of that
+    /// grid. Level 0 outside a slab (a depth plane at k >= `level0_nk`) is `Absent`, never
+    /// a coarser level.
+    fn read_grid_plane(
+        &self,
+        grid: u8,
+        axis: Axis,
+        index: usize,
+        frame: usize,
+        level: u8,
+    ) -> Result<TexFrame> {
+        if grid == 0 {
+            self.read_plane(axis, index, frame, level)
+        } else {
+            Err(StoreError::Absent(format!("grid {grid} (single-grid store)")))
+        }
+    }
+    /// WP-MG2: [`Self::read_static`] of grid `grid`.
+    fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame> {
+        if grid == 0 {
+            self.read_static(what, level)
+        } else {
+            Err(StoreError::Absent(format!("grid {grid} (single-grid store)")))
+        }
+    }
+    /// WP-MG2: [`Self::decode_cost`] of grid `grid`.
+    fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
+        if grid == 0 { self.decode_cost(level) } else { CostEstimate::default() }
+    }
 }
 
 /// A static (time-independent) field.
@@ -186,6 +228,10 @@ pub struct StoreMeta {
     /// Root `time_aggregate`: `"none"` (instantaneous frames) or `"max"` (each frame the
     /// window maximum, the `small` preset's envelope, §30.2); `"none"` when absent.
     pub time_aggregate: String,
+    /// WP-MG2: the grids, top first (DESIGN.md §32): one for a format-2 store (with its
+    /// slab's `level0_nk`), every `/grids/{n}` of a format-3 store. Empty means one grid
+    /// described by `grid`, `levels` and `volume_finest_level` without a slab.
+    pub grids: Vec<svs_core::GridInfo>,
 }
 
 /// A plane image in `geometry.py`'s (row, col) layout, physical `mag` values decoded from
@@ -384,6 +430,17 @@ pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
             hypocentre_strike_dip_deg: strike_dip(&hypo.quad_vertices_km),
         }
     });
+    // WP-MG2: a multi-grid store is drawn in the stacked scene space (svs_core::stack): the
+    // scene grid spans every grid's layers and the relief maps scene layers to depth.
+    let (grid, topography) = if m.grids.len() > 1 {
+        let top = store.topography();
+        let t = svs_core::stack::stack_topography(&m.grids, top.as_deref())
+            .map(std::sync::Arc::new)
+            .ok();
+        (svs_core::stack::scene_grid(&m.grids), t)
+    } else {
+        (m.grid, store.topography())
+    };
     SceneInfo {
         store_path: m.path.clone(),
         fingerprint: StoreFingerprint {
@@ -395,7 +452,7 @@ pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
             nt: m.frame_times_s.len() as u32,
         },
         format_version: m.format_version,
-        grid: m.grid,
+        grid,
         georef: m.georef.clone(),
         levels: m.levels.clone(),
         volume_finest_level: m.volume_finest_level,
@@ -407,9 +464,10 @@ pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
         f_max_hz: m.f_max_hz,
         curvilinear: m.curvilinear,
         rupture,
-        topography: store.topography(),
+        topography,
         context_summary: store.context().map(|c| c.summary()),
         context: store.context(),
+        grids: m.grids.clone(),
     }
 }
 

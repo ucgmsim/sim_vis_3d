@@ -316,7 +316,12 @@ fn compare_with_python(store: &Hdf5Store, py: &Value) {
         );
         axes.insert((l, a));
     }
-    assert_eq!(axes.len(), 3 * (m.levels.len() - usize::from(finest)), "all axes, all levels");
+    let slab = usize::from(py["slab_nk"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(
+        axes.len(),
+        3 * (m.levels.len() - usize::from(finest) + slab),
+        "all axes, all levels"
+    );
     for s in py["surfaces"].as_array().unwrap() {
         let (l, frame) =
             (s["level"].as_u64().unwrap() as u8, s["frame"].as_u64().unwrap() as usize);
@@ -350,7 +355,7 @@ fn compare_with_python(store: &Hdf5Store, py: &Value) {
                     (p["level"].as_u64().unwrap() as u8, p["axis"].as_u64().unwrap() as usize);
                 let index = p["index"].as_u64().unwrap() as usize;
                 let t = store.read_static(StaticField::Vs, l).unwrap();
-                assert_eq!(t.dims, m.levels[usize::from(l)].shape);
+                assert_eq!(t.dims, store.level_shape(l));
                 let TexBuf::F16(v) = &t.buf else { panic!("Vs is f16") };
                 let bits: Vec<u64> = slice_plane(v, t.dims, a, index)
                     .iter()

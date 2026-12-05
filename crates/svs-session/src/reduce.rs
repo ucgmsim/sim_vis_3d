@@ -265,6 +265,7 @@ fn step(cx: &mut Cx<'_>, s: &mut ViewState, cmd: &Command) -> Result<(), Command
             set(&mut l.rivers, p.rivers);
             set(&mut l.roads, p.roads);
             set(&mut l.basins, p.basins);
+            set(&mut l.grid_outlines, p.grid_outlines);
             // R3: as §12.5 does for loaded views, rupture layers stay off on a store
             // without a rupture (a note, not an error, so a generic preset still applies).
             rupture_layers_off(cx, s);

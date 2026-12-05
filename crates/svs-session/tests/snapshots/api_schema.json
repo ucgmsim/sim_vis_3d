@@ -1650,6 +1650,105 @@
       ],
       "type": "object"
     },
+    "GridSummary": {
+      "description": "WP-MG2: one grid of `/info`.",
+      "properties": {
+        "curvilinear": {
+          "description": "Whether the grid is curvilinear.",
+          "type": "boolean"
+        },
+        "depth_range_m": {
+          "description": "SW4 z range the grid owns (m): `depth_top_m < z <= depth_bottom_m`.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "grid": {
+          "description": "Grid number (0 = top).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "h_m": {
+          "description": "Level-0 spacing (m).",
+          "format": "double",
+          "type": "number"
+        },
+        "k_offset": {
+          "description": "Scene k of the grid's first layer (the scene's depth slices and cuts count scene\nlayers top down through every grid).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level0_nk": {
+          "description": "Level-0 layers stored (all of them when `volume_finest_level` is 0; the slab's\notherwise, 0 without one).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "levels": {
+          "description": "Pyramid levels.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin_m": {
+          "description": "SW4 position of node (0, 0, 0) (m; nominal z if curvilinear).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "shape": {
+          "description": "Level-0 node counts (ni, nj, nk).",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "slab_depth_m": {
+          "description": "Mean SW4 z of the deepest level-0 slab layer (m); absent without a slab.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "volume_finest_level": {
+          "description": "Finest level with a whole volume.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "grid",
+        "h_m",
+        "origin_m",
+        "shape",
+        "curvilinear",
+        "depth_range_m",
+        "levels",
+        "volume_finest_level",
+        "level0_nk",
+        "k_offset"
+      ],
+      "type": "object"
+    },
     "GuiView": {
       "description": "The literal `\"gui\"`.",
       "oneOf": [
@@ -1750,6 +1849,14 @@
         "grid": {
           "$ref": "#/$defs/GridInfo",
           "description": "Level-0 grid."
+        },
+        "grids": {
+          "default": [],
+          "description": "WP-MG2: every grid, top first (one for a single-grid store; DESIGN.md §32). For a\nmulti-grid store `grid` above is the stacked scene grid (the top grid laterally,\nevery grid's layers as scene layers k).",
+          "items": {
+            "$ref": "#/$defs/GridSummary"
+          },
+          "type": "array"
         },
         "layout": {
           "description": "The schema's `layout` object (provisional until WP4b)."
@@ -1894,6 +2001,10 @@
           "description": "Domain box.",
           "type": "boolean"
         },
+        "grid_outlines": {
+          "description": "WP-MG2: light outlines of each grid's depth range (multi-grid stores only).\nOmitted from JSON when on (the default).",
+          "type": "boolean"
+        },
         "hypocentre": {
           "default": true,
           "description": "Hypocentre star.",
@@ -1981,6 +2092,13 @@
           ]
         },
         "domain_box": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "grid_outlines": {
+          "description": "WP-MG2: grid depth-range outlines.",
           "type": [
             "boolean",
             "null"
@@ -2639,10 +2757,56 @@
       ],
       "type": "object"
     },
+    "PickGrid": {
+      "additionalProperties": false,
+      "description": "The grid part of a [`PickHit`] (WP-MG2).",
+      "properties": {
+        "depth_m": {
+          "description": "SW4 depth of the hit (m, down).",
+          "format": "double",
+          "type": "number"
+        },
+        "grid": {
+          "description": "Grid number (0 = top).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "description": "Nearest level-0 node of that grid (its own i, j, k).",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "grid",
+        "node",
+        "depth_m"
+      ],
+      "type": "object"
+    },
     "PickHit": {
       "additionalProperties": false,
       "description": "A resolved pick (§13.2):\n`{\"target\": {\"rupture\": {...}}, \"hit_km\": [...], \"node\": [...], \"node_km\": [...],\n\"rupture\": {...}}`. R9 (§26.2): a pick is a marker with a position label; it carries no\nvalue or series.",
       "properties": {
+        "grid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PickGrid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "WP-MG2: on a multi-grid store, the grid that owns the hit, its nearest node there and\nthe hit's depth; absent on single-grid stores (where `node` is that grid's node)."
+        },
         "hit_km": {
           "description": "Hit position, world km (vertical exaggeration undone).",
           "items": {

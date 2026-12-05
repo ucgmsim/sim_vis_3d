@@ -195,6 +195,10 @@ pub struct SyntheticStore {
     topography: Option<std::sync::Arc<svs_core::Topography>>,
     /// WP-CTX2: the built-in context of [`SyntheticStore::with_context`]; `None` by default.
     context: Option<std::sync::Arc<svs_core::Context>>,
+    /// WP-MG2: level-0 layers stored (k < this); nk without a slab.
+    level0_nk: usize,
+    /// WP-MG2: the grids below this one ([`SyntheticStore::stacked`]); empty by default.
+    lower: Vec<SyntheticStore>,
 }
 
 fn idx(shape: [usize; 3], i: usize, j: usize, k: usize) -> usize {
@@ -296,8 +300,14 @@ impl SyntheticStore {
     /// A fixture with other parameters (same spacing, origin and field; the taper ends
     /// at the last frame, nt·0.1 s). Panics if a dimension or `nt` is zero.
     pub fn new(params: SyntheticParams) -> Self {
-        assert!(params.shape.iter().all(|&n| n > 0) && params.nt > 0, "empty synthetic store");
         let grid = NodeGrid::isotropic(analytic::H_M, analytic::ORIGIN_M, params.shape);
+        Self::new_on(params, grid)
+    }
+
+    /// The analytic field on another level-0 grid (spacing, origin and `params.shape`).
+    fn new_on(params: SyntheticParams, grid: NodeGrid) -> Self {
+        assert!(params.shape.iter().all(|&n| n > 0) && params.nt > 0, "empty synthetic store");
+        assert_eq!(grid.shape, params.shape, "grid and params disagree");
         let georef = Sw4Georef {
             azimuth_deg: params.azimuth_deg,
             lon_lat_origin: analytic::LON_LAT,
@@ -344,6 +354,7 @@ impl SyntheticStore {
                 layout_json: None,
                 time_stride: 1,
                 time_aggregate: "none".into(),
+                grids: Vec::new(),
             },
             t_end_s,
             peak_mag: Vec::new(),
@@ -353,6 +364,8 @@ impl SyntheticStore {
             rupture: RuptureData::default(),
             topography: None,
             context: None,
+            level0_nk: params.shape[2],
+            lower: Vec::new(),
         };
         store.compute_peaks_and_display();
         store.compute_material();
@@ -379,6 +392,92 @@ impl SyntheticStore {
     pub fn with_context(mut self) -> Self {
         self.context = Some(std::sync::Arc::new(Self::builtin_context()));
         self
+    }
+
+    /// WP-MG2: the same store with its volume from `finest` (§31) and level 0 kept for the
+    /// leading `level0_nk` layers only (the §32.3 slab).
+    pub fn with_slab(mut self, finest: u8, level0_nk: usize) -> Self {
+        let nk = self.meta.grid.shape[2];
+        assert!(usize::from(finest) < self.meta.levels.len() && level0_nk <= nk);
+        self.meta.volume_finest_level = finest;
+        self.level0_nk = if finest == 0 { nk } else { level0_nk };
+        let mut g = svs_core::GridInfo::single(
+            self.meta.grid,
+            self.meta.levels.clone(),
+            finest,
+            self.level0_nk,
+            None,
+            false,
+        );
+        g.depth_top_m = 0.0;
+        self.meta.grids = vec![g];
+        self
+    }
+
+    /// WP-MG2: a two-grid synthetic store (DESIGN.md §32): the analytic 200 m grid with a
+    /// slab (volume from level 1, level 0 for k < 12 of 20) over a Cartesian 400 m grid of
+    /// 8 layers starting one 400 m step below the interface (its copy of the interface
+    /// layer dropped), on a lateral window shifted by −200 m in x (so its lattice does not
+    /// coincide with the top grid's). One companding for both grids.
+    pub fn stacked() -> Self {
+        let mut top = Self::analytic().with_slab(1, 12);
+        let g0 = top.meta.grid;
+        let interface = g0.origin_m[2] + (g0.shape[2] - 1) as f64 * g0.h_m[2];
+        let h1 = 2.0 * g0.h_m[0];
+        let shape1 = [21, 19, 8];
+        let grid1 = NodeGrid::isotropic(
+            h1,
+            [g0.origin_m[0] - 200.0, g0.origin_m[1], interface + h1],
+            shape1,
+        );
+        let params = SyntheticParams { shape: shape1, ..SyntheticParams::default() };
+        let mut lower = Self::new_on(params, grid1);
+        lower.volume_companding = top.volume_companding;
+        top.meta.grids[0].depth_bottom_m = interface;
+        let mut g1 =
+            svs_core::GridInfo::single(grid1, lower.meta.levels.clone(), 0, shape1[2], None, false);
+        g1.n = 1;
+        g1.k_offset = g0.shape[2];
+        g1.depth_top_m = interface;
+        g1.depth_bottom_m = interface + shape1[2] as f64 * h1;
+        top.meta.grids.push(g1);
+        top.meta.format_version = 3;
+        top.meta.path = "synthetic:stacked".to_owned();
+        top.lower = vec![lower];
+        top
+    }
+
+    fn sub(&self, grid: u8) -> Result<&SyntheticStore> {
+        match grid {
+            0 => Ok(self),
+            n => self.lower.get(usize::from(n) - 1).ok_or_else(|| {
+                StoreError::Absent(format!("grid {n} (the store has {})", self.lower.len() + 1))
+            }),
+        }
+    }
+
+    /// Whether `level` is stored, and its k extent.
+    fn stored_nk(&self, level: u8) -> Result<usize> {
+        let info = self.check_level(level)?;
+        let finest = self.meta.volume_finest_level;
+        if level == 0 && self.level0_nk > 0 {
+            return Ok(self.level0_nk);
+        }
+        if level < finest {
+            return Err(StoreError::Absent(format!(
+                "volume level {level} (the volume starts at level {finest})"
+            )));
+        }
+        Ok(info.shape[2])
+    }
+
+    /// The leading `nk` layers of a `[i][j][k]` volume.
+    fn truncate_k(v: Vec<f64>, shape: [usize; 3], nk: usize) -> (Vec<f64>, [usize; 3]) {
+        if nk >= shape[2] {
+            return (v, shape);
+        }
+        let out = v.chunks(shape[2]).flat_map(|c| c[..nk].iter().copied()).collect();
+        (out, [shape[0], shape[1], nk])
     }
 
     /// WP-CTX2: the small built-in context (world km; the analytic domain spans X 6–13,
@@ -718,18 +817,32 @@ impl SceneStore for SyntheticStore {
 
     /// Panics for a level the store does not have (`meta().levels`).
     fn level_shape(&self, level: u8) -> [usize; 3] {
-        self.meta.levels[usize::from(level)].shape
+        let mut shape = self.meta.levels[usize::from(level)].shape;
+        match self.stored_nk(level) {
+            Ok(nk) => shape[2] = nk,
+            Err(_) => shape = [0; 3],
+        }
+        shape
     }
 
     fn read_frame(&self, level: u8, frame: usize) -> Result<TexFrame> {
+        let nk = self.stored_nk(level)?;
         let (v, dims) = self.level_frame(level, frame)?;
+        let (v, dims) = Self::truncate_k(v, dims, nk);
         Ok(TexFrame { dims, buf: to_codes(&v, self.volume_companding) })
     }
 
     fn read_plane(&self, axis: Axis, index: usize, frame: usize, level: u8) -> Result<TexFrame> {
         self.check_frame(frame)?;
-        let shape = self.check_level(level)?.shape;
+        let full = self.check_level(level)?.shape;
+        let nk = self.stored_nk(level)?;
         let a = axis.index();
+        if axis == Axis::Z && index >= nk && index < full[2] {
+            return Err(StoreError::Absent(format!(
+                "level 0 at k = {index} (the slab stops at k = {nk})"
+            )));
+        }
+        let shape = full;
         if index >= shape[a] {
             return Err(StoreError::OutOfRange(format!(
                 "{axis:?} index {index} at level {level} (n = {})",
@@ -739,6 +852,7 @@ impl SceneStore for SyntheticStore {
         let (v, _) = self.level_frame(level, frame)?;
         let mut dims = shape;
         dims[a] = 1;
+        dims[2] = dims[2].min(nk);
         let mut out = Vec::with_capacity(dims.iter().product());
         for i in 0..dims[0] {
             for j in 0..dims[1] {
@@ -765,6 +879,7 @@ impl SceneStore for SyntheticStore {
 
     fn read_static(&self, what: StaticField, level: u8) -> Result<TexFrame> {
         let info = self.check_level(level)?;
+        let nk = self.stored_nk(level)?;
         let l0 = self.l0_shape();
         let buf = match what {
             StaticField::PeakMag => {
@@ -785,6 +900,31 @@ impl SceneStore for SyntheticStore {
                 return Err(StoreError::Absent("topography mask (flat synthetic store)".into()));
             }
         };
+        if nk < info.shape[2] {
+            let n = info.shape[2];
+            let keep = |i: usize| i % n < nk;
+            let (buf, dims) = match buf {
+                TexBuf::F16(v) => (
+                    TexBuf::F16(
+                        v.into_iter().enumerate().filter(|(i, _)| keep(*i)).map(|x| x.1).collect(),
+                    ),
+                    [info.shape[0], info.shape[1], nk],
+                ),
+                TexBuf::Codes { data, companding } => (
+                    TexBuf::Codes {
+                        data: data
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(i, _)| keep(*i))
+                            .map(|x| x.1)
+                            .collect(),
+                        companding,
+                    },
+                    [info.shape[0], info.shape[1], nk],
+                ),
+            };
+            return Ok(TexFrame { dims, buf });
+        }
         Ok(TexFrame { dims: info.shape, buf })
     }
 
@@ -804,6 +944,36 @@ impl SceneStore for SyntheticStore {
 
     fn topography(&self) -> Option<std::sync::Arc<svs_core::Topography>> {
         self.topography.clone()
+    }
+
+    fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3] {
+        match self.sub(grid) {
+            Ok(s) if usize::from(level) < s.meta.levels.len() => s.level_shape(level),
+            _ => [0; 3],
+        }
+    }
+
+    fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> Result<TexFrame> {
+        self.sub(grid)?.read_frame(level, frame)
+    }
+
+    fn read_grid_plane(
+        &self,
+        grid: u8,
+        axis: Axis,
+        index: usize,
+        frame: usize,
+        level: u8,
+    ) -> Result<TexFrame> {
+        self.sub(grid)?.read_plane(axis, index, frame, level)
+    }
+
+    fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame> {
+        self.sub(grid)?.read_static(what, level)
+    }
+
+    fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
+        self.sub(grid).map(|s| s.decode_cost(level)).unwrap_or_default()
     }
 
     fn context(&self) -> Option<std::sync::Arc<svs_core::Context>> {

@@ -61,9 +61,43 @@ pub struct SceneInfo {
     /// WP-CTX2: counts and attribution of the context, for `/info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_summary: Option<crate::context::ContextSummary>,
+    /// WP-MG2: the grids, top first (DESIGN.md §32; [`crate::stack`]). For a multi-grid
+    /// store `grid` is the stacked scene grid ([`crate::stack::scene_grid`]) and `levels`
+    /// describe grid 0. Empty means one grid described by `grid`, `levels` and
+    /// `volume_finest_level` without a slab ([`SceneInfo::grid_list`]).
+    #[serde(default)]
+    pub grids: Vec<crate::stack::GridInfo>,
 }
 
 impl SceneInfo {
+    /// WP-MG2: the grids, top first; one grid derived from `grid`, `levels` and
+    /// `volume_finest_level` when `grids` is empty.
+    pub fn grid_list(&self) -> std::borrow::Cow<'_, [crate::stack::GridInfo]> {
+        if self.grids.is_empty() {
+            let g = crate::stack::GridInfo::single(
+                self.grid,
+                self.levels.clone(),
+                self.volume_finest_level,
+                if self.volume_finest_level == 0 { self.grid.shape[2] } else { 0 },
+                None,
+                self.curvilinear,
+            );
+            std::borrow::Cow::Owned(vec![g])
+        } else {
+            std::borrow::Cow::Borrowed(&self.grids)
+        }
+    }
+
+    /// WP-MG2: whether the store has more than one grid.
+    pub fn multi_grid(&self) -> bool {
+        self.grids.len() > 1
+    }
+
+    /// WP-MG2: the scene's parts, top down ([`crate::stack::parts`]).
+    pub fn parts(&self) -> Vec<crate::stack::Part> {
+        crate::stack::parts(&self.grid_list())
+    }
+
     /// Number of frames.
     pub fn nt(&self) -> usize {
         self.frame_times_s.len()
@@ -80,6 +114,34 @@ impl SceneInfo {
     /// `"volume and surface 200 m"` when equal), for the status line.
     pub fn resolution_note(&self) -> String {
         let (v, s) = (self.volume_spacing_m(), self.grid.h_m[0]);
+        // WP-MG2: grids and the level-0 slab, e.g. "volume 200 m to 2.9 km, 400 m below,
+        // surface 200 m" or "3 grids 200/400/800 m to 5.8 km, surface 200 m".
+        let grids = self.grid_list();
+        if grids.len() > 1 {
+            let hs: Vec<String> = grids
+                .iter()
+                .map(|g| {
+                    let h = g
+                        .levels
+                        .get(usize::from(g.volume_finest_level))
+                        .map_or(g.h_m(), |l| l.h_m[0]);
+                    if g.has_slab() { format!("{:.0}+{h:.0}", g.h_m()) } else { format!("{h:.0}") }
+                })
+                .collect();
+            let bottom = grids.last().map_or(0.0, |g| g.depth_bottom_m) / 1000.0;
+            return format!(
+                "{} grids {} m to {bottom:.1} km, surface {s:.0} m",
+                grids.len(),
+                hs.join("/")
+            );
+        }
+        if let Some(g) = grids.first().filter(|g| g.has_slab()) {
+            let d = g.layer_depth_m.get(g.level0_nk - 1).copied().unwrap_or(0.0) / 1000.0;
+            return format!(
+                "volume {:.0} m to {d:.1} km, {v:.0} m below, surface {s:.0} m",
+                g.h_m()
+            );
+        }
         if v == s {
             format!("volume and surface {s:.0} m")
         } else {

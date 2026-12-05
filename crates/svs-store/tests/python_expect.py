@@ -45,13 +45,16 @@ def main() -> None:
     result["decoded"] = []
     first = vs.volume_finest_level
     result["volume_finest_level"] = first
+    # DESIGN.md §32.3: a slab store also has level 0 for its leading layers.
+    slab_nk = vs.level0_layers() if first > 0 else 0
+    result["slab_nk"] = slab_nk
     for level in range(vs.layout.levels):
         for frame in frames:
             codes = vs.surface_codes(slice(frame, frame + 1), level)[0]
             result["surfaces"].append(
                 {"level": level, "frame": frame, "codes": codes.ravel().tolist()}
             )
-        if level < first:
+        if level < first and not (level == 0 and slab_nk):
             result["levels"].append([0, 0, 0])
             continue
         path = fmt.VOLUME.format(level=level, field="mag")
@@ -107,7 +110,7 @@ def main() -> None:
         result["surface_vs_f16_bits"] = (
             surface.astype(np.float16).view(np.uint16).ravel().tolist()
         )
-        for level in range(first, vs.layout.levels):
+        for level in ([0] if slab_nk else []) + list(range(first, vs.layout.levels)):
             path = fmt.MATERIAL_VS_CODE.format(level=level)
             attrs = file[path].attrs
             data = (

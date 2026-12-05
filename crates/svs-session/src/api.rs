@@ -80,6 +80,45 @@ pub struct PickHit {
     /// For rupture hits: the cell's timing and slip.
     #[serde(default)]
     pub rupture: Option<PickRupture>,
+    /// WP-MG2: on a multi-grid store, the grid that owns the hit, its nearest node there and
+    /// the hit's depth; absent on single-grid stores (where `node` is that grid's node).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<PickGrid>,
+}
+
+/// The grid part of a [`PickHit`] (WP-MG2).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PickGrid {
+    /// Grid number (0 = top).
+    pub grid: u8,
+    /// Nearest level-0 node of that grid (its own i, j, k).
+    pub node: [u32; 3],
+    /// SW4 depth of the hit (m, down).
+    pub depth_m: f64,
+}
+
+impl PickGrid {
+    /// The grid, node and depth of a hit at `hit_km` (true world km) snapped to scene node
+    /// `scene_node`; `None` on a single-grid scene.
+    pub fn locate(
+        scene: &svs_core::SceneInfo,
+        scene_node: [u32; 3],
+        hit_km: [f64; 3],
+    ) -> Option<Self> {
+        if !scene.multi_grid() {
+            return None;
+        }
+        let (n, k) = svs_core::stack::grid_of_scene_k(&scene.grids, scene_node[2] as usize);
+        let g = &scene.grids[n].grid;
+        let snap = |c_m: f64, a: usize| {
+            ((c_m - g.origin_m[a]) / g.h_m[a] + 0.5).floor().clamp(0.0, (g.shape[a] - 1) as f64)
+                as u32
+        };
+        // World Y is SW4 x (i), world X is SW4 y (j).
+        let (i, j) = (snap(hit_km[1] * 1000.0, 0), snap(hit_km[0] * 1000.0, 1));
+        Some(PickGrid { grid: n as u8, node: [i, j, k as u32], depth_m: -hit_km[2] * 1000.0 })
+    }
 }
 
 /// The rupture part of a [`PickHit`].
@@ -166,6 +205,67 @@ pub struct InfoResponse {
     /// WP-CTX2: geographic context counts and attribution (absent without `/context`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<svs_core::ContextSummary>,
+    /// WP-MG2: every grid, top first (one for a single-grid store; DESIGN.md §32). For a
+    /// multi-grid store `grid` above is the stacked scene grid (the top grid laterally,
+    /// every grid's layers as scene layers k).
+    #[serde(default)]
+    pub grids: Vec<GridSummary>,
+}
+
+/// WP-MG2: one grid of `/info`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GridSummary {
+    /// Grid number (0 = top).
+    pub grid: u8,
+    /// Level-0 spacing (m).
+    pub h_m: f64,
+    /// SW4 position of node (0, 0, 0) (m; nominal z if curvilinear).
+    pub origin_m: [f64; 3],
+    /// Level-0 node counts (ni, nj, nk).
+    pub shape: [u32; 3],
+    /// Whether the grid is curvilinear.
+    pub curvilinear: bool,
+    /// SW4 z range the grid owns (m): `depth_top_m < z <= depth_bottom_m`.
+    pub depth_range_m: [f64; 2],
+    /// Pyramid levels.
+    pub levels: u8,
+    /// Finest level with a whole volume.
+    pub volume_finest_level: u8,
+    /// Level-0 layers stored (all of them when `volume_finest_level` is 0; the slab's
+    /// otherwise, 0 without one).
+    pub level0_nk: u32,
+    /// Mean SW4 z of the deepest level-0 slab layer (m); absent without a slab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slab_depth_m: Option<f64>,
+    /// Scene k of the grid's first layer (the scene's depth slices and cuts count scene
+    /// layers top down through every grid).
+    pub k_offset: u32,
+}
+
+impl GridSummary {
+    /// The `/info` summary of each grid of a scene.
+    pub fn of_scene(scene: &svs_core::SceneInfo) -> Vec<GridSummary> {
+        scene
+            .grid_list()
+            .iter()
+            .map(|g| GridSummary {
+                grid: g.n,
+                h_m: g.h_m(),
+                origin_m: g.grid.origin_m,
+                shape: g.grid.shape.map(|n| n as u32),
+                curvilinear: g.curvilinear,
+                depth_range_m: [g.depth_top_m, g.depth_bottom_m],
+                levels: g.levels.len() as u8,
+                volume_finest_level: g.volume_finest_level,
+                level0_nk: g.level0_nk as u32,
+                slab_depth_m: g
+                    .has_slab()
+                    .then(|| g.layer_depth_m.get(g.level0_nk - 1).copied())
+                    .flatten(),
+                k_offset: g.k_offset as u32,
+            })
+            .collect()
+    }
 }
 
 /// WP-TOPO2: relief summary of `/info`.

@@ -115,6 +115,12 @@ fn snap_axis(scene: &SceneInfo, axis: Axis, world_km: [f64; 3]) -> Option<Snappe
 /// from reduced states; it exists so this function stays total.
 pub(crate) fn user_position_km(scene: &SceneInfo, kind: AxisKind, index: u32) -> f64 {
     let (axis, i) = (kind.axis(), index as usize);
+    // WP-MG2: a multi-grid scene's k is the stacked scene layer; its depth is the owning
+    // grid's (mean) layer depth.
+    if scene.multi_grid() && kind == AxisKind::Depth {
+        let k = i.min(scene.grid.shape[2].saturating_sub(1));
+        return svs_core::stack::depth_of_scene_k(&scene.grids, k) / 1000.0;
+    }
     scene
         .grid
         .try_user_position_km(axis, i)
@@ -128,6 +134,20 @@ pub(crate) fn index_from_user(
     kind: AxisKind,
     position_km: f64,
 ) -> Option<Snapped> {
+    // WP-MG2: a depth snaps to the nearest layer of the grid that owns it (§32.4).
+    if scene.multi_grid() && kind == AxisKind::Depth {
+        if !position_km.is_finite() {
+            return None;
+        }
+        let z = position_km * 1000.0;
+        let grids = &scene.grids;
+        let k = svs_core::stack::scene_k_of_depth(grids, z);
+        let last = grids.last().expect("grids");
+        let bottom = last.layer_depth_m.last().copied().unwrap_or(0.0);
+        let half = |g: &svs_core::GridInfo| 0.5 * g.h_m();
+        let clamped = z < grids[0].layer_depth_m[0] - half(&grids[0]) || z > bottom + half(last);
+        return Some(Snapped { index: k as u32, clamped });
+    }
     let index = scene.grid.index_from_user(kind.slice_kind(), position_km).ok()?;
     let u = scene.grid.fractional_index(kind.axis(), kind.world_at(position_km));
     Some(Snapped { index: index as u32, clamped: was_clamped(u, index) })

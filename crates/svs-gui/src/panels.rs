@@ -181,6 +181,7 @@ impl Gui {
                     toggle(ui, l.rivers, "rivers", &mut patch.rivers);
                     toggle(ui, l.roads, "roads", &mut patch.roads);
                     toggle(ui, l.basins, "basins", &mut patch.basins);
+                    toggle(ui, l.grid_outlines, "grid outlines", &mut patch.grid_outlines);
                 });
                 if any {
                     self.out.push(Command::SetLayers { layers: patch });

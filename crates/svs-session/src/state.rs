@@ -302,6 +302,14 @@ pub struct Layers {
     pub roads: bool,
     /// WP-CTX2: named basin outlines.
     pub basins: bool,
+    /// WP-MG2: light outlines of each grid's depth range (multi-grid stores only).
+    /// Omitted from JSON when on (the default).
+    #[serde(skip_serializing_if = "is_true")]
+    pub grid_outlines: bool,
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl Default for Layers {
@@ -325,6 +333,7 @@ impl Default for Layers {
             rivers: false,
             roads: false,
             basins: true,
+            grid_outlines: true,
         }
     }
 }

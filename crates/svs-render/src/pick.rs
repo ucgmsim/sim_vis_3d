@@ -159,6 +159,7 @@ pub fn pick(
             node,
             node_km: grid.node_world_km(node.map(|n| n as usize)).to_array(),
             rupture,
+            grid: svs_session::PickGrid::locate(scene, node, p.to_array()),
         }
     };
 

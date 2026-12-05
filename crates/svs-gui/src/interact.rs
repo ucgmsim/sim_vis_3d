@@ -416,6 +416,7 @@ pub fn pick_hit(scene: &SceneInfo, state: &ViewState, hit: &Hit) -> PickHit {
         node,
         node_km: grid.node_world_km(node.map(|n| n as usize)).to_array(),
         rupture: None,
+        grid: svs_session::PickGrid::locate(scene, node, p.to_array()),
     }
 }
 

@@ -357,6 +357,9 @@ pub struct LayersPatch {
     pub roads: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub basins: Option<bool>,
+    /// WP-MG2: grid depth-range outlines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_outlines: Option<bool>,
 }
 
 /// Partial [`crate::DisplayState`]. A missing key leaves a field alone; for the fields that

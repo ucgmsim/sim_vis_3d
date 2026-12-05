@@ -123,7 +123,8 @@ pub enum Verb {
     /// Turn a layer on or off: `layer rupture on`.
     Layer {
         /// Layer name (`surface`, `rupture`, `hypocentre`, `isochrones`, ...; WP-CTX2:
-        /// `towns`, `stations`, `lakes`, `coast`, `rivers`, `roads`, `basins`.
+        /// `towns`, `stations`, `lakes`, `coast`, `rivers`, `roads`, `basins`; WP-MG2:
+        /// `grid_outlines`).
         name: String,
         /// `on` or `off`.
         state: String,
