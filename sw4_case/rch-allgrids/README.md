@@ -263,3 +263,49 @@ That is **about 42.5 core-hours** and all 4 submissions.
   `/scratch/jobs/jfa92/sim_vis_3d/sw4-allgrids/`.
 - **`.gitignore`:** it covers `*.h5` but **not** `output/*.ssi`, `*.3Dimg` or `*.txt`. It was
   left unedited.
+
+## H. Parent-stack production run (job 595526, 2026-12-06)
+
+The run that section G left undone, submitted unchanged (`run_parent.sbatch` on
+`run_parent/run_parent.in`). Copied locally: `output_parent/` (2.4 GB, git-ignored),
+`parent_sw4_run.log`, `parent_run_parent.in`, `parent_slurm-595526.out`,
+`parent_timers_run_parent.csv`.
+
+**Cost:** COMPLETED, 1 node n18, 24 ranks × 4 threads = 96 cores. Job wall 10:48 = 62 208
+core-s = **17.3 core-h**. SW4 wall 634 s (parse_input 28.6 s, time stepping 602.0 s for 3958
+steps). MaxRSS (largest task) 0.63 GB.
+
+**ssioutput time:** max rank 62.3 s (`Max wallclock time to open/write ESSI`) = **10.4 %** of
+time stepping, for `all_mag` (4 grids) and `top_vel` together. The fallback run spent 77.4 s =
+6.3 %: less absolute time here, but a larger share because stepping is half as long.
+
+**Grid stack** (as the smoke, section B/D; 10.34 M points in total):
+
+| grid | h | type | points (whole grid) | written shape (frame, i, j, k) | z | stored B | B/frame | ratio |
+|---|---|---|---|---|---|---|---|---|
+| 3 | 200 | curvilinear | 5.37 M | (900, 401, 451, 18) | −2538.6 … 2986.5 | 637 919 468 | 0.709 MB | 18.4 |
+| 2 | 400 | curvilinear | 1.35 M | (900, 201, 226, 18) | 1306.0 … 9016.3 | 160 290 420 | 0.178 MB | 18.4 |
+| 1 | 400 | Cartesian | 3.07 M | (900, 201, 226, 41) | 9016.3 – 25016.3 | 327 021 856 | 0.363 MB | 20.5 |
+| 0 | 800 | Cartesian | 0.55 M | (900, 101, 114, 14) | 25016.3 – 35416.3 | 54 026 136 | 0.060 MB | 10.7 |
+
+`all_mag` is **1.31 MB per frame** (fallback run 2.54 MB); `top_vel` 1.21 MB per frame (vel ×3,
+16 layers, legacy layout). Plus `z coordinates` for grid 3 (13.0 MB) and grid 2 (3.3 MB).
+Chunks as in the smoke. Frames are 0.1–90.0 s (dt 0.025, dumpInterval 4), 900 per grid.
+
+**Files:** `all_mag.ssi` 1 195 686 819 B, `top_vel.ssi` 1 099 013 457 B, three volimages
+68 248 553 B each, four surface images 1.26 MB each, 8 receivers.
+
+**Checks:**
+- `check_parent_ssi.json` (first 50 frames): all four grids present with the shapes and
+  attributes above (`curvilinear` int, `z first`/`z last` on Cartesian grids only, index
+  starts 61/31/31/16).
+  - 3/2 curvilinear–curvilinear: 201×226 coincident nodes, z 1306.038–2986.166 on both sides,
+    max |Δz| 2.4e-4 m; max |Δmag| 1.7e-6 m/s (p99 6.3e-7, peak 0.010).
+  - 2/1: z 9016.3047 both sides; max |Δmag| 2.6e-6. 1/0: z 25016.3047; max |Δmag| 1.7e-6.
+  - `top_vel` |vel| against grid 3 of `all_mag` (16 layers): max |Δ| 5.0e-6 (p99 6.0e-7,
+    peak 0.018); identical z.
+- `check_parent_receivers.json` (all 900 frames): the 7 surface receivers sit on grid 3 k = 0
+  and match `mag` to ≤ 1.1e-6 m/s (peaks 6.1e-4 … 7.8e-3), times to 1.3e-6 s. SRC9KM lies in
+  curvilinear grid 2; x = 40200 is not a 400 m node, so the script compares against a nearby
+  node (i 70, k 17, z 9016.3) and the 3.4e-3 difference (peak 3.7e-2) is a position offset,
+  not an error. Not a valid check, as predicted in section E.

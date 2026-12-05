@@ -1,0 +1,20 @@
+Sun Dec  6 12:12:12 AM NZDT 2026
+3.5G	output_run
+total 3618176
+-rw-rw-r-- 1 jfa92 domain_users 1195686819 Dec  6 00:12 all_mag.ssi
+-rw-rw-r-- 1 jfa92 domain_users     317350 Dec  6 00:12 BDEEP.txt
+-rw-rw-r-- 1 jfa92 domain_users     317350 Dec  6 00:12 BEDGE.txt
+-rw-rw---- 1 jfa92 domain_users   68248553 Dec  6 00:03 material.cycle=0000.p.3Dimg
+-rw-rw---- 1 jfa92 domain_users   68248553 Dec  6 00:03 material.cycle=0000.rho.3Dimg
+-rw-rw---- 1 jfa92 domain_users   68248553 Dec  6 00:03 material.cycle=0000.s.3Dimg
+-rw-rw-r-- 1 jfa92 domain_users     317349 Dec  6 00:12 PEAK.txt
+-rw-rw-r-- 1 jfa92 domain_users     317350 Dec  6 00:12 RIDGE.txt
+-rw-rw-r-- 1 jfa92 domain_users     317351 Dec  6 00:12 SRC9KM.txt
+-rw-rw-r-- 1 jfa92 domain_users     317348 Dec  6 00:12 SRC.txt
+-rw-rw-r-- 1 jfa92 domain_users    1259668 Dec  6 00:12 surf_pgv.cycle=3600.z=0.hmax.sw4img.h5
+-rw-rw-r-- 1 jfa92 domain_users    1259668 Dec  6 00:12 surf_pgvz.cycle=3600.z=0.vmax.sw4img.h5
+-rw-rw-r-- 1 jfa92 domain_users    1259668 Dec  6 00:02 surf_vs.cycle=0000.z=0.s.sw4img.h5
+-rw-rw-r-- 1 jfa92 domain_users    1259668 Dec  6 00:02 topo.cycle=0000.z=0.topo.sw4img.h5
+-rw-rw-r-- 1 jfa92 domain_users 1099013457 Dec  6 00:12 top_vel.ssi
+-rw-rw-r-- 1 jfa92 domain_users     317351 Dec  6 00:12 VALLEY.txt
+-rw-rw-r-- 1 jfa92 domain_users     317349 Dec  6 00:12 WAKA.txt
