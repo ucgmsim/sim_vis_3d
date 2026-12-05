@@ -1,0 +1,27 @@
+# Overhead/chunk test: ZFP ssioutput, bufferInterval=2 (=1 is silently forced to 100 when compressing), run with SSI_CHUNK_X=SSI_CHUNK_Y=SSI_CHUNK_Z=16
+
+
+grid proj=tmerc ellps=GRS80 lon_p=173.0 lat_p=0.0 scale=0.9996 x=44000 y=44000 z=20000 h=200 az=359.76569985 lon=172.38546185 lat=-43.75865283
+
+developer cfl=1.169 reporttiming=1 failonnan=1
+
+rupturehdf5 file=../inputs/rupture/rupture_sw4.h5
+supergrid width=6000
+attenuation maxfreq=10.0 phasefreq=0.5 nmech=3
+sfile filename=model.sfile directory=../inputs
+
+
+
+
+rec x=22000 y=22000 z=0 file=GRIDC_vel usgsformat=1 sacformat=0 variables=velocity
+rec x=22000 y=22000 z=0 file=GRIDC_disp usgsformat=1 sacformat=0 variables=displacement
+rec x=22000 y=22000 z=4000 file=GRIDC4km_disp usgsformat=1 sacformat=0 variables=displacement
+rec lat=-43.5380 lon=172.6474 depth=0 file=CCCC usgsformat=1 sacformat=0 variables=velocity
+rec lat=-43.5293 lon=172.6198 depth=0 file=CBGS usgsformat=1 sacformat=0 variables=velocity
+rec lat=-43.5367 lon=172.5641 depth=0 file=RHSC usgsformat=1 sacformat=0 variables=velocity
+rec lat=-43.5799 lon=172.7094 depth=0 file=HVSC usgsformat=1 sacformat=0 variables=velocity
+rec lat=-43.6074 lon=172.7253 depth=0 file=LPCC usgsformat=1 sacformat=0 variables=velocity
+rec lat=-43.5277 lon=172.6823 depth=0 file=PRPC usgsformat=1 sacformat=0 variables=velocity
+time t=5.0
+fileio path=../output_overhead_zfpchunk16 verbose=1 printcycle=50
+ssioutput file=vol_zfp precision=4 dumpInterval=4 bufferInterval=2 xmin=6000 xmax=38000 ymin=6000 ymax=38000 depth=14000 zfp-accuracy=1e-4

@@ -1,0 +1,28 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            172.6068,
+            -43.5982
+          ],
+          [
+            172.7132,
+            -43.5518
+          ]
+        ]
+      },
+      "properties": {
+        "name": "porthills_like",
+        "dip_deg": 65.0,
+        "dip_direction_deg": 149.0,
+        "upper_depth_km": 1.0,
+        "lower_depth_km": 8.0
+      }
+    }
+  ]
+}

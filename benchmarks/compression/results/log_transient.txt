@@ -1,0 +1,8 @@
+Installed 3 packages in 309ms
+{'op': 'make', 'file': 'sw4like_tol1e-05.ssi', 'tol_ms': 1e-05, 'tol_rel_vref': 4.536550744825551e-05, 'size_MB': 662.961182, 'ratio': np.float64(8.328048685058608), 'cpu_s': 40.302801791, 'MBps_per_core': np.float64(136.99228725167515), 'load': '24.89 21.17 18.20'}
+{'op': 'make', 'file': 'sw4like_tol3e-05.ssi', 'tol_ms': 3e-05, 'tol_rel_vref': 0.00013609652234476653, 'size_MB': 562.164419, 'ratio': np.float64(9.821277927587943), 'cpu_s': 41.225019273, 'MBps_per_core': np.float64(133.92772392506916), 'load': '61.49 33.02 23.17'}
+{'op': 'make', 'file': 'sw4like_tol0.0003.ssi', 'tol_ms': 0.0003, 'tol_rel_vref': 0.001360965223447665, 'size_MB': 255.820891, 'ratio': np.float64(21.582181886779527), 'cpu_s': 51.178695986, 'MBps_per_core': np.float64(107.88029850370404), 'load': '48.89 42.05 28.21'}
+{'op': 'read', 'file': 'vol_zfp_acc1e-4.ssi', 'size_MB': 390.139741, 'cpu_s': 21.878088145, 'wall_s': 40.785831082001096, 'MBps_per_core': np.float64(252.36085362704804), 'load': '34.68 39.24 27.85'}
+{'op': 'read', 'file': 'vol_zfp_acc1e-3.ssi', 'size_MB': 157.338541, 'cpu_s': 14.137487507000001, 'wall_s': 18.933238057012204, 'MBps_per_core': np.float64(390.53424431082675), 'load': '29.69 37.81 27.62'}
+{'op': 'read', 'file': 'vol_ref.ssi', 'size_MB': 5521.179338, 'cpu_s': 2.64653913, 'wall_s': 5.618258906004485, 'MBps_per_core': np.float64(2086.186044791259), 'load': '27.13 36.99 27.47'}
+EXIT

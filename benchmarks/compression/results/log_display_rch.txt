@@ -1,0 +1,6 @@
+[hu8_D4_dk] ok=True MB=7627.2 prodGB=363.3 vol_hmag_r1_p99=1.24 r100_p99=1.23 
+[hsz3s_1] ok=True MB=2379.4 prodGB=113.1 vol_hmag_r1_p99=2.77 r100_p99=3.16 
+[hsz3s_1_t2] ok=True MB=1187.1 prodGB=56.4 vol_hmag_r1_p99=12.82 r100_p99=30.35 
+[hsz3s_1_sl12_222] ok=True MB=1120.3 prodGB=53.6 vol_hmag_r1_p99=4.2 r100_p99=12.34 
+[hsz3s_1_sl12_222_t2] ok=True MB=559.3 prodGB=26.7 vol_hmag_r1_p99=13.09 r100_p99=31.63 
+EXIT 0

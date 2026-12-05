@@ -1,0 +1,51 @@
+{
+ "none": {
+  "description": "no volume output",
+  "stepping_s": 270.87733000000003,
+  "essi_avg_s": 0.0,
+  "essi_max_s": 0.0001,
+  "max_rss_rank_mb": 1210.2890625,
+  "exit_ok": true,
+  "ssi_bytes": null
+ },
+ "ref": {
+  "description": "uncompressed, bufferInterval=10",
+  "stepping_s": 239.61793,
+  "essi_avg_s": 1.9459,
+  "essi_max_s": 2.1536,
+  "max_rss_rank_mb": 1246.94921875,
+  "exit_ok": true,
+  "ssi_bytes": 1104240938,
+  "ratio_vs_ref": 1.0
+ },
+ "zfp": {
+  "description": "zfp-accuracy=1e-4 m/s, bufferInterval=10",
+  "stepping_s": 236.78676000000002,
+  "essi_avg_s": 3.2041,
+  "essi_max_s": 3.3084,
+  "max_rss_rank_mb": 1269.91796875,
+  "exit_ok": true,
+  "ssi_bytes": 413245429,
+  "ratio_vs_ref": 2.672118940727594
+ },
+ "zfpchunk32": {
+  "description": "zfp-accuracy=1e-4, bufferInterval=2, SSI_CHUNK_X/Y/Z=32",
+  "stepping_s": 419.40721,
+  "essi_avg_s": 19.2797,
+  "essi_max_s": 19.6137,
+  "max_rss_rank_mb": 1225.17578125,
+  "exit_ok": true,
+  "ssi_bytes": 649506431,
+  "ratio_vs_ref": 1.7001231786109905
+ },
+ "zfpchunk16": {
+  "description": "zfp-accuracy=1e-4, bufferInterval=2, SSI_CHUNK_X/Y/Z=16",
+  "stepping_s": 274.71472,
+  "essi_avg_s": 6.6979,
+  "essi_max_s": 6.841,
+  "max_rss_rank_mb": 1227.11328125,
+  "exit_ok": true,
+  "ssi_bytes": 650099821,
+  "ratio_vs_ref": 1.6985713613971292
+ }
+}

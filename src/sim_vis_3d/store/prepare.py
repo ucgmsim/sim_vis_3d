@@ -1,0 +1,1633 @@
+"""``prepare``: convert SW4 output into one format-2 scene store (DESIGN.md §8, §23, §26, §27).
+
+`prepare` reads an SW4 input file, its ``.ssi`` velocity wavefield, the
+material volimages and optionally a rupture_generator fields file, and writes
+one ``*.svs.h5`` (`sim_vis_3d.store.format`) in the layout of
+`sim_vis_3d.store.layout` for the chosen preset.
+
+**Two streaming passes, bounded memory.** The ``.ssi`` is read in blocks of
+SW4's time chunk (``bufferInterval`` frames) times a slab of i rows (a
+multiple of the level-0 chunk edge and of the coarsest level's i factor, at
+least SW4's chunk width), all j and k. Blocks go to a pool of worker
+processes (`PrepareOptions.workers`), each of which reads its block itself;
+at most ``workers + 1`` blocks are in flight, so memory depends on the grid's
+cross-section, never on the number of frames.
+
+1. The pre-pass computes the per-node peak over time of the magnitude
+   ``mag = sqrt(vx² + vy² + vz²)``, per-frame maxima, the velocity check V1
+   and the spectral f_max samples. Its peaks give the companding's vref
+   (`format.VREF_PERCENTILE` of the per-node peaks) and vclip
+   (`format.VCLIP_FACTOR` x the maximum), the statistics and ``/display``.
+2. The main pass computes, for every stored frame, the magnitude, its
+   pyramid (`layout.halve`) and the free surface's, companded
+   (`format.compand`) and k-differenced (`layout.k_difference`) in the worker;
+   the main process writes level 0 slab by slab and assembles the coarser
+   levels and the surfaces of each time block before writing them.
+
+**Failure.** The store is written to a temporary file beside the output,
+verified (codes of the strongest stored frame recomputed from the ``.ssi``
+and compared exactly, chunk tables against HDF5, `validate_store`), fsynced
+and renamed into place; any error, including SIGTERM, removes it.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures as cf
+import contextlib
+import dataclasses
+import datetime
+import hashlib
+import importlib.metadata
+import json
+import math
+import multiprocessing
+import os
+import signal
+import threading
+import time
+from collections import defaultdict
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final, Self
+
+import h5py
+import numpy as np
+import psutil
+from numpy.typing import NDArray
+
+from sim_vis_3d import colour
+from sim_vis_3d.geometry import NodeGrid
+from sim_vis_3d.store import format as fmt
+from sim_vis_3d.store import layout as lay
+from sim_vis_3d.store.api import Quantity
+from sim_vis_3d.store.schema import validate_store
+from sim_vis_3d.sw4.case import Sw4Case, read_case
+from sim_vis_3d.sw4.ssi import COMPONENT_DATASETS, HEADER_DATASETS, SsiFile
+from sim_vis_3d.sw4.volimage import read_volimage
+
+V1_PEAK_FRACTION: Final = 0.3
+"""V1 uses surface nodes whose peak exceeds this fraction of the global peak."""
+
+V1_VELOCITY_MAX_R_END: Final = 0.1
+"""V1: velocity needs median |u(t_end)| / max|u| below this ..."""
+
+V1_VELOCITY_MIN_R_INT: Final = 0.2
+"""... and median |∫u(t_end)| / max|∫u| above this."""
+
+V1_DISPLACEMENT_MIN_R_END: Final = 0.3
+"""V1: displacement if median |u(t_end)| / max|u| exceeds this."""
+
+F_MAX_SAMPLE_NODES: Final = 1000
+"""Most nodes whose spectra give the spectral f_max."""
+
+F_MAX_ENERGY: Final = 0.99
+"""Fraction of spectral energy below the spectral f_max."""
+
+F_MAX_WARN: Final = 0.2
+"""Warn above this f_max x frame interval (fewer than 5 frames a period)."""
+
+MIN_VALUE: Final = 1e-30
+"""Floor of vref and of a vmax of an all-zero field."""
+
+WORKER_OVERHEAD_BYTES: Final = 250 * 2**20
+"""Memory of an idle worker process (interpreter, numpy, h5py)."""
+
+BLOCK_MEMORY_FACTOR: Final = 6
+"""Peak worker memory per block, in units of one component's float32 block."""
+
+AZIMUTH_TOLERANCE_DEG: Final = 1e-4
+"""Largest difference between the ``.ssi`` header's azimuth (stored as
+float32 by SW4) and the input file's; the store records the input's."""
+
+MATERIAL_MODES: Final = {"vs": "s", "vp": "p", "rho": "rho"}
+"""SW4 volimage mode of each material property."""
+
+
+class PrepareError(ValueError):
+    """The inputs cannot be converted (bad input or data; CLI exit code 2)."""
+
+
+class QuantityCheckError(PrepareError):
+    """Check V1 contradicts the quantity the ``.ssi`` is declared to hold."""
+
+
+class PrepareInterruptedError(Exception):
+    """``prepare`` received SIGTERM or SIGINT; nothing was written."""
+
+
+@dataclass(frozen=True)
+class PrepareOptions:
+    """How `prepare` runs."""
+
+    preset: str = lay.Preset.DEFAULT.value
+    """`layout.Preset` value."""
+    floor_decades: float | None = None
+    """Force the companding's decades below vref (e.g. 4); None uses the
+    noise-aware floor max(vref 10^-4, the ``.ssi``'s ZFP tolerance)
+    (`format.effective_decades`, DESIGN.md §30.3)."""
+    pyramid_max_values: int = fmt.PYRAMID_MAX_VALUES
+    """The coarsest pyramid level is the first with at most this many nodes."""
+    finest_spacing_m: float = 200.0
+    """Finest stored spacing (m): a finer input is block-meaned by a power of
+    two to reach it (DESIGN.md §29); 0 keeps the input's spacing."""
+    ssi_quantity: Quantity | None = None
+    """What the ``.ssi`` holds; None infers it from the source (DESIGN.md §5.1)."""
+    workers: int = 8
+    """Worker processes; 0 or 1 runs everything in this process."""
+    memory_gb: float = 8.0
+    """Memory cap for all processes (GB); fewer workers are used if needed."""
+    force: bool = False
+    """Continue despite a V1 contradiction or a truncated input (with a warning)."""
+    overwrite: bool = False
+    """Replace an existing output."""
+    quantity_check_tail_s: float = 10.0
+    """V1 needs this much record after the source ends (s), else it is skipped."""
+    frames_per_block: int | None = None
+    """Frames per block; by default the ``.ssi``'s time chunk (10 if contiguous)."""
+
+
+@dataclass(frozen=True)
+class PrepareReport:
+    """What `prepare` did."""
+
+    output: Path
+    """The store written."""
+    seconds: float
+    """Wall time (s)."""
+    bytes_written: int
+    """Size of the store (bytes)."""
+    compression_ratio: float
+    """Raw float32 bytes of the three ``.ssi`` components over the coded bytes."""
+    f_max_hz: float
+    """Estimated maximum frequency (Hz)."""
+    quantity_check: Mapping[str, float]
+    """V1's numbers (empty if skipped)."""
+    m0_generator_nm: float | None
+    """Seismic moment with the generator's rigidity, or None without a rupture."""
+    m0_sw4_nm: float | None
+    """Seismic moment with SW4's rigidity, or None without one."""
+    warnings: tuple[str, ...]
+    """Everything that went wrong but did not stop the run."""
+    preset: str = ""
+    """The preset written."""
+    levels: int = 1
+    """Pyramid levels written."""
+    vref: float = math.nan
+    """Companding vref (m/s)."""
+    vclip: float = math.nan
+    """Companding vclip (m/s)."""
+    decades: float = math.nan
+    """Companding decades below vref (effective or forced)."""
+    floor: float = math.nan
+    """Companding floor vref 10^-decades (m/s)."""
+    input_tolerance: float = 0.0
+    """The ``.ssi``'s ZFP fixed-accuracy tolerance (m/s; 0 if none)."""
+    raw_input_bytes: int = 0
+    """Bytes of the ``.ssi`` wavefield as float32 (three components, all frames)."""
+    bytes_by_group: Mapping[str, int] = field(default_factory=dict)
+    """Stored bytes of the datasets under each top-level group."""
+    stage_seconds: Mapping[str, float] = field(default_factory=dict)
+    """Wall time of each stage of the main process (s)."""
+    cpu_seconds: Mapping[str, float] = field(default_factory=dict)
+    """CPU time: summed over worker blocks by pass, and of the main process (s)."""
+    workers: int = 1
+    """Worker processes used."""
+    rows_per_block: int = 0
+    """i rows of a block."""
+    peak_rss_bytes: int = 0
+    """Largest sampled sum of resident memory of this process and its children."""
+    mb_raw_per_cpu_s: float = 0.0
+    """`raw_input_bytes` in MB over all CPU seconds (both passes, main included)."""
+
+
+# ==========================================================================
+# Blocks
+# ==========================================================================
+
+
+@dataclass(frozen=True)
+class _Task:
+    """One block for a worker."""
+
+    ssi: Path
+    """The ``.ssi`` file."""
+    frames: tuple[int, int]
+    """SW4 frames [start, stop)."""
+    rows: tuple[int, int]
+    """i rows [start, stop)."""
+    layout: lay.Layout
+    """The layout."""
+    encode: bool
+    """False for the pre-pass, True for the main pass."""
+    vref: float = 1.0
+    """Companding vref (main pass)."""
+    vclip: float = 1.0
+    """Companding vclip (main pass)."""
+    decades: float = fmt.DECADES
+    """Companding decades (main pass)."""
+    sample_local: NDArray[np.intp] | None = None
+    """Flat node indices inside the slab of the f_max samples (pre-pass)."""
+    factor: int = 1
+    """Decimation factor from the ``.ssi``'s nodes to level 0."""
+
+
+@dataclass
+class _PeakResult:
+    """What the pre-pass returns for one block."""
+
+    task: _Task
+    peak: NDArray[np.float32]
+    surface_peak: NDArray[np.float32]
+    frame_max: NDArray[np.float32]
+    surface: NDArray[np.float32]
+    samples: NDArray[np.float32] | None
+    cpu: float
+
+
+@dataclass
+class _CodeResult:
+    """What the main pass returns for one block."""
+
+    task: _Task
+    first: int
+    volume: list[NDArray[np.uint8]]
+    surface: list[NDArray[np.uint8]]
+    cpu: float
+
+
+def _read_block(task: _Task) -> list[NDArray[np.float32]]:
+    """The three components of a block, ``(nf, rows, nj, nk)`` each."""
+    (t0, t1), (i0, i1) = task.frames, task.rows
+    with SsiFile(task.ssi, chunk_cache_mb=0) as ssi:
+        return [ssi.read(c, slice(t0, t1), slice(i0, i1)) for c in range(3)]
+
+
+def _magnitude(comps: list[NDArray[np.float32]]) -> NDArray[np.float32]:
+    """``sqrt(x² + y² + z²)`` in float32, consuming the components."""
+    x, y, z = comps
+    out = np.square(x, out=x)
+    out += np.square(y, out=y)
+    out += np.square(z, out=z)
+    return np.sqrt(out, out=out)
+
+
+def decimated(
+    mag: NDArray[np.float32], factor: int
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Level-0 volume and free surface of source magnitudes (DESIGN.md §29).
+
+    Parameters
+    ----------
+    mag : NDArray[np.float32]
+        ``(nf, rows, nj, nk)`` magnitudes on the ``.ssi``'s nodes.
+    factor : int
+        Decimation factor (1 for none).
+
+    Returns
+    -------
+    tuple[NDArray[np.float32], NDArray[np.float32]]
+        The volume block-meaned in i, j and k, and the source surface
+        ``(nf, rows_0, nj_0, 1)`` block-meaned in i and j only.
+    """
+    surface = lay.decimate(mag[..., 0:1], factor, k=False)
+    return lay.decimate(mag, factor), surface
+
+
+def _measure_block(task: _Task) -> _PeakResult:
+    """Pre-pass worker: peaks, frame maxima, surface vectors and samples."""
+    cpu = time.process_time()
+    comps = _read_block(task)
+    nf = comps[0].shape[0]
+    surface = np.stack([c[..., 0] for c in comps], axis=1)
+    samples = None
+    if task.sample_local is not None:
+        samples = np.stack(
+            [c.reshape(nf, -1)[:, task.sample_local] for c in comps], axis=-1
+        )
+    mag, top = decimated(_magnitude(comps), task.factor)
+    peak = mag.max(axis=0)
+    frame_max = mag.reshape(nf, -1).max(axis=1)
+    return _PeakResult(
+        task,
+        peak,
+        top[..., 0].max(axis=0),
+        frame_max,
+        surface,
+        samples,
+        time.process_time() - cpu,
+    )
+
+
+def _compand_frames(
+    values: NDArray, vref: float, vclip: float, decades: float = fmt.DECADES
+) -> NDArray[np.uint8]:
+    """`format.compand` one index of axis 0 at a time, to bound the float64 temporaries."""
+    out = np.empty(values.shape, dtype=np.uint8)
+    for n in range(values.shape[0]):
+        out[n] = fmt.compand(values[n], vref, vclip, decades)
+    return out
+
+
+def encode_levels(
+    mag: NDArray[np.float32],
+    layout: lay.Layout,
+    vref: float,
+    vclip: float,
+    surface: NDArray[np.float32] | None = None,
+    decades: float = fmt.DECADES,
+) -> tuple[list[NDArray[np.uint8]], list[NDArray[np.uint8]]]:
+    """Stored bytes of every volume and surface level of whole frames.
+
+    Parameters
+    ----------
+    mag : NDArray[np.float32]
+        ``(nf, rows, nj, nk)`` magnitudes at full depth; ``rows`` is all of
+        ni or a multiple of the coarsest level's i factor.
+    layout : lay.Layout
+        The layout.
+    vref, vclip : float
+        Companding parameters.
+    surface : NDArray[np.float32] or None, optional
+        ``(nf, rows, nj, 1)`` level-0 free surface; by default ``mag[..., 0:1]``.
+    decades : float, optional
+        Companding decades below vref.
+
+    Returns
+    -------
+    tuple[list[NDArray[np.uint8]], list[NDArray[np.uint8]]]
+        Per level, the volume bytes ``(nf, rows_L, nj_L, nkv_L)`` after the
+        k-difference predictor, and the surface codes ``(nf, rows_L, nj_L)``.
+    """
+    volumes, surfaces = [], []
+    level_values = mag
+    surface_values = mag[..., 0:1] if surface is None else surface
+    previous = (1, 1, 1)
+    for level, factors in enumerate(layout.factors):
+        step = tuple(f // p for f, p in zip(factors, previous, strict=True))
+        if level:
+            level_values = lay.halve(level_values, step)
+            surface_values = lay.halve(surface_values, (step[0], step[1], 1))
+        previous = factors
+        k_edge = lay.clipped(fmt.VOLUME_CHUNK, (1, 1, 1, level_values.shape[-1]))[-1]
+        volumes.append(
+            lay.k_difference(
+                _compand_frames(level_values, vref, vclip, decades), k_edge
+            )
+        )
+        surfaces.append(_compand_frames(surface_values[..., 0], vref, vclip, decades))
+    return volumes, surfaces
+
+
+def stored_magnitude(
+    comps: list[NDArray[np.float32]], layout: lay.Layout, factor: int
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Level-0 volume and surface of the stored frames of whole windows.
+
+    Parameters
+    ----------
+    comps : list[NDArray[np.float32]]
+        The three components ``(nf, rows, nj, nk)`` of SW4 frames starting at
+        a window start (consumed); the last window may be partial.
+    layout : lay.Layout
+        The layout (its ``time_stride`` is the window length).
+    factor : int
+        Decimation factor from the ``.ssi``'s nodes to level 0.
+
+    Returns
+    -------
+    tuple[NDArray[np.float32], NDArray[np.float32]]
+        As `decimated`, one frame per window: the per-node maximum of the
+        source magnitude over the window (time_aggregate ``max``), then the
+        decimation.
+    """
+    mag = _magnitude(comps)
+    mag = lay.window_max(mag, range(0, mag.shape[0], layout.time_stride))
+    return decimated(mag, factor)
+
+
+def _encode_block(task: _Task) -> _CodeResult:
+    """Main-pass worker: the stored bytes of every level of the block's windows."""
+    cpu = time.process_time()
+    t0 = task.frames[0]
+    mag, top = stored_magnitude(_read_block(task), task.layout, task.factor)
+    volume, surface = encode_levels(
+        mag, task.layout, task.vref, task.vclip, top, task.decades
+    )
+    first = t0 // task.layout.time_stride
+    return _CodeResult(task, first, volume, surface, time.process_time() - cpu)
+
+
+def _run(task: _Task) -> _PeakResult | _CodeResult:
+    """Run one task in a worker."""
+    return _encode_block(task) if task.encode else _measure_block(task)
+
+
+def _map_blocks(
+    tasks: Iterator[_Task], executor: cf.Executor | None, ahead: int
+) -> Iterator[_PeakResult | _CodeResult]:
+    """Run tasks with at most `ahead` unconsumed, yielding results as they finish."""
+    if executor is None:
+        for task in tasks:
+            yield _run(task)
+        return
+    pending: set[cf.Future[_PeakResult | _CodeResult]] = set()
+    exhausted = False
+    while pending or not exhausted:
+        while not exhausted and len(pending) < ahead:
+            task = next(tasks, None)
+            if task is None:
+                exhausted = True
+            else:
+                pending.add(executor.submit(_run, task))
+        if not pending:
+            break
+        done, pending = cf.wait(pending, return_when=cf.FIRST_COMPLETED)
+        for future in done:
+            yield future.result()
+
+
+class _MemorySampler:
+    """Track the peak summed RSS of this process and its children."""
+
+    def __init__(self, interval_s: float = 0.2) -> None:
+        self.peak = 0
+        self._interval = interval_s
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def sample(self) -> int:
+        """Sample now and return the current sum."""
+        total = 0
+        with contextlib.suppress(psutil.Error):
+            me = psutil.Process()
+            total = me.memory_info().rss
+            for child in me.children(recursive=True):
+                with contextlib.suppress(psutil.Error):
+                    total += child.memory_info().rss
+        self.peak = max(self.peak, total)
+        return total
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            self.sample()
+
+    def __enter__(self) -> Self:
+        self.sample()
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join()
+        self.sample()
+
+
+@contextlib.contextmanager
+def _terminate_cleanly() -> Generator[None]:
+    """Turn SIGTERM into `PrepareInterruptedError` while in the main thread."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def handler(signum: int, frame: object) -> None:
+        raise PrepareInterruptedError(f"Received signal {signum}; no store written.")
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+# ==========================================================================
+# Inputs and helpers
+# ==========================================================================
+
+
+def _incomplete_components(ssi: Path) -> list[str]:
+    """The ``.ssi`` components with missing data."""
+    incomplete = []
+    with h5py.File(ssi, "r") as handle:
+        for name in COMPONENT_DATASETS:
+            dataset = handle[name]
+            if dataset.chunks is not None:
+                expected = math.prod(
+                    -(-n // c)
+                    for n, c in zip(dataset.shape, dataset.chunks, strict=True)
+                )
+                if dataset.id.get_num_chunks() < expected:
+                    incomplete.append(name)
+            elif dataset.id.get_storage_size() < dataset.size * dataset.dtype.itemsize:
+                incomplete.append(name)
+    return incomplete
+
+
+def _header_digest(ssi: Path) -> str:
+    """SHA-256 of the ``.ssi`` header datasets' bytes and the component shape."""
+    digest = hashlib.sha256()
+    with h5py.File(ssi, "r") as handle:
+        for name in HEADER_DATASETS:
+            digest.update(np.asarray(handle[name][()], dtype="<f8").tobytes())
+        digest.update(repr(handle[COMPONENT_DATASETS[0]].shape).encode())
+    return digest.hexdigest()
+
+
+def _material(
+    directory: Path, grid: NodeGrid, warnings: list[str]
+) -> tuple[dict[str, NDArray[np.float32]], tuple[NDArray, NDArray, NodeGrid] | None]:
+    """Material on the store's nodes, and the top grid's Vs, rho for rigidity.
+
+    A curvilinear top grid is taken in index space (layer k of the volimage's
+    top patch is layer k of the ``.ssi``).
+    """
+    h = grid.h_m
+    out: dict[str, NDArray[np.float32]] = {}
+    rigidity_input: dict[str, tuple[NDArray, NodeGrid]] = {}
+    ni, nj, nk = grid.shape
+    x0, y0, z0 = grid.origin_m
+    i0, j0 = round(x0 / h), round(y0 / h)
+    for name, mode in MATERIAL_MODES.items():
+        found = sorted(directory.glob(f"*.{mode}.3Dimg"))
+        if not found:
+            warnings.append(
+                f"No {mode} volimage in {directory}; the store has no {name}."
+            )
+            continue
+        path = found[0]
+        _, patches, _ = read_volimage(path)
+        top = patches[-1]
+        if not math.isclose(top.h_m, h):
+            warnings.append(f"{path}'s top grid spacing {top.h_m} is not h = {h}.")
+            continue
+        k0 = 0 if top.z_m is not None else round((z0 - top.zmin_m) / h)
+        if k0 < 0:
+            warnings.append(f"{path}'s top grid does not cover the .ssi's depth.")
+            continue
+        values = top.data[i0 : i0 + ni, j0 : j0 + nj, k0 : k0 + nk]
+        if values.shape != (ni, nj, nk):
+            warnings.append(f"{path} does not cover the .ssi's window.")
+            continue
+        if top.z_m is None:
+            top_grid = NodeGrid(h, (0.0, 0.0, top.zmin_m), top.data.shape)
+            rigidity_input[name] = (np.asarray(top.data, np.float32), top_grid)
+        else:
+            rigidity_input[name] = (np.asarray(values, np.float32), grid)
+        out[name] = np.ascontiguousarray(values, dtype=np.float32)
+    rigidity = None
+    if "vs" in rigidity_input and "rho" in rigidity_input:
+        (vs, vs_grid), (rho, _) = rigidity_input["vs"], rigidity_input["rho"]
+        rigidity = (vs, rho, vs_grid)
+    return out, rigidity
+
+
+def _layer_weight(z: np.ndarray) -> np.ndarray:
+    """Per-layer weight w(k) of z = mean_k - (e - mean e) w(k), by least squares.
+
+    `z` is ``(ni, nj, nk)`` SW4 z (m, down); e = -z[..., 0]. SW4's curvilinear
+    grid is separable in this form (exact to < 1 m on the RCH case), so the viewer
+    can rebuild every node's depth from the surface and this profile.
+    """
+    zz = z.reshape(-1, z.shape[-1]).astype(np.float64)
+    ec = -zz[:, 0] - (-zz[:, 0]).mean()
+    den = float((ec * ec).sum())
+    if den == 0.0:
+        return np.where(np.arange(zz.shape[1]) == 0, 1.0, 0.0)
+    return -(ec[:, None] * (zz - zz.mean(axis=0))).sum(axis=0) / den
+
+
+def _static(
+    file: h5py.File,
+    path: str,
+    data: Any,
+    units: str,
+    attrs: Mapping[str, Any] | None = None,
+) -> h5py.Dataset:
+    """Write a gzip dataset with its units."""
+    values = np.asarray(data)
+    dtype = (
+        values.dtype.newbyteorder("<") if values.dtype.itemsize > 1 else values.dtype
+    )
+    dataset = file.create_dataset(path, **lay.static_kwargs(values.shape, dtype))
+    if values.size:
+        dataset[...] = values
+    dataset.attrs[fmt.ATTR_UNITS] = units
+    for key, value in (attrs or {}).items():
+        dataset.attrs[key] = value
+    return dataset
+
+
+def _statistics(values: NDArray) -> dict[str, float]:
+    """p50, p99, p99.9 and max over nodes."""
+    flat = values.reshape(-1).astype(np.float64)
+    if flat.size == 0:
+        flat = np.zeros(1)
+    p50, p99, p999 = np.percentile(flat, [50, 99, fmt.VREF_PERCENTILE])
+    return {
+        "p50": float(p50),
+        "p99": float(p99),
+        "p99.9": float(p999),
+        "max": float(flat.max()),
+    }
+
+
+def _spectral_f_max(samples: NDArray[np.float32], dt: float) -> float:
+    """The frequency below which F_MAX_ENERGY of the mean power spectrum lies."""
+    series = samples.astype(np.float64)
+    series = series - series.mean(axis=0)
+    power = np.abs(np.fft.rfft(series, axis=0)) ** 2
+    spectrum = power.reshape(power.shape[0], -1).mean(axis=1)
+    freqs = np.fft.rfftfreq(series.shape[0], dt)
+    total = spectrum.sum()
+    if total <= 0:
+        return 0.0
+    cumulative = np.cumsum(spectrum) / total
+    return float(
+        freqs[min(int(np.searchsorted(cumulative, F_MAX_ENERGY)), freqs.size - 1)]
+    )
+
+
+class _QuantityCheck:
+    """V1's running state over the free surface, fed blocks of i rows in frame order."""
+
+    def __init__(self, shape: tuple[int, int], dt: float) -> None:
+        self.dt = dt
+        self.peak = np.zeros(shape)
+        self.integral = np.zeros((3, *shape))
+        self.integral_peak = np.zeros(shape)
+        self.previous = np.zeros((3, *shape))
+        self.last = np.zeros(shape)
+        self.next_frame: dict[int, int] = defaultdict(int)
+        self._waiting: dict[tuple[int, int], tuple[int, NDArray[np.float32]]] = {}
+
+    def add(self, rows: tuple[int, int], first_frame: int, surface: NDArray) -> None:
+        """Queue a block ``(nf, 3, rows, nj)``; consume every block of its rows now in order."""
+        i0, i1 = rows
+        self._waiting[(i0, first_frame)] = (i1, surface)
+        rs = slice(i0, i1)
+        while (i0, self.next_frame[i0]) in self._waiting:
+            _, block = self._waiting.pop((i0, self.next_frame[i0]))
+            for frame in block.astype(np.float64):
+                self.integral[:, rs] += 0.5 * self.dt * (self.previous[:, rs] + frame)
+                self.previous[:, rs] = frame
+                magnitude = np.sqrt(np.sum(frame * frame, axis=0))
+                self.peak[rs] = np.maximum(self.peak[rs], magnitude)
+                self.last[rs] = magnitude
+                self.integral_peak[rs] = np.maximum(
+                    self.integral_peak[rs],
+                    np.sqrt(np.sum(self.integral[:, rs] ** 2, axis=0)),
+                )
+            self.next_frame[i0] += block.shape[0]
+
+    def result(self) -> dict[str, float]:
+        """Median r_end and r_int over strong surface nodes."""
+        strong = self.peak > V1_PEAK_FRACTION * self.peak.max()
+        if not strong.any():
+            return {"median_r_end": math.nan, "median_r_int": math.nan, "nodes": 0.0}
+        r_end = self.last[strong] / self.peak[strong]
+        end = np.sqrt(np.sum(self.integral**2, axis=0))[strong]
+        r_int = end / np.where(
+            self.integral_peak[strong] > 0, self.integral_peak[strong], 1
+        )
+        return {
+            "median_r_end": float(np.median(r_end)),
+            "median_r_int": float(np.median(r_int)),
+            "nodes": float(strong.sum()),
+        }
+
+
+def _verdict(numbers: Mapping[str, float]) -> str:
+    """``velocity``, ``displacement`` or ``inconclusive`` from V1's numbers."""
+    r_end, r_int = numbers["median_r_end"], numbers["median_r_int"]
+    if r_end < V1_VELOCITY_MAX_R_END and r_int > V1_VELOCITY_MIN_R_INT:
+        return Quantity.VELOCITY.value
+    if r_end > V1_DISPLACEMENT_MIN_R_END:
+        return Quantity.DISPLACEMENT.value
+    return "inconclusive"
+
+
+def _write_rupture(
+    file: h5py.File,
+    fields: Path,
+    case: Sw4Case,
+    frame_dt: float,
+    rigidity_input: tuple[NDArray, NDArray, NodeGrid] | None,
+    warnings: list[str],
+) -> tuple[float, float | None, float]:
+    """Write ``/rupture``; return M0 (generator, SW4) and the source's end time."""
+    from sim_vis_3d import rupture as rp
+
+    rupture = rp.read_rupture(fields)
+    sw4_rigidity = None
+    if rigidity_input is not None:
+        vs, rho, grid = rigidity_input
+        try:
+            sw4_rigidity = {
+                seg.name: rp.rigidity_sw4(
+                    seg, vs, rho, grid, case.georef, rupture.crs_wkt
+                )
+                for seg in rupture.segments
+            }
+        except ValueError as error:
+            warnings.append(f"No SW4 rigidity: {error}.")
+    else:
+        warnings.append("No material: the store has no SW4-rigidity moment.")
+    products = rp.rupture_products(
+        rupture,
+        case.georef,
+        frame_dt_s=frame_dt,
+        sw4_rigidity=sw4_rigidity,
+        prefilter=case.prefilter,
+    )
+    group = file.create_group(fmt.RUPTURE)
+    m0_sw4 = products.m0_nm.get("sw4")
+    group.attrs[fmt.ATTR_CRS_WKT] = rupture.crs_wkt
+    group.attrs[fmt.ATTR_HYPOCENTRE_WORLD_KM] = np.asarray(
+        products.hypocentre_km, float
+    )
+    group.attrs[fmt.ATTR_HYPOCENTRE_SEGMENT] = rp.hypocentre_segment(rupture)
+    group.attrs[fmt.ATTR_M0_GENERATOR_NM] = float(products.m0_nm["generator"])
+    group.attrs[fmt.ATTR_M0_SW4_NM] = math.nan if m0_sw4 is None else float(m0_sw4)
+    group.attrs[fmt.ATTR_PULSE_DT_S] = float(rupture.dt_s)
+    group.attrs[fmt.ATTR_SLIP_MAX_M] = float(products.slip_max_m)
+    group.attrs[fmt.ATTR_SOURCE_FORMAT_VERSION] = int(rupture.format_version)
+    file.create_group(fmt.RUPTURE_SEGMENTS, track_order=True)
+    file.create_group(fmt.RUPTURE_ISOCHRONES, track_order=True)
+    for name, seg in products.segments.items():
+        for template, values, units in (
+            (fmt.SEGMENT_QUAD_VERTICES_KM, seg.quad_vertices_km, fmt.UNITS_KM),
+            (fmt.SEGMENT_TRIANGLES, seg.triangles, fmt.UNITS_DIMENSIONLESS),
+            (fmt.SEGMENT_CELL_IJ, seg.cell_ij, fmt.UNITS_DIMENSIONLESS),
+            (fmt.SEGMENT_SLIP_M, seg.slip_m, fmt.UNITS_METRES),
+            (fmt.SEGMENT_FINAL_SLIP_M, seg.final_slip_m, fmt.UNITS_METRES),
+            (fmt.SEGMENT_ONSET_S, seg.onset_s, fmt.UNITS_SECONDS),
+        ):
+            values = np.asarray(values, fmt.DATASET_DTYPES[template])
+            _static(file, template.format(segment=name), values, units)
+        level_s, lines = products.isochrones[name]
+        offsets = np.concatenate([[0], np.cumsum([len(line) for line in lines])])
+        polylines = (
+            np.concatenate(lines).astype("<f4") if lines else np.zeros((0, 3), "<f4")
+        )
+        _static(
+            file,
+            fmt.ISOCHRONE_LEVEL_S.format(segment=name),
+            np.asarray(level_s, "<f8"),
+            fmt.UNITS_SECONDS,
+        )
+        _static(
+            file, fmt.ISOCHRONE_POLYLINES.format(segment=name), polylines, fmt.UNITS_KM
+        )
+        _static(
+            file,
+            fmt.ISOCHRONE_OFFSETS.format(segment=name),
+            offsets.astype("<u4"),
+            fmt.UNITS_DIMENSIONLESS,
+        )
+    _static(
+        file,
+        fmt.RUPTURE_SLIP_TIME_S,
+        np.asarray(products.slip_time_s, "<f8"),
+        fmt.UNITS_SECONDS,
+    )
+    _static(
+        file,
+        fmt.MOMENT_RATE_TIME_S,
+        np.asarray(products.moment_time_s, "<f8"),
+        fmt.UNITS_SECONDS,
+    )
+    for curve in fmt.MOMENT_RATE_CURVES:
+        if curve in products.moment_rate:
+            _static(
+                file,
+                fmt.MOMENT_RATE.format(curve=curve),
+                np.asarray(products.moment_rate[curve], "<f8"),
+                fmt.UNITS_MOMENT_RATE,
+            )
+    return (
+        float(products.m0_nm["generator"]),
+        None if m0_sw4 is None else float(m0_sw4),
+        rp.pulse_end_s(rupture),
+    )
+
+
+def _write_material(
+    file: h5py.File,
+    material: Mapping[str, NDArray[np.float32]],
+    layout: lay.Layout,
+    factor: int = 1,
+) -> None:
+    """Write ``/material`` decimated by `factor`, and the log-mean Vs pyramid.
+
+    Vs is averaged in log10 (level 0 and the pyramid), Vp and rho linearly.
+    """
+    for name, source in material.items():
+        values = (
+            (
+                10.0 ** lay.decimate(np.log10(np.maximum(source, MIN_VALUE)), factor)
+            ).astype(np.float32)
+            if name == "vs"
+            else lay.decimate(source, factor)
+        )
+        units = fmt.DATASET_UNITS[fmt.MATERIAL.format(name=name)]
+        p1, p99 = np.percentile(values.astype(np.float64), [1, 99])
+        _static(
+            file,
+            fmt.MATERIAL.format(name=name),
+            values,
+            units,
+            {
+                "p1": p1,
+                "p99": p99,
+                "min": float(values.min()),
+                "max": float(values.max()),
+            },
+        )
+    if "vs" in material:
+        log_vs = lay.decimate(np.log10(np.maximum(material["vs"], MIN_VALUE)), factor)
+        for level in range(1, layout.levels):
+            step = [
+                f // p
+                for f, p in zip(
+                    layout.factors[level], layout.factors[level - 1], strict=True
+                )
+            ]
+            log_vs = lay.halve(log_vs, step)
+            _static(
+                file,
+                fmt.MATERIAL_VS_LEVEL.format(level=level),
+                (10.0**log_vs).astype(np.float32),
+                fmt.UNITS_VELOCITY,
+            )
+
+
+def _write_coded(
+    file: h5py.File,
+    path: str,
+    shape: Sequence[int],
+    chunk_rule: Sequence[int],
+    attrs: Mapping[str, Any],
+) -> h5py.Dataset:
+    """Create a coded dataset with its attributes."""
+    dataset = file.create_dataset(path, **lay.coded_kwargs(shape, chunk_rule))
+    for key, value in attrs.items():
+        dataset.attrs[key] = value
+    return dataset
+
+
+def group_sizes(file: h5py.File) -> dict[str, int]:
+    """Stored bytes of the datasets under each top-level group.
+
+    Parameters
+    ----------
+    file : h5py.File
+        An open store.
+
+    Returns
+    -------
+    dict[str, int]
+        ``/group`` to bytes, chunk tables under ``/index``.
+    """
+    sizes: dict[str, int] = defaultdict(int)
+
+    def visit(name: str, obj: object) -> None:
+        if isinstance(obj, h5py.Dataset):
+            sizes["/" + name.split("/", 1)[0]] += obj.id.get_storage_size()
+
+    file.visititems(visit)
+    return dict(sorted(sizes.items()))
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Flush a directory entry to disk."""
+    with contextlib.suppress(OSError):
+        handle = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+
+def _version() -> str:
+    """This package's version."""
+    try:
+        return importlib.metadata.version("sim-vis-3d")
+    except importlib.metadata.PackageNotFoundError:  # pragma: no cover
+        return "unknown"
+
+
+# ==========================================================================
+# prepare
+# ==========================================================================
+
+
+def prepare(
+    sw4_input: Path,
+    ssi: Path,
+    out: Path,
+    *,
+    material: Path | None = None,
+    rupture_fields: Path | None = None,
+    options: PrepareOptions = PrepareOptions(),
+) -> PrepareReport:
+    """Convert an SW4 run into a scene store.
+
+    Parameters
+    ----------
+    sw4_input : Path
+        The SW4 input file.
+    ssi : Path
+        The ``.ssi`` velocity wavefield it wrote.
+    out : Path
+        The store to write (``*.svs.h5``).
+    material : Path or None, optional
+        Directory of the material volimages (``*.s.3Dimg``, ``*.p.3Dimg``,
+        ``*.rho.3Dimg``); by default SW4's output directory.
+    rupture_fields : Path or None, optional
+        The rupture_generator fields file of the run's rupture.
+    options : PrepareOptions, optional
+        How to run.
+
+    Returns
+    -------
+    PrepareReport
+        Sizes, timings, memory and warnings.
+
+    Raises
+    ------
+    FileExistsError
+        If `out` exists and `PrepareOptions.overwrite` is not set.
+    PrepareError
+        For inputs that cannot be converted, including a truncated ``.ssi``,
+        and for a store that fails its own verification.
+    PrepareInterruptedError
+        On SIGTERM; no output is left behind.
+    """
+    out = Path(out)
+    if out.exists() and not options.overwrite:
+        raise FileExistsError(f"{out} exists; pass overwrite to replace it.")
+    temp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    with _MemorySampler() as memory, _terminate_cleanly():
+        try:
+            report = _Prepare(Path(sw4_input), Path(ssi), out, temp, options).run(
+                material, rupture_fields
+            )
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+    return dataclasses.replace(report, peak_rss_bytes=memory.peak)
+
+
+class _Prepare:
+    """One run of `prepare`."""
+
+    def __init__(
+        self, sw4_input: Path, ssi: Path, out: Path, temp: Path, options: PrepareOptions
+    ) -> None:
+        self.started = time.perf_counter()
+        self.cpu_started = time.process_time()
+        self.ssi, self.out, self.temp, self.options = ssi, out, temp, options
+        self.warnings: list[str] = []
+        self.stages: dict[str, float] = {}
+        self.cpu: dict[str, float] = defaultdict(float)
+        self._clock = time.perf_counter()
+        self.case = read_case(sw4_input)
+        self._inputs()
+
+    def stage(self, name: str) -> None:
+        """Close a stage of the wall-time report."""
+        now = time.perf_counter()
+        self.stages[name] = self.stages.get(name, 0.0) + now - self._clock
+        self._clock = now
+
+    def _inputs(self) -> None:
+        """Read and check the ``.ssi`` header against the input file; plan the blocks."""
+        case, ssi, options = self.case, self.ssi, self.options
+        try:
+            self.spec = case.ssi_spec_for(ssi)
+            with SsiFile(ssi, chunk_cache_mb=0) as handle:
+                header = handle.header
+                self.z_coordinates = handle.z_coordinates()
+        except (OSError, ValueError) as error:
+            raise PrepareError(f"Cannot read {ssi}: {error}") from error
+        self.header = header
+        nt, ni, nj, nk = header.shape
+        if abs(header.azimuth_deg - case.georef.azimuth_deg) > AZIMUTH_TOLERANCE_DEG:
+            raise PrepareError(
+                f"{ssi}'s azimuth {header.azimuth_deg} differs from the input's"
+                f" {case.georef.azimuth_deg}."
+            )
+        steps = round(case.t_end_s / header.solver_dt_s)
+        truncated = []
+        if steps % self.spec.dump_interval:
+            self.warnings.append(
+                f"{steps} solver steps are not a multiple of dumpInterval"
+                f" {self.spec.dump_interval}."
+            )
+        if nt != steps // self.spec.dump_interval:
+            truncated.append(
+                f"it has {nt} frames, the input implies {steps // self.spec.dump_interval}"
+            )
+        incomplete = _incomplete_components(ssi)
+        if incomplete:
+            truncated.append(f"{', '.join(incomplete)} lack written data")
+        if truncated:
+            message = f"{ssi} looks truncated: {'; '.join(truncated)}."
+            if not options.force:
+                raise PrepareError(message + " Pass force to convert it anyway.")
+            self.warnings.append(message)
+        quantity = options.ssi_quantity or case.ssi_quantity()
+        if quantity is None:
+            raise PrepareError(
+                f"Cannot tell what {ssi} holds from a {case.source_kind} source;"
+                " give ssi_quantity."
+            )
+        if Quantity(quantity) is not Quantity.VELOCITY:
+            raise PrepareError(
+                "The .ssi holds displacement; only velocity .ssi are supported."
+            )
+        self.factor = lay.source_factor(header.h_m, options.finest_spacing_m)
+        f = self.factor
+        stored_shape = (-(-ni // f), -(-nj // f), -(-nk // f))
+        self.source_dt = self.spec.dump_interval * header.solver_dt_s
+        try:
+            self.layout = lay.Layout.create(
+                options.preset,
+                stored_shape,
+                self.source_dt,
+                pyramid_max_values=options.pyramid_max_values,
+            )
+        except ValueError as error:
+            raise PrepareError(str(error)) from error
+        if options.floor_decades is not None and not (
+            math.isfinite(options.floor_decades) and options.floor_decades > 0
+        ):
+            raise PrepareError(
+                f"floor_decades must be positive, not {options.floor_decades}."
+            )
+        with SsiFile(ssi, chunk_cache_mb=0) as handle:
+            self.input_tolerance = handle.input_tolerance()
+        self.source_grid = NodeGrid(
+            h_m=header.h_m, origin_m=header.origin_m, shape=(ni, nj, nk)
+        )
+        self.grid = NodeGrid(
+            h_m=header.h_m * f, origin_m=header.origin_m, shape=stored_shape
+        )
+        if f > 1:
+            self.warnings.append(
+                f"Spacing {header.h_m} m is finer than {options.finest_spacing_m} m:"
+                f" level 0 is the block mean by {f} ({header.h_m * f} m)."
+            )
+        if self.z_coordinates is not None:
+            self.warnings.append(
+                "Curvilinear top grid: stored in index space with the nominal spacing."
+            )
+
+        # Blocks: SW4's time chunk (rounded up to whole windows) x a slab of i rows.
+        frames = options.frames_per_block or (header.chunks[0] if header.chunks else 10)
+        stride = self.layout.time_stride
+        frames = stride * -(-frames // stride)
+        base = max(fmt.VOLUME_CHUNK[1], self.layout.factors[-1][0]) * f
+        width = header.chunks[1] if header.chunks else base
+        rows = min(ni, base * max(1, -(-width // base)))
+        self.rows = rows
+        self.time_blocks = [(t, min(t + frames, nt)) for t in range(0, nt, frames)]
+        self.slabs = [(i, min(i + rows, ni)) for i in range(0, ni, rows)]
+        per_worker = (
+            BLOCK_MEMORY_FACTOR * frames * rows * nj * nk * 4 + WORKER_OVERHEAD_BYTES
+        )
+        main = 6 * ni * nj * nk + 2 * frames * ni * nj * nk // 4 + WORKER_OVERHEAD_BYTES
+        budget = options.memory_gb * 1e9 - main
+        if budget < per_worker:
+            raise PrepareError(
+                f"A block of {frames} frames x {rows} rows needs about"
+                f" {(per_worker + main) / 1e9:.1f} GB; memory_gb {options.memory_gb} is too"
+                " small (try frames_per_block)."
+            )
+        blocks = len(self.time_blocks) * len(self.slabs)
+        self.workers = max(1, min(options.workers, blocks, int(budget // per_worker)))
+        self.sample_nodes = None
+        if case.prefilter is None:
+            rng = np.random.default_rng(0)
+            count = min(F_MAX_SAMPLE_NODES, ni * nj * nk)
+            self.sample_nodes = np.sort(rng.choice(ni * nj * nk, count, replace=False))
+        self.stage("inputs")
+
+    def run(
+        self, material_dir: Path | None, rupture_fields: Path | None
+    ) -> PrepareReport:
+        """Both passes, the static products, verification and the rename."""
+        executor = (
+            cf.ProcessPoolExecutor(
+                self.workers, mp_context=multiprocessing.get_context("spawn")
+            )
+            if self.workers > 1
+            else None
+        )
+        try:
+            self._prepass(executor)
+            with h5py.File(self.temp, "w", libver=fmt.LIBVER, rdcc_nbytes=0) as file:
+                self._main_pass(file, executor)
+                if executor is not None:
+                    executor.shutdown(wait=True)
+                    executor = None
+                self._static_products(file, material_dir, rupture_fields)
+        finally:
+            if executor is not None:
+                executor.shutdown(wait=True, cancel_futures=True)
+        self._verify()
+        with open(self.temp, "rb+") as handle:
+            os.fsync(handle.fileno())
+        os.replace(self.temp, self.out)
+        _fsync_dir(self.out.parent)
+        self.stage("verify_rename")
+        return self._report()
+
+    # --- pre-pass ------------------------------------------------------------
+
+    def _sample_split(self, rows: tuple[int, int]) -> tuple[NDArray, NDArray] | None:
+        """Positions in the sample array and slab-local flat indices of a slab's samples."""
+        if self.sample_nodes is None:
+            return None
+        _, nj, nk = self.source_grid.shape
+        plane = nj * nk
+        inside = (self.sample_nodes >= rows[0] * plane) & (
+            self.sample_nodes < rows[1] * plane
+        )
+        where = np.flatnonzero(inside)
+        return where, self.sample_nodes[where] - rows[0] * plane
+
+    def _prepass(self, executor: cf.Executor | None) -> None:
+        """Peaks, frame maxima, V1 and f_max samples; then vref and vclip."""
+        ni, nj, _ = self.source_grid.shape
+        nt = self.header.shape[0]
+        self.peak = np.zeros(self.grid.shape, dtype=np.float32)
+        self.surface_peak = np.zeros(self.grid.shape[:2], dtype=np.float32)
+        self.frame_max = np.zeros(nt, dtype=np.float32)
+        self.check = _QuantityCheck((ni, nj), self.source_dt)
+        self.samples = (
+            None
+            if self.sample_nodes is None
+            else np.zeros((nt, len(self.sample_nodes), 3), dtype=np.float32)
+        )
+        splits = {rows: self._sample_split(rows) for rows in self.slabs}
+        tasks = (
+            _Task(
+                self.ssi,
+                frames,
+                rows,
+                self.layout,
+                encode=False,
+                sample_local=None if splits[rows] is None else splits[rows][1],  # ty: ignore[not-subscriptable]
+                factor=self.factor,
+            )
+            for frames in self.time_blocks
+            for rows in self.slabs
+        )
+        for result in _map_blocks(tasks, executor, self.workers + 1):
+            assert isinstance(result, _PeakResult)
+            (t0, t1), (i0, i1) = result.task.frames, result.task.rows
+            s0, s1 = i0 // self.factor, i0 // self.factor + result.peak.shape[0]
+            np.maximum(self.peak[s0:s1], result.peak, out=self.peak[s0:s1])
+            np.maximum(
+                self.surface_peak[s0:s1],
+                result.surface_peak,
+                out=self.surface_peak[s0:s1],
+            )
+            np.maximum(
+                self.frame_max[t0:t1], result.frame_max, out=self.frame_max[t0:t1]
+            )
+            self.check.add((i0, i1), t0, result.surface)
+            split = splits[(i0, i1)]
+            if (
+                self.samples is not None
+                and split is not None
+                and result.samples is not None
+            ):
+                self.samples[t0:t1, split[0]] = result.samples
+            self.cpu["prepass_workers"] += result.cpu
+        self.stats = _statistics(self.peak)
+        self.surface_stats = _statistics(self.surface_peak)
+        self.vref = max(self.stats["p99.9"], MIN_VALUE)
+        self.vclip = max(fmt.VCLIP_FACTOR * self.stats["max"], self.vref)
+        forced = self.options.floor_decades
+        self.decades = (
+            float(forced)
+            if forced is not None
+            else fmt.effective_decades(self.vref, self.input_tolerance)
+        )
+        if forced is None and self.input_tolerance >= self.vref:
+            self.warnings.append(
+                f"The .ssi's ZFP tolerance {self.input_tolerance:.3g} m/s is not below"
+                f" vref {self.vref:.3g} m/s; the companding keeps"
+                f" {fmt.MIN_DECADES:g} decades."
+            )
+        if self.stats["max"] <= 0:
+            self.warnings.append(
+                "The wavefield is all zero; the companding is arbitrary."
+            )
+        self.stage("prepass")
+
+    # --- main pass -----------------------------------------------------------
+
+    def _main_pass(self, file: h5py.File, executor: cf.Executor | None) -> None:
+        """Create the coded time series and fill them block by block."""
+        layout = self.layout
+        nt = self.header.shape[0]
+        self.n_stored = len(layout.stored_frames(nt))
+        self.coded: dict[str, tuple[h5py.Dataset, bool]] = {}
+        volumes, surfaces = [], []
+        for level, factors in enumerate(layout.factors):
+            ni_l, nj_l, nkv = layout.volume_shape(level)
+            path = fmt.VOLUME.format(level=level, field="mag")
+            attrs = lay.coded_attrs(
+                self.vref, self.vclip, fmt.PREDICTOR_K_DIFFERENCE, factors, self.decades
+            )
+            volumes.append(
+                _write_coded(
+                    file,
+                    path,
+                    (self.n_stored, ni_l, nj_l, nkv),
+                    fmt.VOLUME_CHUNK,
+                    attrs,
+                )
+            )
+            self.coded[path] = (volumes[-1], True)
+            path = fmt.SURFACE.format(level=level, field="mag")
+            attrs = lay.coded_attrs(
+                self.vref,
+                self.vclip,
+                fmt.PREDICTOR_NONE,
+                (factors[0], factors[1], 1),
+                self.decades,
+            )
+            surfaces.append(
+                _write_coded(
+                    file, path, (self.n_stored, ni_l, nj_l), fmt.SURFACE_CHUNK, attrs
+                )
+            )
+            self.coded[path] = (surfaces[-1], True)
+
+        buffers: dict[tuple[int, int], tuple[list[NDArray[np.uint8]], set[int]]] = {}
+        tasks = (
+            _Task(
+                self.ssi,
+                frames,
+                rows,
+                layout,
+                True,
+                self.vref,
+                self.vclip,
+                self.decades,
+                factor=self.factor,
+            )
+            for frames in self.time_blocks
+            for rows in self.slabs
+        )
+        for result in _map_blocks(tasks, executor, self.workers + 1):
+            assert isinstance(result, _CodeResult)
+            i0 = result.task.rows[0] // self.factor
+            first = result.first
+            count = result.volume[0].shape[0]
+            volumes[0][first : first + count, i0 : i0 + result.volume[0].shape[1]] = (
+                result.volume[0]
+            )
+            key = (first, count)
+            if key not in buffers:
+                held = [
+                    np.zeros((count, *ds.shape[1:]), dtype=np.uint8)
+                    for ds in [*volumes[1:], *surfaces]
+                ]
+                buffers[key] = (held, set())
+            held, seen = buffers[key]
+            for n, (factors, values) in enumerate(
+                zip(
+                    [*layout.factors[1:], *layout.factors],
+                    [*result.volume[1:], *result.surface],
+                    strict=True,
+                )
+            ):
+                r0 = i0 // factors[0]
+                held[n][:, r0 : r0 + values.shape[1]] = values
+            seen.add(i0)
+            if len(seen) == len(self.slabs):
+                for dataset, values in zip(
+                    [*volumes[1:], *surfaces], held, strict=True
+                ):
+                    dataset[first : first + count] = values
+                del buffers[key]
+            self.cpu["main_pass_workers"] += result.cpu
+        if buffers:  # pragma: no cover (every block has every slab)
+            raise PrepareError("Internal error: incomplete time blocks.")
+        self.stage("main_pass")
+
+    # --- static products -----------------------------------------------------
+
+    def _static_products(
+        self, file: h5py.File, material_dir: Path | None, rupture_fields: Path | None
+    ) -> None:
+        """Peaks, statistics, display, material, rupture, grid, chunk tables, root attributes."""
+        case, layout = self.case, self.layout
+        nt = self.header.shape[0]
+        stored = layout.stored_frames(nt)
+        decades = self.decades
+
+        # Peaks.
+        k_edge = lay.clipped(fmt.PEAK_CHUNK, self.peak.shape)[-1]
+        attrs = lay.coded_attrs(
+            self.vref, self.vclip, fmt.PREDICTOR_K_DIFFERENCE, (1, 1, 1), decades
+        )
+        path = fmt.PEAK.format(field="mag")
+        dataset = _write_coded(file, path, self.peak.shape, fmt.PEAK_CHUNK, attrs)
+        dataset[...] = lay.k_difference(
+            _compand_frames(self.peak, self.vref, self.vclip, decades), k_edge
+        )
+        self.coded[path] = (dataset, False)
+        attrs = lay.coded_attrs(
+            self.vref, self.vclip, fmt.PREDICTOR_NONE, (1, 1, 1), decades
+        )
+        path = fmt.SURFACE_PEAK.format(field="mag")
+        dataset = _write_coded(
+            file, path, self.peak.shape[:2], fmt.SURFACE_PEAK_CHUNK, attrs
+        )
+        dataset[...] = fmt.compand(self.surface_peak, self.vref, self.vclip, decades)
+        self.coded[path] = (dataset, False)
+
+        # Statistics and display.
+        group = file.require_group(fmt.STATS)
+        for statistic, value in self.stats.items():
+            group.attrs[fmt.STATS_KEY.format(measure="mag", statistic=statistic)] = (
+                value
+            )
+        for statistic, value in self.surface_stats.items():
+            key = fmt.SURFACE_STATS_KEY.format(measure="mag", statistic=statistic)
+            group.attrs[key] = value
+        _static(file, fmt.FRAME_MAX, self._stored_frame_max(), fmt.UNITS_VELOCITY)
+        display = file.require_group(fmt.DISPLAY)
+        for kind in fmt.STORED_DISPLAY_KINDS:
+            display.attrs[fmt.DISPLAY_KEY.format(kind=kind)] = max(
+                self.stats["p99.9"], MIN_VALUE
+            )
+            display.attrs[fmt.SURFACE_DISPLAY_KEY.format(kind=kind)] = max(
+                self.surface_stats["p99.9"], MIN_VALUE
+            )
+        for name in fmt.LUT_NAMES:
+            _static(
+                file,
+                fmt.LUT.format(name=name),
+                colour.LUTS[name],
+                fmt.UNITS_DIMENSIONLESS,
+            )
+        times = (stored + 1) * self.source_dt
+        _static(file, fmt.TIME_FRAME_S, times, fmt.UNITS_SECONDS)
+        self.stage("peaks_stats")
+
+        # Material, rupture, V1 and f_max.
+        directory = material_dir or case.output_dir
+        material, rigidity = (
+            _material(directory, self.source_grid, self.warnings)
+            if directory.is_dir()
+            else ({}, None)
+        )
+        _write_material(file, material, layout, self.factor)
+        self.rupture_info = None
+        source_end = 0.0
+        if rupture_fields is not None:
+            self.rupture_info = _write_rupture(
+                file,
+                Path(rupture_fields),
+                case,
+                self.source_dt,
+                rigidity,
+                self.warnings,
+            )
+            source_end = self.rupture_info[2]
+        self.stage("rupture_material")
+        quantity_check = self._quantity_check(
+            source_end, float(times[-1]) if len(times) else 0.0
+        )
+        if case.prefilter is not None:
+            self.f_max, f_source = case.prefilter.fc2_hz, "prefilter"
+        else:
+            assert self.samples is not None
+            self.f_max, f_source = (
+                _spectral_f_max(self.samples, self.source_dt),
+                "spectrum",
+            )
+        if self.f_max * self.source_dt > F_MAX_WARN:
+            self.warnings.append(
+                f"f_max x frame interval = {self.f_max * self.source_dt:.3f}"
+                f" > {F_MAX_WARN}: frames undersample the wavefield."
+            )
+
+        # Curvilinear grid.
+        if self.z_coordinates is not None:
+            z = self.z_coordinates
+            top = lay.decimate(z[..., 0:1], self.factor, k=False)[..., 0]
+            z = lay.decimate(z, self.factor)
+            _static(
+                file,
+                fmt.GRID_SURFACE_ELEVATION_M,
+                (-top).astype("<f4"),
+                fmt.UNITS_METRES,
+            )
+            _static(
+                file,
+                fmt.GRID_LAYER_DEPTH_M,
+                z.reshape(-1, z.shape[-1]).mean(axis=0).astype("<f4"),
+                fmt.UNITS_METRES,
+            )
+            _static(
+                file,
+                fmt.GRID_LAYER_WEIGHT,
+                _layer_weight(z).astype("<f4"),
+                fmt.UNITS_DIMENSIONLESS,
+            )
+
+        # Chunk tables and root attributes.
+        coded_bytes = 0
+        for path, (dataset, time_axis) in self.coded.items():
+            table = lay.build_chunk_table(dataset, time_axis=time_axis)
+            out = file.create_dataset(lay.chunk_table_path(path), data=table)
+            out.attrs[fmt.ATTR_UNITS] = fmt.UNITS_BYTES
+            coded_bytes += dataset.id.get_storage_size()
+        self.raw_input = nt * 3 * math.prod(self.source_grid.shape) * 4
+        self.ratio = self.raw_input / max(coded_bytes, 1)
+        self._root_attrs(file, quantity_check, f_source, rupture_fields)
+        self.by_group = group_sizes(file)
+        self.stage("static_products")
+
+    def _quantity_check(self, source_end: float, t_last: float) -> dict[str, Any]:
+        """Run V1 and return the root attribute's object."""
+        result: dict[str, Any] = {
+            "declared": Quantity.VELOCITY.value,
+            "source_end_s": source_end,
+        }
+        self.numbers: dict[str, float] = {}
+        tail = t_last - source_end
+        if tail < self.options.quantity_check_tail_s:
+            self.warnings.append(
+                f"V1 skipped: {tail:.1f} s of record after the source ends, fewer than"
+                f" {self.options.quantity_check_tail_s} s."
+            )
+            return result | {"verdict": "skipped"}
+        self.numbers = self.check.result()
+        verdict = _verdict(self.numbers)
+        result |= self.numbers | {"verdict": verdict}
+        if verdict == Quantity.DISPLACEMENT.value:
+            message = (
+                f"V1: the .ssi behaves as displacement (median r_end"
+                f" {self.numbers['median_r_end']:.3f}, r_int"
+                f" {self.numbers['median_r_int']:.3f}), but is declared velocity."
+            )
+            if not self.options.force:
+                raise QuantityCheckError(message + " Pass force to override.")
+            self.warnings.append(message)
+        elif verdict == "inconclusive":
+            self.warnings.append(f"V1 is inconclusive: {self.numbers}.")
+        return result
+
+    def _root_attrs(
+        self,
+        file: h5py.File,
+        quantity_check: Mapping[str, Any],
+        f_source: str,
+        rupture_fields: Path | None,
+    ) -> None:
+        """Write every root attribute."""
+        case, layout, header = self.case, self.layout, self.header
+        root = file.attrs
+        root[fmt.ATTR_FORMAT_VERSION] = fmt.FORMAT_VERSION
+        root[fmt.ATTR_CREATED_BY] = f"sim_vis_3d {_version()} prepare"
+        root[fmt.ATTR_CREATED_UTC] = datetime.datetime.now(datetime.UTC).isoformat()
+        root[fmt.ATTR_SOURCE_SSI] = str(self.ssi.resolve())
+        root[fmt.ATTR_SOURCE_INPUT] = str(case.input_path.resolve())
+        root[fmt.ATTR_SOURCE_FIELDS] = (
+            str(Path(rupture_fields).resolve()) if rupture_fields else ""
+        )
+        root[fmt.ATTR_SSI_HEADER_SHA256] = _header_digest(self.ssi)
+        root[fmt.ATTR_H_M] = float(self.grid.h_m)
+        root[fmt.ATTR_SOURCE_H_M] = float(self.source_grid.h_m)
+        root[fmt.ATTR_SOURCE_FACTORS] = np.full(3, self.factor, np.int64)
+        root[fmt.ATTR_ORIGIN_M] = np.asarray(self.grid.origin_m, float)
+        root[fmt.ATTR_SHAPE] = np.asarray(self.grid.shape, np.int64)
+        root[fmt.ATTR_LEVELS] = layout.levels
+        root[fmt.ATTR_AZIMUTH_DEG] = float(case.georef.azimuth_deg)
+        root[fmt.ATTR_LON_LAT_ORIGIN] = np.asarray(
+            [case.georef.lon, case.georef.lat], float
+        )
+        root[fmt.ATTR_PROJECTION] = case.georef.projection
+        root[fmt.ATTR_DUMP_INTERVAL] = int(self.spec.dump_interval)
+        root[fmt.ATTR_SOLVER_DT_S] = float(header.solver_dt_s)
+        root[fmt.ATTR_TIME_STRIDE] = int(layout.time_stride)
+        root[fmt.ATTR_TIME_AGGREGATE] = layout.time_aggregate
+        root[fmt.ATTR_INPUT_TOLERANCE] = float(self.input_tolerance)
+        root[fmt.ATTR_FRAME_DT_S] = float(self.source_dt * layout.time_stride)
+        root[fmt.ATTR_CURVILINEAR] = np.bool_(self.z_coordinates is not None)
+        root[fmt.ATTR_F_MAX_HZ] = float(self.f_max)
+        root[fmt.ATTR_F_MAX_SOURCE] = f_source
+        root[fmt.ATTR_QUANTITY_CHECK] = json.dumps(quantity_check)
+        root[fmt.ATTR_WORLD_FRAME] = fmt.WORLD_FRAME
+        root[fmt.ATTR_LAYOUT] = layout.to_json()
+        root[fmt.ATTR_PREPARE_OPTIONS] = json.dumps(
+            dataclasses.asdict(self.options), default=str, sort_keys=True
+        )
+        root[fmt.ATTR_COMPRESSION_RATIO] = float(self.ratio)
+
+    # --- verification and report ------------------------------------------------
+
+    def _stored_frame_max(self) -> NDArray[np.float32]:
+        """Run maximum of each stored frame (the window's maximum)."""
+        starts = self.layout.window_starts(self.header.shape[0])
+        return lay.window_max(self.frame_max, starts)
+
+    def _verify(self) -> None:
+        """Recompute the strongest stored frame's codes; check chunk tables and schema."""
+        from sim_vis_3d.store.viewstore import ViewStore
+
+        layout = self.layout
+        nt = self.header.shape[0]
+        n = int(np.argmax(self._stored_frame_max()))
+        start = int(layout.window_starts(nt)[n])
+        stop = int(layout.stored_frames(nt)[n]) + 1
+        with SsiFile(self.ssi, chunk_cache_mb=0) as ssi:
+            comps = [ssi.read(c, slice(start, stop)) for c in range(3)]
+        mag, top = stored_magnitude(comps, layout, self.factor)
+        expected_volume, expected_surface = encode_levels(
+            mag, layout, self.vref, self.vclip, top, self.decades
+        )
+        with ViewStore(self.temp) as store:
+            for level in range(layout.levels):
+                path = fmt.VOLUME.format(level=level, field="mag")
+                k_edge = store.k_edge(path)
+                expected = lay.k_cumsum(expected_volume[level][0], k_edge)
+                if not np.array_equal(store.volume_codes(n, level), expected):
+                    raise PrepareError(
+                        f"Verification failed: {path} frame {n} differs from the .ssi's codes."
+                    )
+                if not np.array_equal(
+                    store.surface_codes(slice(n, n + 1), level)[0],
+                    expected_surface[level][0],
+                ):
+                    raise PrepareError(
+                        f"Verification failed: surface level {level} frame {n}."
+                    )
+            problems = store.check_chunk_tables(samples=32)
+        if problems:
+            raise PrepareError(
+                "Chunk tables disagree with HDF5: " + "; ".join(problems)
+            )
+        problems = validate_store(self.temp)
+        if problems:
+            raise PrepareError(
+                "The store fails its schema: " + "; ".join(problems[:10])
+            )
+
+    def _report(self) -> PrepareReport:
+        """The report of a finished run."""
+        self.cpu["main"] = time.process_time() - self.cpu_started
+        total_cpu = sum(self.cpu.values())
+        info = self.rupture_info
+        return PrepareReport(
+            output=self.out,
+            seconds=time.perf_counter() - self.started,
+            bytes_written=self.out.stat().st_size,
+            compression_ratio=self.ratio,
+            f_max_hz=float(self.f_max),
+            quantity_check=self.numbers,
+            m0_generator_nm=None if info is None else info[0],
+            m0_sw4_nm=None if info is None else info[1],
+            warnings=tuple(self.warnings),
+            preset=self.layout.preset,
+            levels=self.layout.levels,
+            vref=self.vref,
+            vclip=self.vclip,
+            decades=self.decades,
+            floor=self.vref * 10.0**-self.decades,
+            input_tolerance=self.input_tolerance,
+            raw_input_bytes=self.raw_input,
+            bytes_by_group=self.by_group,
+            stage_seconds=dict(self.stages),
+            cpu_seconds=dict(self.cpu),
+            workers=self.workers,
+            rows_per_block=self.rows,
+            mb_raw_per_cpu_s=self.raw_input / 1e6 / total_cpu
+            if total_cpu > 0
+            else math.nan,
+        )
+
+
+def report_json(report: PrepareReport) -> str:
+    """A report as indented JSON.
+
+    Parameters
+    ----------
+    report : PrepareReport
+        The report.
+
+    Returns
+    -------
+    str
+        JSON text.
+    """
+    return json.dumps(dataclasses.asdict(report), default=str, indent=2)

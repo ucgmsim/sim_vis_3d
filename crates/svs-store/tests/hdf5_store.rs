@@ -1,0 +1,748 @@
+//! `Hdf5Store` against the fixture's sidecar, the Python reference reader (`ViewStore`, run
+//! through `uv run python tests/python_expect.py`), chunk-level culling, and corrupted
+//! copies of the fixture. Tests on `.scratch/stores/*.svs.h5` are skipped (with a note)
+//! when those real stores are absent.
+#![cfg(feature = "hdf5")]
+
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use svs_core::Axis;
+use svs_schema::{Field, paths};
+use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError, TexBuf, TexFrame};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn fixture() -> PathBuf {
+    root().join("testdata/stores/fake_v2.svs.h5")
+}
+
+fn scratch(name: &str) -> Option<PathBuf> {
+    let p = root().join(".scratch/stores").join(name);
+    if p.exists() {
+        Some(p)
+    } else {
+        eprintln!("skipping: {} absent", p.display());
+        None
+    }
+}
+
+fn tmp_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("svs-store-r2-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The Python reader's expectations for a store (generated once per test binary).
+fn python(store: &Path, frames: &str, tag: &str) -> Value {
+    let out = tmp_dir(tag).join("expect.json");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/python_expect.py");
+    let status = Command::new("uv")
+        .current_dir(root())
+        .args(["run", "--quiet", "python"])
+        .arg(&script)
+        .arg(store)
+        .arg(&out)
+        .arg(frames)
+        .status()
+        .expect("`uv` on PATH (run the tests inside `nix develop`)");
+    assert!(status.success(), "python_expect.py failed for {}", store.display());
+    let v = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    std::fs::remove_file(&out).ok();
+    v
+}
+
+fn fixture_py() -> &'static Value {
+    static V: OnceLock<Value> = OnceLock::new();
+    V.get_or_init(|| python(&fixture(), "0,30,59", "fixture"))
+}
+
+fn codes(t: &TexFrame) -> &[u8] {
+    match &t.buf {
+        TexBuf::Codes { data, .. } => data,
+        TexBuf::F16(_) => panic!("expected codes"),
+    }
+}
+
+fn u8s(v: &Value) -> Vec<u8> {
+    v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u8).collect()
+}
+
+fn f64s(v: &Value) -> Vec<f64> {
+    v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()
+}
+
+fn axis_of(n: u64) -> Axis {
+    [Axis::X, Axis::Y, Axis::Z][n as usize]
+}
+
+/// The axis plane `index` of a whole `[i][j][k]` frame.
+fn slice_plane<T: Copy>(data: &[T], dims: [usize; 3], axis: usize, index: usize) -> Vec<T> {
+    let mut out = Vec::new();
+    for i in 0..dims[0] {
+        for j in 0..dims[1] {
+            for k in 0..dims[2] {
+                if [i, j, k][axis] == index {
+                    out.push(data[(i * dims[1] + j) * dims[2] + k]);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn fixture_sidecar_points_and_chunk_rows() {
+    let store = Hdf5Store::open(&fixture()).unwrap();
+    let exp: Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("testdata/stores/fake_v2.expected.json")).unwrap(),
+    )
+    .unwrap();
+    let m = store.meta();
+    assert_eq!(m.format_version, exp["format_version"].as_u64().unwrap() as u32);
+    assert_eq!(m.levels.len(), exp["levels"].as_u64().unwrap() as usize);
+    for (l, s) in exp["level_shapes"].as_array().unwrap().iter().enumerate() {
+        let s: Vec<usize> =
+            s.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+        assert_eq!(store.level_shape(l as u8).to_vec(), s);
+        assert_eq!(m.levels[l].shape.to_vec(), s);
+    }
+    let comp = store.read_frame(0, 0).unwrap().buf.companding().unwrap();
+    assert_eq!(comp.vref, exp["vref"].as_f64().unwrap());
+    assert_eq!(comp.vclip, exp["vclip"].as_f64().unwrap());
+
+    let points = exp["points"].as_array().unwrap();
+    assert_eq!(points.len(), 12);
+    for p in points {
+        let ds = p["dataset"].as_str().unwrap();
+        let idx: Vec<usize> =
+            p["index"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+        let frame = p["frame"].as_u64().map(|f| f as usize);
+        let t = if ds == paths::peak(Field::Mag) {
+            store.read_static(StaticField::PeakMag, 0).unwrap()
+        } else if ds == paths::surface_peak(Field::Mag) {
+            store.read_surface_peak().unwrap()
+        } else if let Some(l) = (0..2u8).find(|&l| ds == paths::volume(l.into(), Field::Mag)) {
+            store.read_frame(l, frame.unwrap()).unwrap()
+        } else if let Some(l) = (0..2u8).find(|&l| ds == paths::surface(l.into(), Field::Mag)) {
+            store.read_surface(frame.unwrap(), l).unwrap()
+        } else {
+            panic!("unexpected dataset {ds}");
+        };
+        let ijk = [idx[0], idx[1], idx.get(2).copied().unwrap_or(0)];
+        let [_, nj, nk] = t.dims;
+        let code = codes(&t)[(ijk[0] * nj + ijk[1]) * nk + ijk[2]];
+        assert_eq!(u64::from(code), p["code"].as_u64().unwrap(), "{p}");
+        let value = t.buf.companding().unwrap().decode_f64(code);
+        let want = p["value_m_s"].as_f64().unwrap();
+        assert!((value - want).abs() <= 1e-12 * want.abs(), "{p}: {value}");
+    }
+
+    let rows = exp["chunk_rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for r in rows {
+        let ds = r["dataset"].as_str().unwrap();
+        let frame = r["frame"].as_u64().unwrap() as usize;
+        let level = (0..2u8).find(|&l| ds == paths::volume(l.into(), Field::Mag)).unwrap();
+        let chunk: Vec<usize> = r["chunks"][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_u64().unwrap() as usize)
+            .collect();
+        let (grid, cshape) = store.chunk_layout(level).unwrap();
+        assert_eq!(cshape.to_vec(), chunk[1..].to_vec());
+        for row in r["rows"].as_array().unwrap() {
+            let c: Vec<usize> = row["chunk"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_u64().unwrap() as usize)
+                .collect();
+            assert_eq!(c[0], frame);
+            let lin = (c[1] * grid[1] + c[2]) * grid[2] + c[3];
+            let got = store.chunk_table_row(ds, frame, lin).unwrap();
+            assert_eq!(got, [row["offset"].as_u64().unwrap(), row["size"].as_u64().unwrap()]);
+        }
+    }
+}
+
+#[test]
+fn fixture_meta() {
+    let store = Hdf5Store::open(&fixture()).unwrap();
+    let m = store.meta();
+    assert_eq!(m.frame_times_s.len(), 60);
+    assert_eq!(m.grid.shape, [40, 36, 20]);
+    assert_eq!(m.grid.h_m, [200.0; 3]);
+    assert_eq!(m.levels[1].factors, [2, 2, 1]);
+    assert_eq!(m.georef.azimuth_deg, 30.0);
+    assert!(!m.curvilinear);
+    assert!(m.stats.contains_key(&svs_schema::keys::stats("mag", "p99.9")));
+    assert!(m.vs_range_m_s.is_some() && m.vp_max_m_s.is_some());
+    assert!(!m.display.vmax.is_empty());
+    let info = svs_store::scene_info(&store);
+    assert_eq!(info.fingerprint.ssi_header_sha256, m.ssi_header_sha256);
+    assert_eq!(info.fingerprint.shape, [40, 36, 20]);
+    assert_eq!(info.fingerprint.nt, 60);
+    let r = info.rupture.unwrap();
+    assert_eq!(r.segments.len(), 2);
+    assert_eq!(r.hypocentre_segment, "alpha");
+    for l in 0..2u8 {
+        let c = store.decode_cost(l);
+        assert_eq!(c.values_per_frame, store.level_shape(l).iter().product::<usize>() as u64);
+        assert!(c.seconds_per_frame.unwrap() > 0.0);
+    }
+    assert!(store.check(true).unwrap().is_empty(), "{:?}", store.check(true));
+}
+
+#[test]
+fn fixture_errors() {
+    let store = Hdf5Store::open(&fixture()).unwrap();
+    let oor = |r: svs_store::Result<TexFrame>| matches!(r, Err(StoreError::OutOfRange(_)));
+    assert!(oor(store.read_frame(2, 0)));
+    assert!(oor(store.read_frame(0, 60)));
+    assert!(oor(store.read_plane(Axis::Y, 36, 0, 0)));
+    assert!(oor(store.read_plane(Axis::Y, 18, 0, 1)));
+    assert!(oor(store.read_surface(60, 0)));
+    assert!(oor(store.read_surface(0, 2)));
+    assert!(oor(store.read_static(StaticField::Vs, 2)));
+    assert!(matches!(store.read_static(StaticField::Mask, 0), Err(StoreError::Absent(_))));
+    assert_eq!(store.level_shape(9), [0; 3]);
+}
+
+/// Every plane, surface, peak plane and Vs plane the Python script wrote.
+fn compare_with_python(store: &Hdf5Store, py: &Value) {
+    let m = store.meta();
+    for (l, s) in py["levels"].as_array().unwrap().iter().enumerate() {
+        let s: Vec<usize> =
+            s.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+        assert_eq!(store.level_shape(l as u8).to_vec(), s);
+    }
+    let mut axes = BTreeSet::new();
+    for p in py["planes"].as_array().unwrap() {
+        let (l, a) = (p["level"].as_u64().unwrap() as u8, p["axis"].as_u64().unwrap());
+        let (index, frame) =
+            (p["index"].as_u64().unwrap() as usize, p["frame"].as_u64().unwrap() as usize);
+        let t = store.read_plane(axis_of(a), index, frame, l).unwrap();
+        let mut dims = store.level_shape(l);
+        dims[a as usize] = 1;
+        assert_eq!(t.dims, dims);
+        assert!(
+            codes(&t) == u8s(&p["codes"]).as_slice(),
+            "plane L{l} axis {a} index {index} frame {frame}"
+        );
+        axes.insert((l, a));
+    }
+    assert_eq!(axes.len(), 3 * m.levels.len(), "all axes at all levels");
+    for s in py["surfaces"].as_array().unwrap() {
+        let (l, frame) =
+            (s["level"].as_u64().unwrap() as u8, s["frame"].as_u64().unwrap() as usize);
+        let t = store.read_surface(frame, l).unwrap();
+        let sh = store.level_shape(l);
+        assert_eq!(t.dims, [sh[0], sh[1], 1]);
+        assert!(codes(&t) == u8s(&s["codes"]).as_slice(), "surface L{l} frame {frame}");
+    }
+    let peak = store.read_static(StaticField::PeakMag, 0).unwrap();
+    assert_eq!(peak.dims, m.grid.shape);
+    for p in py["peak_planes"].as_array().unwrap() {
+        let (a, index) =
+            (p["axis"].as_u64().unwrap() as usize, p["index"].as_u64().unwrap() as usize);
+        assert!(
+            slice_plane(codes(&peak), peak.dims, a, index) == u8s(&p["codes"]),
+            "peak axis {a} {index}"
+        );
+    }
+    for l in 1..m.levels.len() as u8 {
+        let p = store.read_static(StaticField::PeakMag, l).unwrap();
+        assert_eq!(p.dims, m.levels[usize::from(l)].shape);
+    }
+    match &py["material"] {
+        Value::Null => {
+            assert!(matches!(store.read_static(StaticField::Vs, 0), Err(StoreError::Absent(_))));
+            assert!(m.vs_range_m_s.is_none());
+        }
+        mat => {
+            for p in mat.as_array().unwrap() {
+                let (l, a) =
+                    (p["level"].as_u64().unwrap() as u8, p["axis"].as_u64().unwrap() as usize);
+                let index = p["index"].as_u64().unwrap() as usize;
+                let t = store.read_static(StaticField::Vs, l).unwrap();
+                assert_eq!(t.dims, m.levels[usize::from(l)].shape);
+                let TexBuf::F16(v) = &t.buf else { panic!("Vs is f16") };
+                let bits: Vec<u64> = slice_plane(v, t.dims, a, index)
+                    .iter()
+                    .map(|h| u64::from(h.to_bits()))
+                    .collect();
+                let want: Vec<u64> =
+                    p["f16_bits"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+                assert!(bits == want, "Vs L{l} axis {a}");
+            }
+        }
+    }
+    compare_rupture(store, &py["rupture"]);
+    compare_decoded(store, py);
+}
+
+/// Physical values of `read_plane` equal Python `ViewStore.read` (f32), which checks the
+/// store's (possibly non-integer, §30.3) `decades`.
+fn compare_decoded(store: &Hdf5Store, py: &Value) {
+    let Some(entries) = py["decoded"].as_array() else { return };
+    assert!(!entries.is_empty());
+    for p in entries {
+        let (l, a) = (p["level"].as_u64().unwrap() as u8, p["axis"].as_u64().unwrap());
+        let (index, frame) =
+            (p["index"].as_u64().unwrap() as usize, p["frame"].as_u64().unwrap() as usize);
+        let t = store.read_plane(axis_of(a), index, frame, l).unwrap();
+        let want = f64s(&p["values"]);
+        assert_eq!(t.buf.len(), want.len());
+        let mut nonzero = 0;
+        for (n, w) in want.iter().enumerate() {
+            let (got, w) = (t.buf.value(n), *w as f32);
+            let ulps = (got.to_bits() as i64).abs_diff(w.to_bits() as i64);
+            assert!(ulps <= 1, "L{l} axis {a} index {index} value {n}: {got:e} vs {w:e}");
+            nonzero += usize::from(w > 0.0);
+        }
+        assert!(nonzero > 0, "L{l} axis {a}: all values below the floor");
+    }
+}
+
+fn compare_rupture(store: &Hdf5Store, py: &Value) {
+    let Some(r) = store.rupture() else {
+        assert!(py.is_null());
+        return;
+    };
+    assert_eq!(r.slip_time_s, f64s(&py["slip_time_s"]));
+    assert_eq!(r.slip_max_m, py["slip_max_m"].as_f64().unwrap());
+    assert_eq!(r.hypocentre_km.to_vec(), f64s(&py["hypocentre_km"]));
+    assert_eq!(r.moment_time_s, f64s(&py["moment_time_s"]));
+    let curves = py["moment_rate"].as_object().unwrap();
+    assert_eq!(r.moment_rate.len(), curves.len());
+    for (curve, v) in &r.moment_rate {
+        assert_eq!(v, &f64s(&curves[&curve.to_string()]), "{curve}");
+    }
+    assert_eq!(r.m0_generator_nm, py["m0_nm"]["generator"].as_f64().unwrap());
+    match py["m0_nm"].get("sw4") {
+        Some(v) => assert_eq!(r.m0_sw4_nm, v.as_f64().unwrap()),
+        None => assert!(!r.m0_sw4_nm.is_finite()),
+    }
+    let segs = py["segments"].as_array().unwrap();
+    assert_eq!(r.segments.len(), segs.len());
+    let f32s = |v: &Value| -> Vec<f32> { f64s(v).into_iter().map(|x| x as f32).collect() };
+    let u32s = |v: &Value| -> Vec<u32> {
+        v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect()
+    };
+    for (s, p) in r.segments.iter().zip(segs) {
+        assert_eq!(s.name, p["name"].as_str().unwrap(), "segment order");
+        assert_eq!(s.quad_vertices_km.concat(), f32s(&p["quad_vertices_km"]));
+        assert_eq!(s.triangles.concat(), u32s(&p["triangles"]));
+        assert_eq!(s.cell_ij.concat(), u32s(&p["cell_ij"]));
+        assert_eq!(s.slip_m, f32s(&p["slip_m"]));
+        assert_eq!(s.final_slip_m, f32s(&p["final_slip_m"]));
+        assert_eq!(s.onset_s, f32s(&p["onset_s"]));
+        let iso = &s.isochrones;
+        assert_eq!(iso.level_s, f64s(&p["isochrone_level_s"]));
+        assert_eq!(iso.polylines.concat(), f32s(&p["isochrone_polylines"]));
+        let lengths: Vec<u32> = iso.offsets.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(lengths, u32s(&p["isochrone_lengths"]));
+    }
+}
+
+#[test]
+fn fixture_equals_python_reader() {
+    let store = Hdf5Store::open(&fixture()).unwrap();
+    compare_with_python(&store, fixture_py());
+}
+
+#[test]
+fn local_store_equals_python_reader() {
+    let Some(path) = scratch("local.svs.h5") else { return };
+    let store = Hdf5Store::open(&path).unwrap();
+    let py = python(&path, "0,125,249", "local");
+    assert!(!py["material"].is_null(), "the local store has material");
+    compare_with_python(&store, &py);
+}
+
+#[test]
+fn rch_store_equals_python_reader() {
+    let Some(path) = scratch("rch.svs.h5") else { return };
+    let store = Hdf5Store::open(&path).unwrap();
+    let m = store.meta();
+    assert_eq!(m.levels.len(), 2);
+    assert!(m.curvilinear);
+    assert_eq!((m.time_stride, m.time_aggregate.as_str()), (1, "none"));
+    let py = python(&path, "150", "rch");
+    let decades = py["decades"].as_f64().unwrap();
+    assert!(decades.fract() != 0.0, "RCH decades {decades} should be non-integer (§30.3)");
+    assert!(!py["material"].is_null(), "the RCH store has material");
+    assert!(m.vs_range_m_s.is_some());
+    compare_with_python(&store, &py);
+    assert!(store.check(false).unwrap().is_empty());
+}
+
+#[test]
+fn rch_small_is_an_envelope() {
+    let Some(path) = scratch("rch_small.svs.h5") else { return };
+    let store = Hdf5Store::open(&path).unwrap();
+    let m = store.meta();
+    assert_eq!(m.time_aggregate, "max");
+    assert!(m.time_stride > 1);
+    assert!(store.check(false).unwrap().is_empty());
+}
+
+/// `read_plane` touches exactly the chunks the plane intersects; `read_frame` all of a
+/// frame's; `read_surface` none of the volume's.
+fn culling(store: &Hdf5Store) {
+    store.log_chunks(true);
+    for level in 0..store.meta().levels.len() as u8 {
+        let (grid, chunk) = store.chunk_layout(level).unwrap();
+        let shape = store.level_shape(level);
+        let vpath = paths::volume(level.into(), Field::Mag);
+        for axis in [Axis::X, Axis::Y, Axis::Z] {
+            let a = axis.index();
+            let mut indices = vec![0, shape[a] / 2, shape[a] - 1];
+            if shape[a] > chunk[a] {
+                indices.extend([chunk[a] - 1, chunk[a]]);
+            }
+            for index in indices {
+                store.take_chunk_log();
+                store.reset_io_stats();
+                store.read_plane(axis, index, 3, level).unwrap();
+                let got: BTreeSet<_> = store.take_chunk_log().into_iter().collect();
+                let mut want = BTreeSet::new();
+                for ci in 0..grid[0] {
+                    for cj in 0..grid[1] {
+                        for ck in 0..grid[2] {
+                            if [ci, cj, ck][a] == index / chunk[a] {
+                                want.insert((vpath.clone(), 3, (ci * grid[1] + cj) * grid[2] + ck));
+                            }
+                        }
+                    }
+                }
+                assert_eq!(got, want, "L{level} {axis:?} {index}");
+                let stats = store.io_stats();
+                assert_eq!(stats.chunks as usize, want.len());
+                assert_eq!(stats.values as usize, want.len() * chunk.iter().product::<usize>());
+            }
+        }
+        store.take_chunk_log();
+        store.read_frame(level, 4).unwrap();
+        let got = store.take_chunk_log();
+        assert_eq!(got.len(), grid.iter().product::<usize>());
+        assert!(got.iter().all(|(p, f, _)| *p == vpath && *f == 4));
+        store.read_surface(4, level).unwrap();
+        assert!(
+            store
+                .take_chunk_log()
+                .iter()
+                .all(|(p, _, _)| *p == paths::surface(level.into(), Field::Mag))
+        );
+    }
+    store.log_chunks(false);
+}
+
+#[test]
+fn culling_local() {
+    let Some(path) = scratch("local.svs.h5") else { return };
+    let store = Hdf5Store::open(&path).unwrap();
+    assert_eq!(store.chunk_layout(0).unwrap().0, [3, 3, 3]);
+    culling(&store);
+}
+
+#[test]
+fn culling_rch() {
+    let Some(path) = scratch("rch.svs.h5") else { return };
+    culling(&Hdf5Store::open(&path).unwrap());
+}
+
+#[test]
+fn culling_fixture() {
+    culling(&Hdf5Store::open(&fixture()).unwrap());
+}
+
+// --- corrupted copies ------------------------------------------------------------------
+
+fn copy_fixture(tag: &str) -> PathBuf {
+    let p = tmp_dir(tag).join("store.svs.h5");
+    std::fs::copy(fixture(), &p).unwrap();
+    p
+}
+
+fn table_path(ds: &str) -> String {
+    // The chunk-table prefix as the format documents it (`format.CHUNK_TABLE_PREFIX`).
+    format!("/index{ds}")
+}
+
+fn open_err(p: &Path) -> StoreError {
+    match Hdf5Store::open(p) {
+        Ok(_) => panic!("{} opened", p.display()),
+        Err(e) => e,
+    }
+}
+
+#[test]
+fn corrupt_truncated() {
+    let p = copy_fixture("trunc");
+    let len = std::fs::metadata(&p).unwrap().len();
+    for cut in [len / 2, len - 100, 1000] {
+        std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(cut).unwrap();
+        let e = open_err(&p);
+        assert!(
+            matches!(e, StoreError::Hdf5(_) | StoreError::Invalid(_) | StoreError::Io { .. }),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn corrupt_missing_chunk_table() {
+    let p = copy_fixture("notable");
+    hdf5::File::open_rw(&p).unwrap().unlink(&table_path(&paths::volume(1, Field::Mag))).unwrap();
+    let e = open_err(&p);
+    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("missing chunk table")), "{e}");
+}
+
+#[test]
+fn corrupt_row_out_of_bounds() {
+    let p = copy_fixture("oob");
+    let len = std::fs::metadata(&p).unwrap().len();
+    {
+        let f = hdf5::File::open_rw(&p).unwrap();
+        let ds = f.dataset(&table_path(&paths::volume(0, Field::Mag))).unwrap();
+        let mut t = ds.read_raw::<u64>().unwrap();
+        t[2 * 7] = len - 10; // frame 7: offset near the end, size runs past it
+        ds.write_raw(&t).unwrap();
+    }
+    let e = open_err(&p);
+    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("outside the file")), "{e}");
+}
+
+#[test]
+fn corrupt_unknown_codec() {
+    let p = copy_fixture("codec");
+    {
+        let f = hdf5::File::open_rw(&p).unwrap();
+        let ds = f.dataset(&paths::volume(0, Field::Mag)).unwrap();
+        ds.delete_attr("codec").unwrap();
+        let v: hdf5::types::VarLenUnicode = "lz4".parse().unwrap();
+        ds.new_attr::<hdf5::types::VarLenUnicode>()
+            .create("codec")
+            .unwrap()
+            .write_scalar(&v)
+            .unwrap();
+    }
+    let e = open_err(&p);
+    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("unknown codec")), "{e}");
+}
+
+#[test]
+fn corrupt_wrong_dtype() {
+    let p = copy_fixture("dtype");
+    {
+        let f = hdf5::File::open_rw(&p).unwrap();
+        let path = table_path(&paths::surface(0, Field::Mag));
+        let shape = f.dataset(&path).unwrap().shape();
+        f.unlink(&path).unwrap();
+        let ds = f.new_dataset::<f64>().shape(shape.clone()).create(path.as_str()).unwrap();
+        ds.write_raw(&vec![0.0f64; shape.iter().product()]).unwrap();
+    }
+    let e = open_err(&p);
+    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("dtype")), "{e}");
+}
+
+#[test]
+fn corrupt_format_version() {
+    let p = copy_fixture("version");
+    {
+        let f = hdf5::File::open_rw(&p).unwrap();
+        f.delete_attr("format_version").unwrap();
+        f.new_attr::<i64>().create("format_version").unwrap().write_scalar(&1i64).unwrap();
+    }
+    let e = open_err(&p);
+    assert!(matches!(e, StoreError::UnsupportedVersion { found: 1, .. }), "{e}");
+}
+
+#[test]
+fn corrupt_chunk_bytes() {
+    let p = copy_fixture("bytes");
+    let [offset, size] =
+        Hdf5Store::open(&p).unwrap().chunk_table_row(&paths::volume(0, Field::Mag), 5, 0).unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.seek(SeekFrom::Start(offset)).unwrap();
+        f.write_all(&vec![0xA5; size as usize]).unwrap();
+    }
+    let store = Hdf5Store::open(&p).unwrap();
+    assert!(matches!(store.read_frame(0, 5), Err(StoreError::Decode(_))));
+    assert!(matches!(store.read_plane(Axis::Z, 3, 5, 0), Err(StoreError::Decode(_))));
+    assert!(store.read_frame(0, 6).is_ok());
+    let problems = store.check(true).unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+}
+
+#[test]
+fn plane_images() {
+    use svs_core::{ObliquePlane, PlaneSpec};
+    let store = Hdf5Store::open(&fixture()).unwrap();
+    let grid = store.meta().grid;
+    // Axis plane at level 0: (row, col) per the §3 table.
+    for (axis, index) in [(Axis::X, 7u32), (Axis::Y, 30), (Axis::Z, 4)] {
+        let img = svs_store::plane_image(&store, &PlaneSpec::Axis { axis, index }, 30, 0).unwrap();
+        let plane = store.read_plane(axis, index as usize, 30, 0).unwrap();
+        assert_eq!((img.rows, img.cols), grid.plane_shape(axis));
+        for row in 0..img.rows {
+            for col in 0..img.cols {
+                let mut node = grid.pixel_to_node(axis, index as usize, row, col).unwrap();
+                node[axis.index()] = 0;
+                assert_eq!(img.data[row * img.cols + col], plane.value_at(node));
+            }
+        }
+        assert_eq!(img.origin_km, grid.plane_pose(axis, index as usize).origin_km.to_array());
+    }
+    // Level 1 (factors 2, 2, 1): level-0 i = 7 maps to level node round((7 - 0.5) / 2) = 3.
+    let img = svs_store::plane_image(&store, &PlaneSpec::Axis { axis: Axis::X, index: 7 }, 30, 1)
+        .unwrap();
+    let plane = store.read_plane(Axis::X, 3, 30, 1).unwrap();
+    assert_eq!(img.data[0], plane.value_at([0, 0, store.level_shape(1)[2] - 1]));
+    assert_eq!(img.level, 1);
+    // A vertical oblique plane of strike 0 through node j = 18 is the N–S section j = 18.
+    let point_km = grid.node_world_km([20, 18, 10]).to_array();
+    let spec = PlaneSpec::Oblique(ObliquePlane { point_km, strike_deg: 0.0, dip_deg: 90.0 });
+    let ob = svs_store::plane_image(&store, &spec, 30, 0).unwrap();
+    let ns = svs_store::plane_image(&store, &PlaneSpec::Axis { axis: Axis::Y, index: 18 }, 30, 0)
+        .unwrap();
+    assert!(ob.rows.abs_diff(ns.rows) <= 1 && ob.cols.abs_diff(ns.cols) <= 1);
+    for row in 0..ob.rows.min(ns.rows) {
+        for col in 0..ob.cols.min(ns.cols) {
+            let (a, b) = (ob.data[row * ob.cols + col], ns.data[row * ns.cols + col]);
+            assert!((a - b).abs() <= 1e-5 * b.abs().max(1e-9), "({row}, {col}): {a} vs {b}");
+        }
+    }
+    // Outside the box (a plane far away) is NaN.
+    let far = PlaneSpec::Oblique(ObliquePlane {
+        point_km: [500.0, 500.0, 0.0],
+        strike_deg: 10.0,
+        dip_deg: 45.0,
+    });
+    assert!(svs_store::plane_image(&store, &far, 0, 1).unwrap().data.iter().all(|v| v.is_nan()));
+}
+
+/// WP-TOPO: a flat store has no relief; RCH's relief is read with its pyramid and the
+/// per-layer weight (1 at the surface, 0 at the flat bottom).
+#[test]
+fn topography_flat_fixture_and_rch() {
+    let flat = Hdf5Store::open(&fixture()).unwrap();
+    assert!(flat.topography().is_none());
+    let Some(path) = scratch("rch.svs.h5") else { return };
+    let store = Hdf5Store::open(&path).unwrap();
+    let t = store.topography().expect("RCH is curvilinear");
+    let [lo, hi] = t.elevation_range_m();
+    assert!((15.0..30.0).contains(&lo) && (2400.0..2700.0).contains(&hi), "{lo} {hi}");
+    assert_eq!(t.levels[0].shape, [401, 451]);
+    assert_eq!(t.levels[1].shape, [201, 226]);
+    assert!((t.layer_weight[0] - 1.0).abs() < 1e-4);
+    assert!(t.layer_weight[76].abs() < 1e-3);
+    let g = store.meta().grid;
+    let b = t.displace_km(g.node_world_km([200, 200, 76]));
+    assert!((b.z + 14.0).abs() < 0.01, "bottom at {b}");
+}
+
+/// WP-CTX2: `/context` against the sidecar's rows (places, every line kind, names).
+#[test]
+fn context_matches_the_sidecar() {
+    let store = Hdf5Store::open(&fixture()).unwrap();
+    let exp: Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("testdata/stores/fake_v2.expected.json")).unwrap(),
+    )
+    .unwrap();
+    let e = &exp["context"];
+    let ctx = store.context().expect("fixture has /context");
+    let places = e["places"].as_array().unwrap();
+    assert_eq!(ctx.places.len(), places.len());
+    for (p, q) in ctx.places.iter().zip(places) {
+        assert_eq!(p.name, q["name"].as_str().unwrap());
+        assert_eq!(p.kind.name(), q["kind"].as_str().unwrap());
+        assert_eq!(u64::from(p.rank), q["rank"].as_u64().unwrap());
+        assert_eq!(u64::from(p.source), q["source"].as_u64().unwrap());
+        assert_eq!(p.elevation_m, q["elevation_m"].as_f64().unwrap());
+        for c in 0..2 {
+            assert_eq!(p.xy_km[c], q["xy_km"][c].as_f64().unwrap());
+        }
+    }
+    let lines = e["lines"].as_object().unwrap();
+    for kind in svs_core::LineKind::ALL {
+        let got = ctx.lines_of(kind);
+        let want = lines.get(kind.name()).and_then(Value::as_array).cloned().unwrap_or_default();
+        assert_eq!(got.len(), want.len(), "{}", kind.name());
+        for (l, w) in got.iter().zip(&want) {
+            assert_eq!(l.name, w["name"].as_str().unwrap());
+            assert_eq!(l.closed, w["closed"].as_bool().unwrap());
+            assert_eq!(u64::from(l.source), w["source"].as_u64().unwrap());
+            let v = w["vertices_km"].as_array().unwrap();
+            assert_eq!(l.vertices_km.len(), v.len());
+            for (a, b) in l.vertices_km.iter().zip(v) {
+                assert_eq!(a[0], b[0].as_f64().unwrap());
+                assert_eq!(a[1], b[1].as_f64().unwrap());
+            }
+        }
+    }
+    let scene = svs_store::scene_info(&store);
+    let s = scene.context_summary.expect("summary");
+    assert_eq!((s.towns, s.stations), (2, 1));
+    assert_eq!(s.basin_names, ["Wanaka"]);
+    assert_eq!(s.attribution, ctx.attribution);
+    assert!(!ctx.attribution.is_empty());
+}
+
+/// WP-CTX2: malformed offsets and names are `StoreError::Context`.
+#[test]
+fn context_errors_are_typed() {
+    type Corrupt = fn(&hdf5::Dataset);
+    let cases: [(&str, &str, Corrupt); 3] = [
+        ("ctxoff", "/context/places/name_offsets", |ds| {
+            let mut v = ds.read_raw::<u32>().unwrap();
+            v[1] = v[2] + 1; // decreasing
+            ds.write_raw(&v).unwrap();
+        }),
+        ("ctxutf8", "/context/places/name_utf8", |ds| {
+            let mut v = ds.read_raw::<u8>().unwrap();
+            v[0] = 0xff;
+            ds.write_raw(&v).unwrap();
+        }),
+        ("ctxline", "/context/lines/lake/offsets", |ds| {
+            let mut v = ds.read_raw::<u32>().unwrap();
+            let n = v.len();
+            v[n - 1] += 7; // past the vertices
+            ds.write_raw(&v).unwrap();
+        }),
+    ];
+    for (tag, path, corrupt) in cases {
+        let p = copy_fixture(tag);
+        {
+            let f = hdf5::File::open_rw(&p).unwrap();
+            corrupt(&f.dataset(path).unwrap());
+        }
+        let e = open_err(&p);
+        assert!(matches!(e, StoreError::Context(_)), "{tag}: {e}");
+    }
+    // Without the group: no context, the store opens.
+    let p = copy_fixture("ctxnone");
+    hdf5::File::open_rw(&p).unwrap().unlink("/context").unwrap();
+    assert!(Hdf5Store::open(&p).unwrap().context().is_none());
+}
+
+/// WP-CTX2: the RCH store's context (skipped when absent).
+#[test]
+fn context_rch() {
+    let Some(path) = scratch("rch.svs.h5") else { return };
+    let s = svs_store::scene_info(&Hdf5Store::open(&path).unwrap()).context_summary.unwrap();
+    assert_eq!((s.towns, s.stations), (18, 4));
+    assert_eq!(s.lines.get("lake"), Some(&22));
+    assert_eq!(s.lines.get("river"), Some(&162));
+    assert_eq!(s.lines.get("basin"), Some(&9));
+    assert_eq!(s.basin_names, ["Wanaka", "Wakatipu"]);
+}

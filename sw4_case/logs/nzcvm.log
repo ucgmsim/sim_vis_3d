@@ -1,0 +1,95 @@
+2026-12-05 08:16:38,367 [INFO] MainThread | nzcvm.scripts.nzcvm_cli: Running with 6 threads.
+2026-12-05 08:16:38,419 [INFO] MainThread | nzcvm.grids.sw4: Geometry: {"type":"Polygon","coordinates":[[[172.33557865177312,-43.79453775778598],[172.98442065682528,-43.79454603854732],[172.98190850498082,-43.32453001702526],[172.3380907505973,-43.32453831615185],[172.33557865177312,-43.79453775778598]]]}
+2026-12-05 08:16:38,460 [INFO] MainThread | dask_progress: Beginning dask calculation with 22 tasks
+2026-12-05 08:16:38,461 [INFO] MainThread | dask_progress: Progress: 0% completed (0/22 tasks)
+2026-12-05 08:16:38,462 [INFO] MainThread | dask_progress: Progress: 5% completed (1/22 tasks)
+2026-12-05 08:16:38,464 [INFO] MainThread | dask_progress: Progress: 50% completed (11/22 tasks)
+2026-12-05 08:16:38,467 [INFO] MainThread | dask_progress: Progress: 55% completed (12/22 tasks)
+2026-12-05 08:16:38,524 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:16:38,531 [INFO] MainThread | dask_progress: Beginning dask calculation with 16 tasks
+2026-12-05 08:16:38,531 [INFO] MainThread | dask_progress: Progress: 0% completed (0/16 tasks)
+2026-12-05 08:16:38,532 [INFO] MainThread | dask_progress: Progress: 25% completed (4/16 tasks)
+2026-12-05 08:16:38,533 [INFO] MainThread | dask_progress: Progress: 50% completed (8/16 tasks)
+2026-12-05 08:16:38,533 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:16:40,107 [INFO] MainThread | nzcvm.layers.query: Loading 6 models (/home/jake/src/nzcvm/models/BanksPeninsula_GTL.zarr, /home/jake/src/nzcvm/models/CantMiocene.zarr, /home/jake/src/nzcvm/models/CantPaleogene.zarr, /home/jake/src/nzcvm/models/CantPliocene.zarr, /home/jake/src/nzcvm/models/CantQuatenary.zarr, /home/jake/src/nzcvm/models/ep2020.zarr) for querying
+2026-12-05 08:16:44,663 [INFO] MainThread | dask_progress: Beginning dask calculation with 17 tasks
+2026-12-05 08:16:44,663 [INFO] MainThread | dask_progress: Progress: 0% completed (0/17 tasks)
+2026-12-05 08:16:44,665 [INFO] MainThread | dask_progress: Progress: 65% completed (11/17 tasks)
+2026-12-05 08:16:44,667 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:16:44,684 [INFO] MainThread | dask_progress: Beginning dask calculation with 141 tasks
+2026-12-05 08:16:44,686 [INFO] MainThread | dask_progress: Progress: 0% completed (0/141 tasks)
+2026-12-05 08:16:44,688 [INFO] MainThread | dask_progress: Progress: 5% completed (7/141 tasks)
+2026-12-05 08:16:44,689 [INFO] MainThread | dask_progress: Progress: 10% completed (14/141 tasks)
+2026-12-05 08:16:44,692 [INFO] MainThread | dask_progress: Progress: 15% completed (21/141 tasks)
+2026-12-05 08:16:44,692 [INFO] MainThread | dask_progress: Progress: 20% completed (28/141 tasks)
+2026-12-05 08:16:44,694 [INFO] MainThread | dask_progress: Progress: 25% completed (35/141 tasks)
+2026-12-05 08:16:44,695 [INFO] MainThread | dask_progress: Progress: 30% completed (42/141 tasks)
+2026-12-05 08:16:44,696 [INFO] MainThread | dask_progress: Progress: 35% completed (49/141 tasks)
+2026-12-05 08:16:44,697 [INFO] MainThread | dask_progress: Progress: 40% completed (56/141 tasks)
+2026-12-05 08:16:44,700 [INFO] MainThread | dask_progress: Progress: 45% completed (63/141 tasks)
+2026-12-05 08:16:44,701 [INFO] MainThread | dask_progress: Progress: 50% completed (70/141 tasks)
+2026-12-05 08:16:44,739 [INFO] MainThread | dask_progress: Progress: 55% completed (78/141 tasks)
+2026-12-05 08:16:44,809 [INFO] MainThread | dask_progress: Progress: 60% completed (84/141 tasks)
+2026-12-05 08:16:44,975 [INFO] MainThread | dask_progress: Progress: 65% completed (91/141 tasks)
+2026-12-05 08:16:46,484 [INFO] MainThread | dask_progress: Progress: 70% completed (99/141 tasks)
+2026-12-05 08:16:46,504 [INFO] MainThread | dask_progress: Progress: 80% completed (113/141 tasks)
+2026-12-05 08:17:31,004 [INFO] MainThread | dask_progress: Progress: 90% completed (127/141 tasks)
+2026-12-05 08:17:31,006 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:19:33,076 [INFO] MainThread | nzcvm.scripts.nzcvm_cli: Running with 6 threads.
+2026-12-05 08:19:33,134 [INFO] MainThread | nzcvm.grids.sw4: Geometry: {"type":"Polygon","coordinates":[[[172.33557865177312,-43.79453775778598],[172.98442065682528,-43.79454603854732],[172.98190850498082,-43.32453001702526],[172.3380907505973,-43.32453831615185],[172.33557865177312,-43.79453775778598]]]}
+2026-12-05 08:19:33,174 [INFO] MainThread | dask_progress: Beginning dask calculation with 22 tasks
+2026-12-05 08:19:33,175 [INFO] MainThread | dask_progress: Progress: 0% completed (0/22 tasks)
+2026-12-05 08:19:33,176 [INFO] MainThread | dask_progress: Progress: 5% completed (1/22 tasks)
+2026-12-05 08:19:33,178 [INFO] MainThread | dask_progress: Progress: 45% completed (10/22 tasks)
+2026-12-05 08:19:33,178 [INFO] MainThread | dask_progress: Progress: 50% completed (11/22 tasks)
+2026-12-05 08:19:33,179 [INFO] MainThread | dask_progress: Progress: 55% completed (12/22 tasks)
+2026-12-05 08:19:33,244 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:19:33,251 [INFO] MainThread | dask_progress: Beginning dask calculation with 16 tasks
+2026-12-05 08:19:33,251 [INFO] MainThread | dask_progress: Progress: 0% completed (0/16 tasks)
+2026-12-05 08:19:33,253 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:19:34,773 [INFO] MainThread | nzcvm.layers.query: Loading 6 models (/home/jake/src/nzcvm/models/BanksPeninsula_GTL.zarr, /home/jake/src/nzcvm/models/CantMiocene.zarr, /home/jake/src/nzcvm/models/CantPaleogene.zarr, /home/jake/src/nzcvm/models/CantPliocene.zarr, /home/jake/src/nzcvm/models/CantQuatenary.zarr, /home/jake/src/nzcvm/models/ep2020.zarr) for querying
+2026-12-05 08:19:39,554 [INFO] MainThread | dask_progress: Beginning dask calculation with 17 tasks
+2026-12-05 08:19:39,556 [INFO] MainThread | dask_progress: Progress: 35% completed (6/17 tasks)
+2026-12-05 08:19:39,557 [INFO] MainThread | dask_progress: Progress: 65% completed (11/17 tasks)
+2026-12-05 08:19:39,558 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:19:39,576 [INFO] MainThread | dask_progress: Beginning dask calculation with 141 tasks
+2026-12-05 08:19:39,578 [INFO] MainThread | dask_progress: Progress: 0% completed (0/141 tasks)
+2026-12-05 08:19:39,579 [INFO] MainThread | dask_progress: Progress: 5% completed (7/141 tasks)
+2026-12-05 08:19:39,581 [INFO] MainThread | dask_progress: Progress: 10% completed (14/141 tasks)
+2026-12-05 08:19:39,583 [INFO] MainThread | dask_progress: Progress: 15% completed (21/141 tasks)
+2026-12-05 08:19:39,584 [INFO] MainThread | dask_progress: Progress: 20% completed (28/141 tasks)
+2026-12-05 08:19:39,585 [INFO] MainThread | dask_progress: Progress: 25% completed (35/141 tasks)
+2026-12-05 08:19:39,586 [INFO] MainThread | dask_progress: Progress: 30% completed (42/141 tasks)
+2026-12-05 08:19:39,588 [INFO] MainThread | dask_progress: Progress: 35% completed (49/141 tasks)
+2026-12-05 08:19:39,589 [INFO] MainThread | dask_progress: Progress: 40% completed (56/141 tasks)
+2026-12-05 08:19:39,618 [INFO] MainThread | dask_progress: Progress: 45% completed (63/141 tasks)
+2026-12-05 08:19:39,629 [INFO] MainThread | dask_progress: Progress: 50% completed (70/141 tasks)
+2026-12-05 08:19:39,639 [INFO] MainThread | dask_progress: Progress: 55% completed (77/141 tasks)
+2026-12-05 08:19:39,683 [INFO] MainThread | dask_progress: Progress: 60% completed (84/141 tasks)
+2026-12-05 08:19:39,968 [INFO] MainThread | dask_progress: Progress: 65% completed (91/141 tasks)
+2026-12-05 08:19:41,687 [INFO] MainThread | dask_progress: Progress: 70% completed (99/141 tasks)
+2026-12-05 08:19:41,703 [INFO] MainThread | dask_progress: Progress: 75% completed (106/141 tasks)
+2026-12-05 08:19:41,802 [INFO] MainThread | dask_progress: Progress: 80% completed (113/141 tasks)
+2026-12-05 08:20:19,603 [INFO] MainThread | dask_progress: Progress: 90% completed (127/141 tasks)
+2026-12-05 08:20:19,604 [INFO] MainThread | dask_progress: Progress: 95% completed (134/141 tasks)
+2026-12-05 08:20:19,604 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:24:12,277 [INFO] MainThread | nzcvm.scripts.nzcvm_cli: Running with 6 threads.
+2026-12-05 08:24:12,325 [INFO] MainThread | nzcvm.grids.sw4: Geometry: {"type":"Polygon","coordinates":[[[172.3854625507931,-43.758654540657254],[172.93453674652423,-43.75866047926837],[172.9327356020346,-43.36067685402919],[172.38726366444746,-43.36068280280609],[172.3854625507931,-43.758654540657254]]]}
+2026-12-05 08:24:12,367 [INFO] MainThread | dask_progress: Beginning dask calculation with 7 tasks
+2026-12-05 08:24:12,367 [INFO] MainThread | dask_progress: Progress: 0% completed (0/7 tasks)
+2026-12-05 08:24:12,406 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:24:12,412 [INFO] MainThread | dask_progress: Beginning dask calculation with 5 tasks
+2026-12-05 08:24:12,413 [INFO] MainThread | dask_progress: Progress: 20% completed (1/5 tasks)
+2026-12-05 08:24:12,413 [INFO] MainThread | dask_progress: Progress: 40% completed (2/5 tasks)
+2026-12-05 08:24:12,413 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:24:13,905 [INFO] MainThread | nzcvm.layers.query: Loading 6 models (/home/jake/src/nzcvm/models/BanksPeninsula_GTL.zarr, /home/jake/src/nzcvm/models/CantMiocene.zarr, /home/jake/src/nzcvm/models/CantPaleogene.zarr, /home/jake/src/nzcvm/models/CantPliocene.zarr, /home/jake/src/nzcvm/models/CantQuatenary.zarr, /home/jake/src/nzcvm/models/ep2020.zarr) for querying
+2026-12-05 08:24:17,981 [INFO] MainThread | dask_progress: Beginning dask calculation with 6 tasks
+2026-12-05 08:24:17,981 [INFO] MainThread | dask_progress: Progress: 0% completed (0/6 tasks)
+2026-12-05 08:24:17,983 [INFO] MainThread | dask_progress: Progress: 50% completed (3/6 tasks)
+2026-12-05 08:24:17,983 [INFO] MainThread | dask_progress: Dask calculation completed.
+2026-12-05 08:24:17,999 [INFO] MainThread | dask_progress: Beginning dask calculation with 39 tasks
+2026-12-05 08:24:18,000 [INFO] MainThread | dask_progress: Progress: 0% completed (0/39 tasks)
+2026-12-05 08:24:18,001 [INFO] MainThread | dask_progress: Progress: 5% completed (2/39 tasks)
+2026-12-05 08:24:18,001 [INFO] MainThread | dask_progress: Progress: 10% completed (4/39 tasks)
+2026-12-05 08:24:18,002 [INFO] MainThread | dask_progress: Progress: 15% completed (6/39 tasks)
+2026-12-05 08:24:50,101 [INFO] MainThread | dask_progress: Dask calculation completed.

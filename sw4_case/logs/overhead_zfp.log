@@ -1,0 +1,422 @@
+START 2026-12-05T09:03:42+13:00
+----------------------------------------------------------------
+            sw4 version 3.0
+
+ This program comes with ABSOLUTELY NO WARRANTY; released under GPL.
+ This is free software, and you are welcome to redistribute     
+ it under certain conditions, see LICENSE.txt for more details  
+----------------------------------------------------------------
+  Compiled on: 261205
+  By user:     jake
+  Machine:     euler
+  Compiler:    /usr/bin/c++
+  3rd party include dir: NA, and library dir: NA
+----------------------------------------------------------------
+
+Input file: zfp.in
+Default Supergrid thickness has been tuned; width = 6.00000000e+03 meters
+Default Supergrid damping coefficient has been tuned; damping coefficient = 2.00000000e-02
+
+* Processing the grid command...
+* Setting nx to 221 to be consistent with h=2.00000000e+02
+* Setting ny to 221 to be consistent with h=2.00000000e+02
+* Setting nz to 101 to be consistent with h=2.00000000e+02
+cleanupRefinementLevels: topo_zmax = 0.00000000e+00
+ Cartesian refinement levels (z=):
+0.00000000e+00
+ Grid distributed on 8 processors 
+ Finest grid size    225 x 225
+ Processor array     2 x 4
+ Number of curvilinear grids = 0
+ Number of Cartesian grids = 1
+ Total number of grids = 1
+Extent of the computational domain xmax=4.40000000e+04 ymax=4.40000000e+04 zmax=2.00000000e+04
+Cartesian refinement levels after correction: 
+Grid=0 z-min=0.00000000e+00
+Corrected global_zmax = 2.00000000e+04
+
+Rank=0, Grid #0 (Cartesian), iInterior=[1,111], jInterior=[1,56], kInterior=[1,101]
+
+*** No topography command found in input file. Using z=0 as free surface boundary ***
+
+
+Global grid sizes (without ghost points)
+Grid         h        Nx        Ny        Nz       Points      Type
+   0       200       221       221       101      4932941     Cartesian
+Total number of grid points (without ghost points): 4.93294e+06
+
+Opened rupture file '../inputs/rupture/rupture_sw4.h5'
+Version = 2.0
+Number of segments in header block: 1
+Seg #1: elon=172.66, elat=-43.575, nstk=100, ndip=77, len=10.0182, wid=7.72365
+        stk=59.0367, dip=65, dtop=1, shyp=-2.00365, dhyp=5.40655
+Number of point sources in data block: 7700
+Read SRF-HDF5 takes 0.01 seconds
+Bcast SRF-HDF5 takes 0.00 seconds
+Read npts=7700, made 7700 point moment tensor sources, nu1=7700, nu2=0, nu3=0
+Create source takes 0.05 seconds
+Process rupture data, took 5.54558190e-02seconds.
+*** Using Sfile model.sfile in directory ../inputs
+MaterialSfile::read_sfile, time to read material file: 1.25503816e-01 seconds.
+SSI ouput will use 32-bit floating point values.
+SSI ouput will use ZFP accuracy=1.00000000e-04
+
+Read station input, took 1.42905000e-04seconds.
+
+   Execution time, reading input file 2.56999756e-01 seconds 
+Assuming a SERIAL file system.
+Detected at least one boundary with supergrid conditions
+----------------------------------------------------
+ Making Directory: ../output_overhead_zfp/
+		
+... Done!
+----------------------------------------------------
+Geographic and Cartesian coordinates of the corners of the computational grid:
+0: Lon= 1.723855e+02, Lat=-4.375865e+01, x=0.000000e+00, y=0.000000e+00
+1: Lon= 1.723873e+02, Lat=-4.336248e+01, x=4.400000e+04, y=-7.212009e-10
+2: Lon= 1.729303e+02, Lat=-4.336248e+01, x=4.400000e+04, y=4.400000e+04
+3: Lon= 1.729321e+02, Lat=-4.375866e+01, x=-1.532214e-10, y=4.400000e+04
+
+Considering all material blocks
+
+sfile command: outside = 0, material = 5128305
+
+       ----------- Material properties ranges ---------------
+       1.65698495e+03 kg/m^3 <=  Density <= 3.11553784e+03 kg/m^3
+       1.53436435e+03 m/s    <=  Vp      <= 7.19743847e+03 m/s
+       5.00000000e+02 m/s    <=  Vs      <= 4.08726098e+03 m/s
+       1.72999992e+00        <=  Vp/Vs   <= 4.00000000e+00
+       4.18598041e+08 Pa     <=  mu      <= 5.20472477e+10 Pa
+       2.94779376e+09 Pa     <=  lambda  <= 5.73000865e+10 Pa
+       Using attenuation 
+       2.50000000e+01        <=  Qs      <= 2.04363052e+02  
+       5.00000000e+01        <=  Qp      <= 4.08726104e+02  
+       ------------------------------------------------------
+
+***** PPW = minVs/h/maxFrequency ********
+g=0, h=2.000000e+02, minVs/h=2.5 (Cartesian)
+
+
+*** Attenuation parameters calculated for 3 mechanisms,
+      max freq=1.000000e+01 [Hz], min_freq=1.000000e-01 [Hz], velo_freq=5.000000e-01 [Hz]
+
+omega[0]=6.283185e-01 omega[1]=6.283185e+00 omega[2]=6.283185e+01 
+omc[0]=6.283185e-01 omc[1]=1.986918e+00 omc[2]=6.283185e+00 omc[3]=1.986918e+01 omc[4]=6.283185e+01 
+
+  Assigned material properties
+*** computing the time step ***
+TIME accuracy order=4 CFL=1.16900000e+00 prel. time step=2.49975770e-02
+  time step = 2.50000000e-02
+*** Initialized Images
+ Min source z-level: 1.045455e+03, max source z-level: 7.954545e+03
+
+   Execution time, start up phase 2.07682803e+00 seconds 
+
+----------------------------------------
+          Setup time summary (average)
+SBP+SG      BndryWind  InitPath  SetElastic  EvalResol  ViscoElastic  CheckPnt     DT     Image     SrcPrep
+9.322e-04  2.593e-05  4.091e-05  1.357e-01  3.446e-03  1.842e+00  4.675e-06  9.126e-02  4.787e-05  3.392e-03  
+Supergrid receiver check: all 9 receivers are in the interior.
+Running sw4 on 8 processors...
+Writing output to directory: ../output_overhead_zfp/
+
+***  Starting solve ***
+============================================================
+ Supergrid absorbing layer
+   width = 6000 m (30 grid points on the coarsest grid, h=200 m)
+   active faces: x=0 x=xmax y=0 y=ymax z=zmax(bottom)
+   longest absorbable period T_max = W / (0.430837 * Vs) at normal incidence:
+     3.40726 s in the fastest material (Vs = 4087.26 m/s) <- the binding case
+     27.8527 s in the slowest material (Vs = 500 m/s)
+   degraded by the angle of incidence theta (T_max * cos theta):
+     theta (deg):  0  30  45  60  75  85
+     T_max (s)  :  3.40726  2.95078  2.4093  1.70363  0.881864  0.296962
+   source band: step-like source time function (non-zero static offset), so there is no
+     finite longest period. Over the 5 s record, energy at periods longer than 3.40726 s is reflected by the layer rather than absorbed.
+============================================================
+============================================================
+ Running program on 8 MPI tasks using the following data: 
+
+ Start Time = 0 Goal Time = 5
+ Number of time steps = 200 dt: 0.025
+
+============================================================
+ Global boundary conditions 
+      x=0    supergrid
+      x=xMax supergrid
+      y=0    supergrid
+      y=yMax supergrid
+      z=topo free surface
+      z=zMax supergrid
+
+
+-----------------------------------------------------------------------
+  Total seismic moment (M0): 8.43399e+17 Nm 
+  Moment magnitude     (Mw): 5.88402
+  Number of moment sources 7700
+-----------------------------------------------------------------------
+  Initial data has been assigned
+
+Reporting SW4 internal flags and settings:
+m_testing=no, twilight=no, point_source=no, moment_test=no, energy_test=no, lamb_test=no, rayleigh_test=no
+m_use_supergrid=yes
+End report of internal flags and settings
+
+
+   Execution time, initial data phase 4.020e-01 seconds 
+
+  Begin time stepping...
+Time step       1  t =   2.5000000e-02  wallclock =       1.08 s  ETA = 00-00:03:35  max|U| = 1.66e+01
+SSI ouput chunk sizes:10  80  52  71  
+  Cumulative detailed timing after 50 steps:
+
+----------------------------------------
+          Execution time summary (average)
+Total      Div-stress Forcing    BC         SG         Comm.      MR       Img+T-Series Updates    ESSI
+6.017e+01  2.510e+01  1.091e+00  7.792e-01  1.190e+00  1.781e+01  5.367e-04  2.643e-01  1.333e+01  6.050e-01  
+Comm. split (average):   wait 6.578e+00   transfer 1.123e+01   (wait = pre-exchange load imbalance)
+
+          Per-rank spread over 8 ranks
+Phase        min        max        max@rank   max/mean
+Total        6.014e+01  6.023e+01  6          1.001e+00  
+Div-stress   2.422e+01  2.645e+01  0          1.054e+00  
+Forcing      6.800e-01  2.475e+00  2          2.269e+00  
+BC           7.431e-01  8.580e-01  7          1.101e+00  
+SG           9.640e-01  1.383e+00  4          1.163e+00  
+Comm.        1.680e+01  1.907e+01  6          1.071e+00  
+MR           3.411e-04  1.650e-03  1          3.075e+00  
+Img+T-Ser    1.930e-01  3.466e-01  7          1.311e+00  
+Updates      1.303e+01  1.366e+01  4          1.025e+00  
+ESSI         5.534e-01  6.439e-01  6          1.064e+00  
+Comm-wait    5.229e+00  8.165e+00  6          1.241e+00  
+Comm-xfer    1.064e+01  1.157e+01  0          1.030e+00  
+----------------------------------------
+
+Time step      51  t =   1.2750000e+00  wallclock =      61.68 s  ETA = 00-00:03:00  max|U| = 1.25e+01
+  Cumulative detailed timing after 100 steps:
+
+----------------------------------------
+          Execution time summary (average)
+Total      Div-stress Forcing    BC         SG         Comm.      MR       Img+T-Series Updates    ESSI
+  1.169e+02  4.944e+01  2.207e+00  1.537e+00  2.410e+00  3.285e+01  9.167e-04  5.506e-01  2.683e+01  1.102e+00
+Comm. split (average):   wait 1.042e+01   transfer 2.243e+01   (wait = pre-exchange load imbalance)
+
+          Per-rank spread over 8 ranks
+Phase        min        max        max@rank   max/mean
+Total        1.169e+02  1.169e+02  5          1.000e+00  
+Div-stress   4.777e+01  5.241e+01  0          1.060e+00  
+Forcing      1.360e+00  5.068e+00  2          2.296e+00  
+BC           1.470e+00  1.646e+00  0          1.071e+00  
+SG           1.922e+00  2.762e+00  7          1.146e+00  
+Comm.        3.072e+01  3.545e+01  6          1.079e+00  
+MR           6.890e-04  2.063e-03  1          2.251e+00  
+Img+T-Ser    4.034e-01  7.053e-01  7          1.281e+00  
+Updates      2.629e+01  2.753e+01  4          1.026e+00  
+ESSI         1.046e+00  1.175e+00  6          1.067e+00  
+Comm-wait    7.648e+00  1.374e+01  6          1.319e+00  
+Comm-xfer    2.156e+01  2.307e+01  0          1.028e+00  
+----------------------------------------
+
+Time step     101  t =   2.5250000e+00  wallclock =     118.06 s  ETA = 00-00:01:56  max|U| = 2.47e+00
+  Cumulative detailed timing after 150 steps:
+
+----------------------------------------
+          Execution time summary (average)
+Total      Div-stress Forcing    BC         SG         Comm.      MR       Img+T-Series Updates    ESSI
+  1.808e+02  7.678e+01  3.319e+00  2.342e+00  3.670e+00  5.138e+01  1.289e-03  8.232e-01  4.054e+01  1.971e+00
+Comm. split (average):   wait 1.746e+01   transfer 3.392e+01   (wait = pre-exchange load imbalance)
+
+          Per-rank spread over 8 ranks
+Phase        min        max        max@rank   max/mean
+Total        1.808e+02  1.808e+02  2          1.000e+00  
+Div-stress   7.435e+01  8.058e+01  0          1.050e+00  
+Forcing      2.012e+00  7.615e+00  2          2.294e+00  
+BC           2.251e+00  2.500e+00  7          1.068e+00  
+SG           2.924e+00  4.233e+00  7          1.153e+00  
+Comm.        4.897e+01  5.505e+01  6          1.071e+00  
+MR           1.036e-03  2.470e-03  1          1.916e+00  
+Img+T-Ser    6.157e-01  1.062e+00  7          1.290e+00  
+Updates      3.963e+01  4.150e+01  4          1.024e+00  
+ESSI         1.921e+00  2.042e+00  6          1.036e+00  
+Comm-wait    1.420e+01  2.196e+01  6          1.258e+00  
+Comm-xfer    3.254e+01  3.482e+01  0          1.027e+00  
+----------------------------------------
+
+Time step     151  t =   3.7750000e+00  wallclock =     181.93 s  ETA = 00-00:00:59  max|U| = 3.52e+00
+Time step     200  t =   5.0000000e+00  wallclock =     236.18 s  max|U| = 3.81e+00
+  Cumulative detailed timing after 200 steps:
+
+----------------------------------------
+          Execution time summary (average)
+Total      Div-stress Forcing    BC         SG         Comm.      MR       Img+T-Series Updates    ESSI
+  2.368e+02  1.008e+02  4.448e+00  3.087e+00  4.930e+00  6.504e+01  1.661e-03  1.127e+00  5.413e+01  3.204e+00
+Comm. split (average):   wait 1.997e+01   transfer 4.507e+01   (wait = pre-exchange load imbalance)
+
+          Per-rank spread over 8 ranks
+Phase        min        max        max@rank   max/mean
+Total        2.367e+02  2.368e+02  3          1.000e+00  
+Div-stress   9.755e+01  1.063e+02  0          1.054e+00  
+Forcing      2.690e+00  1.021e+01  2          2.296e+00  
+BC           2.952e+00  3.283e+00  7          1.064e+00  
+SG           3.891e+00  5.735e+00  7          1.163e+00  
+Comm.        6.152e+01  6.989e+01  6          1.074e+00  
+MR           1.371e-03  2.859e-03  1          1.721e+00  
+Img+T-Ser    8.308e-01  1.461e+00  7          1.297e+00  
+Updates      5.296e+01  5.542e+01  4          1.024e+00  
+ESSI         3.121e+00  3.308e+00  6          1.033e+00  
+Comm-wait    1.515e+01  2.581e+01  6          1.292e+00  
+Comm-xfer    4.333e+01  4.637e+01  0          1.029e+00  
+----------------------------------------
+
+  Time stepping finished...
+  ==> Max wallclock time to open/write ESSI hdf5 output is 3.308050e+00 seconds 
+
+   Execution time, time stepping phase 3 minutes 5.678676e+01 seconds 
+
+----------------------------------------
+          Execution time summary (average)
+Total      Div-stress Forcing    BC         SG         Comm.      MR       Img+T-Series Updates    ESSI
+  2.368e+02  1.008e+02  4.448e+00  3.087e+00  4.930e+00  6.504e+01  1.661e-03  1.127e+00  5.413e+01  3.204e+00
+Comm. split (average):   wait 1.997e+01   transfer 4.507e+01   (wait = pre-exchange load imbalance)
+
+          Per-rank spread over 8 ranks
+Phase        min        max        max@rank   max/mean
+Total        2.367e+02  2.368e+02  3          1.000e+00  
+Div-stress   9.755e+01  1.063e+02  0          1.054e+00  
+Forcing      2.690e+00  1.021e+01  2          2.296e+00  
+BC           2.952e+00  3.283e+00  7          1.064e+00  
+SG           3.891e+00  5.735e+00  7          1.163e+00  
+Comm.        6.152e+01  6.989e+01  6          1.074e+00  
+MR           1.371e-03  2.859e-03  1          1.721e+00  
+Img+T-Ser    8.308e-01  1.461e+00  7          1.297e+00  
+Updates      5.296e+01  5.542e+01  4          1.024e+00  
+ESSI         3.121e+00  3.308e+00  6          1.033e+00  
+Comm-wait    1.515e+01  2.581e+01  6          1.292e+00  
+Comm-xfer    4.333e+01  4.637e+01  0          1.029e+00  
+----------------------------------------
+
+  ==> Max wallclock time to write time-series data is 2.649185e-03 seconds.
+
+-------------------------------------------------------------------------------------------------
+  SW4 region timers: wall time in seconds over 8 ranks, min/avg/max over ranks
+  calls = per rank (max), imb = max/avg, %wall = avg / avg wall time (243.130 s)
+-------------------------------------------------------------------------------------------------
+Region                      calls  ranks         min         avg         max     imb    %wall
+parse_input                     1      8      0.2573      0.2573      0.2573    1.00      0.1
+setupRun                        1      8      2.0768      2.0769      2.0770    1.00      0.9
+solve                           1      8    240.7939    240.7941    240.7943    1.00     99.0
+  init                          1      8      1.7176      1.7222      1.7315    1.01      0.7
+  time_stepping                 1      8    236.7754    236.7846    236.7892    1.00     97.4
+    predictor                 200      8     78.4752     79.6623     81.4177    1.02     32.8
+      evalRHS                 200      8     47.5106     49.3143     52.1164    1.06     20.3
+        cartesian             200      8     47.5102     49.3135     52.1159    1.06     20.3
+          elastic             200      8     11.4854     11.8525     12.2174    1.03      4.9
+          attenuation         200      8     35.8589     37.4604     39.8981    1.07     15.4
+            mechanism_1       200      8     11.7033     11.9850     12.2979    1.03      4.9
+            mechanism_2       200      8     11.8603     12.2790     12.6556    1.03      5.1
+            mechanism_3       200      8     12.2944     13.1954     14.9437    1.13      5.4
+        curvilinear           200      8      0.0001      0.0002      0.0003    1.44      0.0
+      evalPredictor           200      8      1.5824      2.4244      2.8427    1.17      1.0
+      communicate             200      8      0.5486      0.6092      0.6571    1.08      0.3
+      bc_forcing              200      8      0.0447      0.0490      0.0574    1.17      0.0
+      memvar                  200      8     12.1216     12.3903     12.5852    1.02      5.1
+      enforceBC               200      8      0.7891      0.8916      1.0911    1.22      0.4
+      Force_tt                200      8      1.5250      2.6566      6.1506    2.32      1.1
+      enforceIC               200      8      0.0007      0.0008      0.0010    1.19      0.0
+        curvilinear_ic        200      8      0.0001      0.0002      0.0003    1.33      0.0
+    corrector                 200      8    150.0542    151.0876    152.3394    1.01     62.1
+      evalDpDmInTime          200      8      4.3548      4.6246      4.8184    1.04      1.9
+      memvar                  200      8     28.9583     30.2130     30.9822    1.03     12.4
+      evalRHS                 200      8     48.1708     49.7933     52.5220    1.05     20.5
+        cartesian             200      8     48.1700     49.7925     52.5213    1.05     20.5
+          elastic             200      8     11.8130     12.3505     13.0075    1.05      5.1
+          attenuation         200      8     35.7433     37.4415     40.0789    1.07     15.4
+            mechanism_1       200      8     11.5930     12.0026     12.3755    1.03      4.9
+            mechanism_2       200      8     11.7776     12.2801     12.7536    1.04      5.1
+            mechanism_3       200      8     12.3717     13.1578     14.9489    1.14      5.4
+        curvilinear           200      8      0.0002      0.0002      0.0002    1.27      0.0
+      evalCorrector           200      8      1.5500      1.7365      1.8883    1.09      0.7
+      supergrid               200      8      3.8910      4.9294      5.7344    1.16      2.0
+      communicate             200      8      0.5108      0.6037      0.7045    1.17      0.2
+      memvar_corrected        200      8     42.2735     43.8565     45.1857    1.03     18.0
+      enforceBC               200      8      0.8733      0.9516      1.0512    1.10      0.4
+      Force                   200      8      0.9816      1.7902      4.0587    2.27      0.7
+      enforceIC               200      8      0.0005      0.0006      0.0008    1.37      0.0
+        curvilinear_ic        200      8      0.0001      0.0001      0.0002    1.49      0.0
+    health_check              200      8      0.0359      0.0682      0.1079    1.58      0.0
+    output                    200      8      3.1218      3.2056      3.3099    1.03      1.3
+      images                  200      8      0.0001      0.0002      0.0003    1.61      0.0
+      essi                    200      8      3.1210      3.2041      3.3084    1.03      1.3
+      record_timeseries       200      8      0.0003      0.0006      0.0009    1.55      0.0
+      checkpoint              200      8      0.0001      0.0002      0.0002    1.44      0.0
+    post_step                 200      8      0.0003      0.0003      0.0003    1.13      0.0
+  finalize                      1      8      2.2859      2.2860      2.2860    1.00      0.9
+write_timeseries                1      8      0.0000      0.0012      0.0030    2.56      0.0
+-------------------------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------------------------------------
+  MPI communication per region, including sub-regions; time in seconds, min/avg/max over ranks
+  msgs and MB = sent per rank (avg), KB/msg = avg payload per message,
+  %reg = MPI share of the region's time; MPI time includes waiting for slower ranks
+--------------------------------------------------------------------------------------------------------------
+Region                        msgs         MB   KB/msg         min         avg         max     imb    %reg    %wall
+parse_input                  15434       3.52     0.23      0.0373      0.0390      0.0395    1.01    15.1      0.0
+setupRun                        48       1.91    41.17      0.0113      0.0895      0.1677    1.87     4.3      0.0
+solve                         9358     446.41    48.85     18.3521     23.2185     29.1783    1.26     9.6      9.5
+  init                        7708       2.25     0.30      0.4384      1.0489      1.3037    1.24    60.9      0.4
+  time_stepping               1646     444.16   276.32     16.9200     22.0102     27.7374    1.26     9.3      9.1
+    predictor                  700     222.06   324.84      7.8079     10.0116     12.8696    1.29    12.6      4.1
+      communicate              500     222.06   454.78      0.4753      0.5316      0.5776    1.09    87.3      0.2
+    corrector                  700     222.06   324.84      8.3636     11.0219     14.0804    1.28     7.3      4.5
+      communicate              500     222.06   454.78      0.4339      0.5280      0.6294    1.19    87.5      0.2
+    health_check                 5       0.00     0.02      0.0158      0.0375      0.0523    1.39    55.0      0.0
+    output                     237       0.04     0.17      0.3903      0.9178      1.5364    1.67    28.6      0.4
+      essi                     237       0.04     0.17      0.3903      0.9178      1.5364    1.67    28.6      0.4
+  finalize                       4       0.00     0.03      0.0391      0.1594      0.2543    1.59     7.0      0.1
+write_timeseries                 1       0.00     0.01      0.0000      0.0004      0.0030    7.55    33.6      0.0
+(outside any region)             1       0.00     0.21      0.0000      0.0001      0.0002    1.38     0.0      0.0
+--------------------------------------------------------------------------------------------------------------
+
+MPI function                 calls         MB   KB/msg         min         avg         max     imb            %wall
+MPI_Sendrecv                  1628     448.19   451.06      1.1302      1.2868      1.4742    1.15              0.5
+MPI_Irecv                       30       0.00     0.00      0.0000      0.0256      0.0432    1.69              0.0
+MPI_Waitall                     15       0.00     0.00      0.0000      0.0000      0.0000    1.45              0.0
+MPI_Barrier                    445       0.00     0.00     15.2730     20.1252     25.9878    1.29              8.3
+MPI_Bcast                      143       3.41    24.38      0.0407      0.0815      0.1428    1.75              0.0
+MPI_Reduce                       7       0.00     0.01      0.0000      0.0320      0.2554    7.99              0.0
+MPI_Allreduce                15463       0.21     0.01      0.5905      0.9478      1.2049    1.27              0.4
+MPI_Gather                       6       0.00     0.09      0.0001      0.0844      0.2256    2.67              0.0
+MPI_Allgather                 7715       0.03     0.00      0.0184      0.0206      0.0219    1.06              0.0
+MPI_Allgatherv                  45       0.00     0.09      0.2154      0.7437      1.4012    1.88              0.3
+total (avg per rank)         25497     451.84    18.63                 23.3475                                  9.6
+--------------------------------------------------------------------------------------------------------------
+
+  OpenMP table not available: this OpenMP runtime did not start the OMPT tool
+  (GCC's libgomp has no OMPT support; or OMP_TOOL=disabled is set).
+============================================================
+ program sw4 finished! 
+============================================================
+	Command being timed: "mpirun -np 8 -x OMP_NUM_THREADS=1 ../build/sw4/bin/sw4 zfp.in"
+	User time (seconds): 1790.10
+	System time (seconds): 10.93
+	Percent of CPU this job got: 736%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 4:04.66
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 1300396
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 93
+	Minor (reclaiming a frame) page faults: 1374866
+	Voluntary context switches: 8964
+	Involuntary context switches: 382768
+	Swaps: 0
+	File system inputs: 251584
+	File system outputs: 813256
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+END 2026-12-05T09:07:46+13:00 rc=0

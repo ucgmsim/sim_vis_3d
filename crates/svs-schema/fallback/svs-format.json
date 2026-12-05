@@ -1,0 +1,2301 @@
+{
+  "attr_types": {
+    "bool": "Boolean scalar. h5py writes numpy.bool_ as an HDF5 enum over int8 (FALSE = 0, TRUE = 1).",
+    "float": "Floating-point scalar, written as <f8.",
+    "float[N]": "1-D float array of exactly N elements (<f8).",
+    "int": "Integer scalar. h5py writes a Python int as <i8; readers accept any integer width.",
+    "int[N]": "1-D integer array of exactly N elements (<i8).",
+    "json": "A str attribute holding one JSON object.",
+    "str": "Variable-length UTF-8 string scalar (h5py's default for a Python str)."
+  },
+  "companding": {
+    "bits": 8,
+    "decades": 4,
+    "doc": "Turn magnitudes into 8-bit log codes (the one definition). With ``lo = log10(vref) - DECADES`` and ``span = DECADES + log10(vclip / vref)``, a value v has ``x = (log10 v - lo) / span`` and code ``q = 0`` if not ``x > 0`` (v at or below the floor ``vref 10^-DECADES``, zero, negative or NaN), else ``q = 1 + rint(min(x, 1) (2^BITS - 2))``: codes 1..255 span floor..vclip logarithmically, values above vclip (and +inf) get 255. ``rint`` rounds half to even. Arithmetic is binary64 (``log10`` from NumPy).",
+    "formula": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)",
+    "kind": "log",
+    "vclip_factor": 1.05,
+    "vref_percentile": 99.9
+  },
+  "conditions": {
+    "always": "Always present.",
+    "curvilinear": "Present if and only if the root attribute curvilinear is true.",
+    "material": "Present if and only if the /material group exists (prepare found the volimages).",
+    "material_vs": "Present if and only if /material/vs exists.",
+    "rupture": "Present if and only if the /rupture group exists (a fields file was given to prepare)."
+  },
+  "datasets": [
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "time",
+      "codec": "gzip",
+      "constant": "TIME_FRAME_S",
+      "doc": "Dataset ``(nt,)`` f64, s: time of stored frame n, (n x time_stride + 1) x dump_interval x solver_dt_s. There is no t = 0 frame.",
+      "dtype": "<f8",
+      "fields": {},
+      "shape": [
+        "nt"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nt"
+        }
+      ],
+      "template": "/time/frame_s",
+      "units": "s",
+      "units_values": null,
+      "when": "always"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODEC",
+          "constraint": {
+            "enum": "codecs"
+          },
+          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "fields": {},
+          "name": "codec",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_COMPANDING",
+          "constraint": {
+            "equals": "log"
+          },
+          "doc": "Coded-dataset attribute: `COMPANDING_LOG` (str).",
+          "fields": {},
+          "name": "companding",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_VREF",
+          "constraint": {
+            "exclusive_min": 0
+          },
+          "doc": "Coded-dataset attribute: companding vref (m/s, float).",
+          "fields": {},
+          "name": "vref",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "ATTR_VCLIP",
+          "constraint": null,
+          "doc": "Coded-dataset attribute: companding vclip (m/s, float).",
+          "fields": {},
+          "name": "vclip",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "ATTR_DECADES",
+          "constraint": {
+            "equals": 4
+          },
+          "doc": "Coded-dataset attribute: `DECADES` (int).",
+          "fields": {},
+          "name": "decades",
+          "required": true,
+          "type": "int",
+          "units": null
+        },
+        {
+          "constant": "ATTR_BITS",
+          "constraint": {
+            "equals": 8
+          },
+          "doc": "Coded-dataset attribute: `BITS` (int).",
+          "fields": {},
+          "name": "bits",
+          "required": true,
+          "type": "int",
+          "units": null
+        },
+        {
+          "constant": "ATTR_FORMULA",
+          "constraint": {
+            "equals": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)"
+          },
+          "doc": "Coded-dataset attribute: `COMPANDING_FORMULA` (str).",
+          "fields": {},
+          "name": "formula",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_PREDICTOR",
+          "constraint": {
+            "enum": "predictors"
+          },
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "fields": {},
+          "name": "predictor",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_FACTORS",
+          "constraint": {
+            "min": 1
+          },
+          "doc": "Coded-dataset attribute: cumulative per-axis factors (fi, fj, fk) of the dataset's level relative to level 0 (int[3]; fk = 1 for surfaces and peaks).",
+          "fields": {},
+          "name": "factors",
+          "required": true,
+          "type": "int[3]",
+          "units": null
+        }
+      ],
+      "class": "volume",
+      "codec": "zstd",
+      "constant": "VOLUME",
+      "doc": "Dataset ``(nt, ni_L, nj_L, nkv_L)`` u1, coded: the field at pyramid level L. ``/vol0`` may stop above the slab depth (preset ``small``: k extent ``level0_nk`` of `ATTR_LAYOUT`); levels L >= 1 always cover the full depth, built from the full-depth level 0.",
+      "dtype": "|u1",
+      "fields": {
+        "field": {
+          "enum": "fields",
+          "kind": "enum",
+          "required": "all"
+        },
+        "level": {
+          "kind": "range",
+          "start": 0,
+          "stop": "levels"
+        }
+      },
+      "shape": [
+        "nt",
+        "ni_L",
+        "nj_L",
+        "nkv_L"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nt"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni_L"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj_L"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nkv_L"
+        }
+      ],
+      "template": "/vol{level}/{field}",
+      "units": "m/s",
+      "units_values": null,
+      "when": "always"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODEC",
+          "constraint": {
+            "enum": "codecs"
+          },
+          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "fields": {},
+          "name": "codec",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_COMPANDING",
+          "constraint": {
+            "equals": "log"
+          },
+          "doc": "Coded-dataset attribute: `COMPANDING_LOG` (str).",
+          "fields": {},
+          "name": "companding",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_VREF",
+          "constraint": {
+            "exclusive_min": 0
+          },
+          "doc": "Coded-dataset attribute: companding vref (m/s, float).",
+          "fields": {},
+          "name": "vref",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "ATTR_VCLIP",
+          "constraint": null,
+          "doc": "Coded-dataset attribute: companding vclip (m/s, float).",
+          "fields": {},
+          "name": "vclip",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "ATTR_DECADES",
+          "constraint": {
+            "equals": 4
+          },
+          "doc": "Coded-dataset attribute: `DECADES` (int).",
+          "fields": {},
+          "name": "decades",
+          "required": true,
+          "type": "int",
+          "units": null
+        },
+        {
+          "constant": "ATTR_BITS",
+          "constraint": {
+            "equals": 8
+          },
+          "doc": "Coded-dataset attribute: `BITS` (int).",
+          "fields": {},
+          "name": "bits",
+          "required": true,
+          "type": "int",
+          "units": null
+        },
+        {
+          "constant": "ATTR_FORMULA",
+          "constraint": {
+            "equals": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)"
+          },
+          "doc": "Coded-dataset attribute: `COMPANDING_FORMULA` (str).",
+          "fields": {},
+          "name": "formula",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_PREDICTOR",
+          "constraint": {
+            "enum": "predictors"
+          },
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "fields": {},
+          "name": "predictor",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_FACTORS",
+          "constraint": {
+            "min": 1
+          },
+          "doc": "Coded-dataset attribute: cumulative per-axis factors (fi, fj, fk) of the dataset's level relative to level 0 (int[3]; fk = 1 for surfaces and peaks).",
+          "fields": {},
+          "name": "factors",
+          "required": true,
+          "type": "int[3]",
+          "units": null
+        }
+      ],
+      "class": "surface",
+      "codec": "zstd",
+      "constant": "SURFACE",
+      "doc": "Dataset ``(nt, ni_L, nj_L)`` u1, coded: the field on the free surface (k = 0) at pyramid level L, the 2D block mean with the level's (fi, fj).",
+      "dtype": "|u1",
+      "fields": {
+        "field": {
+          "enum": "fields",
+          "kind": "enum",
+          "required": "all"
+        },
+        "level": {
+          "kind": "range",
+          "start": 0,
+          "stop": "levels"
+        }
+      },
+      "shape": [
+        "nt",
+        "ni_L",
+        "nj_L"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nt"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni_L"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj_L"
+        }
+      ],
+      "template": "/surface{level}/{field}",
+      "units": "m/s",
+      "units_values": null,
+      "when": "always"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODEC",
+          "constraint": {
+            "enum": "codecs"
+          },
+          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "fields": {},
+          "name": "codec",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_COMPANDING",
+          "constraint": {
+            "equals": "log"
+          },
+          "doc": "Coded-dataset attribute: `COMPANDING_LOG` (str).",
+          "fields": {},
+          "name": "companding",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_VREF",
+          "constraint": {
+            "exclusive_min": 0
+          },
+          "doc": "Coded-dataset attribute: companding vref (m/s, float).",
+          "fields": {},
+          "name": "vref",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "ATTR_VCLIP",
+          "constraint": null,
+          "doc": "Coded-dataset attribute: companding vclip (m/s, float).",
+          "fields": {},
+          "name": "vclip",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "ATTR_DECADES",
+          "constraint": {
+            "equals": 4
+          },
+          "doc": "Coded-dataset attribute: `DECADES` (int).",
+          "fields": {},
+          "name": "decades",
+          "required": true,
+          "type": "int",
+          "units": null
+        },
+        {
+          "constant": "ATTR_BITS",
+          "constraint": {
+            "equals": 8
+          },
+          "doc": "Coded-dataset attribute: `BITS` (int).",
+          "fields": {},
+          "name": "bits",
+          "required": true,
+          "type": "int",
+          "units": null
+        },
+        {
+          "constant": "ATTR_FORMULA",
+          "constraint": {
+            "equals": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)"
+          },
+          "doc": "Coded-dataset attribute: `COMPANDING_FORMULA` (str).",
+          "fields": {},
+          "name": "formula",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_PREDICTOR",
+          "constraint": {
+            "enum": "predictors"
+          },
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "fields": {},
+          "name": "predictor",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_FACTORS",
+          "constraint": {
+            "min": 1
+          },
+          "doc": "Coded-dataset attribute: cumulative per-axis factors (fi, fj, fk) of the dataset's level relative to level 0 (int[3]; fk = 1 for surfaces and peaks).",
+          "fields": {},
+          "name": "factors",
+          "required": true,
+          "type": "int[3]",
+          "units": null
+        }
+      ],
+      "class": "peak",
+      "codec": "zstd",
+      "constant": "PEAK",
+      "doc": "Dataset ``(ni, nj, nk)`` u1, coded: per-node maximum over all SW4 frames of the field, level 0.",
+      "dtype": "|u1",
+      "fields": {
+        "field": {
+          "enum": "fields",
+          "kind": "enum",
+          "required": "all"
+        }
+      },
+      "shape": [
+        "ni",
+        "nj",
+        "nk"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nk"
+        }
+      ],
+      "template": "/peak/{field}",
+      "units": "m/s",
+      "units_values": null,
+      "when": "always"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_CODEC",
+          "constraint": {
+            "enum": "codecs"
+          },
+          "doc": "Coded-dataset attribute: the byte pipeline, `CODEC_KDIFF_ZSTD` or `CODEC_ZSTD` (str), so a later codec needs no format break.",
+          "fields": {},
+          "name": "codec",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_COMPANDING",
+          "constraint": {
+            "equals": "log"
+          },
+          "doc": "Coded-dataset attribute: `COMPANDING_LOG` (str).",
+          "fields": {},
+          "name": "companding",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_VREF",
+          "constraint": {
+            "exclusive_min": 0
+          },
+          "doc": "Coded-dataset attribute: companding vref (m/s, float).",
+          "fields": {},
+          "name": "vref",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "ATTR_VCLIP",
+          "constraint": null,
+          "doc": "Coded-dataset attribute: companding vclip (m/s, float).",
+          "fields": {},
+          "name": "vclip",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "ATTR_DECADES",
+          "constraint": {
+            "equals": 4
+          },
+          "doc": "Coded-dataset attribute: `DECADES` (int).",
+          "fields": {},
+          "name": "decades",
+          "required": true,
+          "type": "int",
+          "units": null
+        },
+        {
+          "constant": "ATTR_BITS",
+          "constraint": {
+            "equals": 8
+          },
+          "doc": "Coded-dataset attribute: `BITS` (int).",
+          "fields": {},
+          "name": "bits",
+          "required": true,
+          "type": "int",
+          "units": null
+        },
+        {
+          "constant": "ATTR_FORMULA",
+          "constraint": {
+            "equals": "lo = log10(vref) - decades; span = decades + log10(vclip / vref); x = (log10(v) - lo) / span; q = 0 if not (x > 0) else 1 + rint(min(x, 1) * (2^bits - 2)); v(q) = 0 if q == 0 else 10^(lo + (q - 1) / (2^bits - 2) * span)"
+          },
+          "doc": "Coded-dataset attribute: `COMPANDING_FORMULA` (str).",
+          "fields": {},
+          "name": "formula",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_PREDICTOR",
+          "constraint": {
+            "enum": "predictors"
+          },
+          "doc": "Coded-dataset attribute: `PREDICTOR_K_DIFFERENCE` or `PREDICTOR_NONE` (str).",
+          "fields": {},
+          "name": "predictor",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_FACTORS",
+          "constraint": {
+            "min": 1
+          },
+          "doc": "Coded-dataset attribute: cumulative per-axis factors (fi, fj, fk) of the dataset's level relative to level 0 (int[3]; fk = 1 for surfaces and peaks).",
+          "fields": {},
+          "name": "factors",
+          "required": true,
+          "type": "int[3]",
+          "units": null
+        }
+      ],
+      "class": "surface_peak",
+      "codec": "zstd",
+      "constant": "SURFACE_PEAK",
+      "doc": "Dataset ``(ni, nj)`` u1, coded: the same on the free surface.",
+      "dtype": "|u1",
+      "fields": {
+        "field": {
+          "enum": "fields",
+          "kind": "enum",
+          "required": "all"
+        }
+      },
+      "shape": [
+        "ni",
+        "nj"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj"
+        }
+      ],
+      "template": "/peak/surface_{field}",
+      "units": "m/s",
+      "units_values": null,
+      "when": "always"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "frame_max",
+      "codec": "gzip",
+      "constant": "FRAME_MAX",
+      "doc": "Dataset ``(nt,)`` f32, m/s: per stored frame, the maximum over level-0 nodes of the field.",
+      "dtype": "<f4",
+      "fields": {},
+      "shape": [
+        "nt"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nt"
+        }
+      ],
+      "template": "/stats/frame_max",
+      "units": "m/s",
+      "units_values": null,
+      "when": "always"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "p1",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "p99",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "min",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        },
+        {
+          "constant": null,
+          "constraint": null,
+          "doc": "Attributes of each `MATERIAL` dataset: 1st and 99th percentile, minimum and maximum over nodes (float, the dataset's unit).",
+          "fields": {},
+          "name": "max",
+          "required": true,
+          "type": "float",
+          "units": "{dataset}"
+        }
+      ],
+      "class": "material",
+      "codec": "gzip",
+      "constant": "MATERIAL",
+      "doc": "Dataset ``(ni, nj, nk)`` f32 gzip: a level-0 material property on the store's nodes (index space for a curvilinear run), with attributes `MATERIAL_ATTRS`.",
+      "dtype": "<f4",
+      "fields": {
+        "name": {
+          "enum": "material_names",
+          "kind": "enum",
+          "required": "all"
+        }
+      },
+      "shape": [
+        "ni",
+        "nj",
+        "nk"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nk"
+        }
+      ],
+      "template": "/material/{name}",
+      "units": "{name}",
+      "units_values": {
+        "rho": "kg/m^3",
+        "vp": "m/s",
+        "vs": "m/s"
+      },
+      "when": "material"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "material_level",
+      "codec": "gzip",
+      "constant": "MATERIAL_VS_LEVEL",
+      "doc": "Dataset ``(ni_L, nj_L, nk_L)`` f32 gzip, for 1 <= L < levels: the Vs pyramid with the wavefield's factors, the block mean of log10 Vs, stored as Vs (m/s).",
+      "dtype": "<f4",
+      "fields": {
+        "level": {
+          "kind": "range",
+          "start": 1,
+          "stop": "levels"
+        }
+      },
+      "shape": [
+        "ni_L",
+        "nj_L",
+        "nk_L"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni_L"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj_L"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nk_L"
+        }
+      ],
+      "template": "/material/vol{level}/vs",
+      "units": "m/s",
+      "units_values": null,
+      "when": "material_vs"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "grid",
+      "codec": "gzip",
+      "constant": "GRID_SURFACE_ELEVATION_M",
+      "doc": "Dataset ``(ni, nj)`` f32, m, curvilinear runs only: free-surface elevation, -z of the ``.ssi`` ``z coordinates`` at k = 0.",
+      "dtype": "<f4",
+      "fields": {},
+      "shape": [
+        "ni",
+        "nj"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "ni"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nj"
+        }
+      ],
+      "template": "/grid/surface_elevation_m",
+      "units": "m",
+      "units_values": null,
+      "when": "curvilinear"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "grid",
+      "codec": "gzip",
+      "constant": "GRID_LAYER_DEPTH_M",
+      "doc": "Dataset ``(nk,)`` f32, m, curvilinear runs only: mean over (i, j) of SW4 z (down) of each layer k.",
+      "dtype": "<f4",
+      "fields": {},
+      "shape": [
+        "nk"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nk"
+        }
+      ],
+      "template": "/grid/layer_depth_m",
+      "units": "m",
+      "units_values": null,
+      "when": "curvilinear"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "lut",
+      "codec": "gzip",
+      "constant": "LUT",
+      "doc": "Dataset `LUT_SHAPE` u8 gzip: an sRGB colour lookup table.",
+      "dtype": "|u1",
+      "fields": {
+        "name": {
+          "enum": "lut_names",
+          "kind": "enum",
+          "required": "all"
+        }
+      },
+      "shape": [
+        256,
+        3
+      ],
+      "shape_terms": [
+        {
+          "const": 256
+        },
+        {
+          "const": 3
+        }
+      ],
+      "template": "/display/lut/{name}",
+      "units": "1",
+      "units_values": null,
+      "when": "always"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture_segment",
+      "codec": "gzip",
+      "constant": "SEGMENT_QUAD_VERTICES_KM",
+      "doc": "Dataset ``(4 Nc, 3)`` f32, world km: 4 unshared corners per occupied cell (a, b), at the true nodes, in order (a, b), (a, b+1), (a+1, b+1), (a+1, b).",
+      "dtype": "<f4",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "4*Nc",
+        3
+      ],
+      "shape_terms": [
+        {
+          "factor": 4,
+          "offset": 0,
+          "symbol": "Nc"
+        },
+        {
+          "const": 3
+        }
+      ],
+      "template": "/rupture/segments/{segment}/quad_vertices_km",
+      "units": "km",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture_segment",
+      "codec": "gzip",
+      "constant": "SEGMENT_TRIANGLES",
+      "doc": "Dataset ``(2 Nc, 3)`` u4: vertex indices into `SEGMENT_QUAD_VERTICES_KM`.",
+      "dtype": "<u4",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "2*Nc",
+        3
+      ],
+      "shape_terms": [
+        {
+          "factor": 2,
+          "offset": 0,
+          "symbol": "Nc"
+        },
+        {
+          "const": 3
+        }
+      ],
+      "template": "/rupture/segments/{segment}/triangles",
+      "units": "1",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture_segment",
+      "codec": "gzip",
+      "constant": "SEGMENT_CELL_IJ",
+      "doc": "Dataset ``(Nc, 2)`` u4: (dip, strike) index of each occupied cell, in C order over (dip, strike).",
+      "dtype": "<u4",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "Nc",
+        2
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "Nc"
+        },
+        {
+          "const": 2
+        }
+      ],
+      "template": "/rupture/segments/{segment}/cell_ij",
+      "units": "1",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture_segment",
+      "codec": "gzip",
+      "constant": "SEGMENT_SLIP_M",
+      "doc": "Dataset ``(nr, Nc)`` f32, m: each cell's slip so far at each `RUPTURE_SLIP_TIME_S`.",
+      "dtype": "<f4",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "nr",
+        "Nc"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nr"
+        },
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "Nc"
+        }
+      ],
+      "template": "/rupture/segments/{segment}/slip_m",
+      "units": "m",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture_segment",
+      "codec": "gzip",
+      "constant": "SEGMENT_FINAL_SLIP_M",
+      "doc": "Dataset ``(Nc,)`` f32, m: each cell's final slip.",
+      "dtype": "<f4",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "Nc"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "Nc"
+        }
+      ],
+      "template": "/rupture/segments/{segment}/final_slip_m",
+      "units": "m",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture_segment",
+      "codec": "gzip",
+      "constant": "SEGMENT_ONSET_S",
+      "doc": "Dataset ``(Nc,)`` f32, s: each cell's rupture onset (= SW4 time).",
+      "dtype": "<f4",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "Nc"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "Nc"
+        }
+      ],
+      "template": "/rupture/segments/{segment}/onset_s",
+      "units": "s",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture",
+      "codec": "gzip",
+      "constant": "RUPTURE_SLIP_TIME_S",
+      "doc": "Dataset ``(nr,)`` f64, s: slip-frame times 0, frame_dt, ... up to the last pulse end rounded up to a frame (SW4's frame interval).",
+      "dtype": "<f8",
+      "fields": {},
+      "shape": [
+        "nr"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nr"
+        }
+      ],
+      "template": "/rupture/slip_time_s",
+      "units": "s",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture",
+      "codec": "gzip",
+      "constant": "MOMENT_RATE_TIME_S",
+      "doc": "Dataset ``(nm,)`` f64, s: moment-rate sample times, from t_min (a multiple of pulse_dt) in steps of pulse_dt.",
+      "dtype": "<f8",
+      "fields": {},
+      "shape": [
+        "nm"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nm"
+        }
+      ],
+      "template": "/rupture/moment_rate/time_s",
+      "units": "s",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "rupture",
+      "codec": "gzip",
+      "constant": "MOMENT_RATE",
+      "doc": "Dataset ``(nm,)`` f64, N m/s: one `MOMENT_RATE_CURVES` curve.",
+      "dtype": "<f8",
+      "fields": {
+        "curve": {
+          "enum": "moment_rate_curves",
+          "kind": "enum",
+          "required": [
+            "generator"
+          ]
+        }
+      },
+      "shape": [
+        "nm"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nm"
+        }
+      ],
+      "template": "/rupture/moment_rate/{curve}",
+      "units": "N m/s",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "isochrone",
+      "codec": "gzip",
+      "constant": "ISOCHRONE_LEVEL_S",
+      "doc": "Dataset ``(nlines,)`` f64, s: onset time of each isochrone polyline.",
+      "dtype": "<f8",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "nlines"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "nlines"
+        }
+      ],
+      "template": "/rupture/isochrones/{segment}/level_s",
+      "units": "s",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "isochrone",
+      "codec": "gzip",
+      "constant": "ISOCHRONE_POLYLINES",
+      "doc": "Dataset ``(P, 3)`` f32, world km: all polyline vertices, concatenated.",
+      "dtype": "<f4",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "P",
+        3
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 0,
+          "symbol": "P"
+        },
+        {
+          "const": 3
+        }
+      ],
+      "template": "/rupture/isochrones/{segment}/polylines",
+      "units": "km",
+      "units_values": null,
+      "when": "rupture"
+    },
+    {
+      "attrs": [
+        {
+          "constant": "ATTR_UNITS",
+          "constraint": null,
+          "doc": "Attribute every dataset carries, holding its unit string. A coded dataset's unit is that of its decoded values.",
+          "fields": {},
+          "name": "units",
+          "required": true,
+          "type": "str",
+          "units": null
+        }
+      ],
+      "class": "isochrone",
+      "codec": "gzip",
+      "constant": "ISOCHRONE_OFFSETS",
+      "doc": "Dataset ``(nlines + 1,)`` u4: polyline n is ``polylines[offsets[n]:offsets[n + 1]]``.",
+      "dtype": "<u4",
+      "fields": {
+        "segment": {
+          "kind": "children",
+          "of": "/rupture/segments"
+        }
+      },
+      "shape": [
+        "nlines+1"
+      ],
+      "shape_terms": [
+        {
+          "factor": 1,
+          "offset": 1,
+          "symbol": "nlines"
+        }
+      ],
+      "template": "/rupture/isochrones/{segment}/offsets",
+      "units": "1",
+      "units_values": null,
+      "when": "rupture"
+    }
+  ],
+  "description": {
+    "attr_types": "The attribute type vocabulary and how each is stored in HDF5.",
+    "companding": "The log companding of every coded dataset: decades, bits, formula, and how vref and vclip are chosen.",
+    "conditions": "Presence conditions used by 'when'.",
+    "datasets": "Every dataset template: format.py constant, class, fields and their domains, presence ('when'), dtype (NumPy string), units (a string, or '{field}' with units_values giving the unit per field value), symbolic shape and its parsed shape_terms (const, or factor x symbol + offset), codec, attributes, doc.",
+    "dimensions": "Dimension symbols of dataset shapes: scope (file, level, segment) and source (dataset_length of a template filled with the same fields; root_attr element; level_of a level-0 symbol, ceil(n / f) with the level's factor along axis, optionally the layout key at level 0; free, bound by first use).",
+    "enums": "Closed sets of names: fields, stored display kinds, LUT names, moment-rate curves, statistics, materials, predictors.",
+    "file": "File-level conventions: suffix, h5py libver, byte order, world frame string, name of the units attribute, wavefield axis order, groups created with track_order.",
+    "format_version": "The store format version this schema describes (root attribute format_version of the stores prepare writes).",
+    "generated_from": "Python modules this file is generated from; edit those, never this file.",
+    "group_attrs": "Groups carrying attributes, keyed by path template: fields of the template, presence ('when'), attributes. An attribute name with fields is a template expanded over them.",
+    "groups": "format.py constants naming groups, by constant name: their path templates.",
+    "invariants": "Rules beyond names, types and shapes, by id.",
+    "keys": "Attribute-name templates of the statistics and display groups.",
+    "layout": "Physical layout: codecs, chunk rules and predictor of each coded class, chunk tables.",
+    "pyramid": "The pyramid rule: per-axis halving while the axis keeps min_extent nodes, up to the first level with at most max_values nodes (the store's layout records the bound it used).",
+    "readers_accept": "Store format versions a reader built from this schema accepts; refuse any other.",
+    "root_attrs": "Root attributes: name, format.py constant, type, required, units (null for non-float), constraint, doc.",
+    "schema_version": "Version of this JSON's structure; independent of format_version.",
+    "units": "Named unit strings of format.py."
+  },
+  "dimensions": {
+    "Nc": {
+      "doc": "Occupied cells of a rupture segment.",
+      "scope": "segment",
+      "source": {
+        "dataset_length": "/rupture/segments/{segment}/cell_ij"
+      }
+    },
+    "P": {
+      "doc": "Isochrone vertices of a segment, all polylines together.",
+      "scope": "segment",
+      "source": {
+        "free": true
+      }
+    },
+    "ni": {
+      "doc": "Level-0 nodes along SW4 x.",
+      "scope": "file",
+      "source": {
+        "index": 0,
+        "root_attr": "shape"
+      }
+    },
+    "ni_L": {
+      "doc": "Level-L nodes along SW4 x, ceil(ni / fi_L).",
+      "scope": "level",
+      "source": {
+        "axis": 0,
+        "level_of": "ni"
+      }
+    },
+    "nj": {
+      "doc": "Level-0 nodes along SW4 y.",
+      "scope": "file",
+      "source": {
+        "index": 1,
+        "root_attr": "shape"
+      }
+    },
+    "nj_L": {
+      "doc": "Level-L nodes along SW4 y, ceil(nj / fj_L).",
+      "scope": "level",
+      "source": {
+        "axis": 1,
+        "level_of": "nj"
+      }
+    },
+    "nk": {
+      "doc": "Level-0 nodes along SW4 z.",
+      "scope": "file",
+      "source": {
+        "index": 2,
+        "root_attr": "shape"
+      }
+    },
+    "nk_L": {
+      "doc": "Level-L nodes along SW4 z, ceil(nk / fk_L).",
+      "scope": "level",
+      "source": {
+        "axis": 2,
+        "level_of": "nk"
+      }
+    },
+    "nkv_L": {
+      "doc": "k extent of /vol{L}: nk_L, except the layout's level0_nk at level 0.",
+      "scope": "level",
+      "source": {
+        "axis": 2,
+        "level0_layout_key": "level0_nk",
+        "level_of": "nk"
+      }
+    },
+    "nlines": {
+      "doc": "Isochrone polylines of a segment.",
+      "scope": "segment",
+      "source": {
+        "dataset_length": "/rupture/isochrones/{segment}/level_s"
+      }
+    },
+    "nm": {
+      "doc": "Moment-rate samples.",
+      "scope": "file",
+      "source": {
+        "dataset_length": "/rupture/moment_rate/time_s"
+      }
+    },
+    "nr": {
+      "doc": "Slip frames.",
+      "scope": "file",
+      "source": {
+        "dataset_length": "/rupture/slip_time_s"
+      }
+    },
+    "nt": {
+      "doc": "Stored frames.",
+      "scope": "file",
+      "source": {
+        "dataset_length": "/time/frame_s"
+      }
+    }
+  },
+  "enums": {
+    "chunk_table_columns": [
+      "offset",
+      "size"
+    ],
+    "codecs": [
+      "kdiff+zstd",
+      "zstd"
+    ],
+    "display_kinds": [
+      "mag",
+      "peak_mag"
+    ],
+    "f_max_sources": [
+      "prefilter",
+      "spectrum"
+    ],
+    "fields": [
+      "mag"
+    ],
+    "lut_names": [
+      "diverging",
+      "magnitude",
+      "vs",
+      "slip"
+    ],
+    "material_attrs": [
+      "p1",
+      "p99",
+      "min",
+      "max"
+    ],
+    "material_names": [
+      "vs",
+      "vp",
+      "rho"
+    ],
+    "moment_rate_curves": [
+      "sw4_mu_prefiltered",
+      "sw4_mu",
+      "generator"
+    ],
+    "predictors": [
+      "k_difference",
+      "none"
+    ],
+    "stats_measures": [
+      "mag"
+    ],
+    "stats_statistics": [
+      "p50",
+      "p99",
+      "p99.9",
+      "max"
+    ]
+  },
+  "file": {
+    "byte_order": "little",
+    "libver": [
+      "v110",
+      "latest"
+    ],
+    "suffix": ".svs.h5",
+    "track_order_groups": [
+      "/rupture/segments",
+      "/rupture/isochrones"
+    ],
+    "units_attr": "units",
+    "wavefield_axis_order": [
+      "t",
+      "i",
+      "j",
+      "k"
+    ],
+    "world_frame": "X=y/1000,Y=x/1000,Z=-z/1000 km"
+  },
+  "format_version": 2,
+  "generated_from": [
+    "sim_vis_3d.store.format",
+    "sim_vis_3d.store.schema"
+  ],
+  "group_attrs": {
+    "/display": {
+      "attrs": [
+        {
+          "constant": "DISPLAY_KEY",
+          "constraint": null,
+          "doc": "`DISPLAY` attribute: vmax of a display kind over all volume nodes (float, m/s), the p99.9 of the per-node peaks.",
+          "fields": {
+            "kind": {
+              "enum": "display_kinds",
+              "kind": "enum",
+              "required": "all"
+            }
+          },
+          "name": "{kind}_vmax",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "SURFACE_DISPLAY_KEY",
+          "constraint": null,
+          "doc": "`DISPLAY` attribute: vmax of a display kind on the free surface (float, m/s).",
+          "fields": {
+            "kind": {
+              "enum": "display_kinds",
+              "kind": "enum",
+              "required": "all"
+            }
+          },
+          "name": "surface_{kind}_vmax",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        }
+      ],
+      "constant": "DISPLAY",
+      "doc": "Group whose attributes hold the default normalisation of each stored display kind, named by `DISPLAY_KEY` and `SURFACE_DISPLAY_KEY`.",
+      "fields": {},
+      "when": "always"
+    },
+    "/rupture": {
+      "attrs": [
+        {
+          "constant": "ATTR_CRS_WKT",
+          "constraint": null,
+          "doc": "`RUPTURE` attribute: WKT of the fields file's CRS (str).",
+          "fields": {},
+          "name": "crs_wkt",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_HYPOCENTRE_WORLD_KM",
+          "constraint": null,
+          "doc": "`RUPTURE` attribute: hypocentre in world coordinates (km, float[3]).",
+          "fields": {},
+          "name": "hypocentre_world_km",
+          "required": true,
+          "type": "float[3]",
+          "units": "km"
+        },
+        {
+          "constant": "ATTR_HYPOCENTRE_SEGMENT",
+          "constraint": null,
+          "doc": "`RUPTURE` attribute: name of the segment holding the hypocentre (str).",
+          "fields": {},
+          "name": "hypocentre_segment",
+          "required": true,
+          "type": "str",
+          "units": null
+        },
+        {
+          "constant": "ATTR_M0_GENERATOR_NM",
+          "constraint": null,
+          "doc": "`RUPTURE` attribute: seismic moment with the generator's rigidity (N m, float).",
+          "fields": {},
+          "name": "m0_generator_nm",
+          "required": true,
+          "type": "float",
+          "units": "N m"
+        },
+        {
+          "constant": "ATTR_M0_SW4_NM",
+          "constraint": null,
+          "doc": "`RUPTURE` attribute: seismic moment with SW4's model rigidity (N m, float).",
+          "fields": {},
+          "name": "m0_sw4_nm",
+          "required": true,
+          "type": "float",
+          "units": "N m"
+        },
+        {
+          "constant": "ATTR_PULSE_DT_S",
+          "constraint": null,
+          "doc": "`RUPTURE` attribute: sample interval of the slip-rate pulses (s, float).",
+          "fields": {},
+          "name": "pulse_dt_s",
+          "required": true,
+          "type": "float",
+          "units": "s"
+        },
+        {
+          "constant": "ATTR_SLIP_MAX_M",
+          "constraint": null,
+          "doc": "`RUPTURE` attribute: maximum over cells of final slip (m, float).",
+          "fields": {},
+          "name": "slip_max_m",
+          "required": true,
+          "type": "float",
+          "units": "m"
+        },
+        {
+          "constant": "ATTR_SOURCE_FORMAT_VERSION",
+          "constraint": null,
+          "doc": "`RUPTURE` attribute: the fields file's ``format_version`` (int).",
+          "fields": {},
+          "name": "source_format_version",
+          "required": true,
+          "type": "int",
+          "units": null
+        }
+      ],
+      "constant": "RUPTURE",
+      "doc": "Group of the rupture products, with attributes `RUPTURE_ATTRS`.",
+      "fields": {},
+      "when": "rupture"
+    },
+    "/stats": {
+      "attrs": [
+        {
+          "constant": "STATS_KEY",
+          "constraint": null,
+          "doc": "`STATS` attribute over all level-0 volume nodes, e.g. ``mag_p99.9`` (vref).",
+          "fields": {
+            "measure": {
+              "enum": "stats_measures",
+              "kind": "enum",
+              "required": "all"
+            },
+            "statistic": {
+              "enum": "stats_statistics",
+              "kind": "enum",
+              "required": "all"
+            }
+          },
+          "name": "{measure}_{statistic}",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        },
+        {
+          "constant": "SURFACE_STATS_KEY",
+          "constraint": null,
+          "doc": "`STATS` attribute over the free surface, e.g. ``surface_mag_p99.9``.",
+          "fields": {
+            "measure": {
+              "enum": "stats_measures",
+              "kind": "enum",
+              "required": "all"
+            },
+            "statistic": {
+              "enum": "stats_statistics",
+              "kind": "enum",
+              "required": "all"
+            }
+          },
+          "name": "surface_{measure}_{statistic}",
+          "required": true,
+          "type": "float",
+          "units": "m/s"
+        }
+      ],
+      "constant": "STATS",
+      "doc": "Group whose attributes hold statistics of the field's per-node peaks, named by `STATS_KEY` and `SURFACE_STATS_KEY` (float, m/s).",
+      "fields": {},
+      "when": "always"
+    }
+  },
+  "groups": {
+    "DISPLAY": "/display",
+    "RUPTURE": "/rupture",
+    "RUPTURE_ISOCHRONES": "/rupture/isochrones",
+    "RUPTURE_SEGMENTS": "/rupture/segments",
+    "STATS": "/stats"
+  },
+  "invariants": {
+    "chunk_tables": "Every coded dataset has a table at layout.chunk_table.prefix + its path, of layout.chunk_table.dtype and shape (frames, chunks per frame, 2), frames = 1 for peaks.",
+    "chunks": "Coded datasets are chunked as their class's rule, clipped to the extent.",
+    "codec": "Each dataset has exactly one filter: zstd at layout.codecs.zstd.level for coded datasets, gzip at its level otherwise (empty datasets none).",
+    "coded_attrs": "Every coded dataset has vref and vclip equal to the others', vclip > vref x 10^-decades, factors equal to its level's (fk = 1 for surfaces, (1, 1, 1) for peaks), the predictor of its class and the codec of that predictor.",
+    "frame_dt": "frame_dt_s equals time_stride x dump_interval x solver_dt_s (relative tolerance 1e-12).",
+    "frame_times": "/time/frame_s[n] equals (n x time_stride + 1) x dump_interval x solver_dt_s (relative tolerance 1e-9).",
+    "hypocentre_segment": "The /rupture attribute hypocentre_segment names a member of /rupture/segments.",
+    "isochrone_offsets": "Each segment's offsets start at 0, never decrease and end at P.",
+    "layout": "The layout attribute's shape, factors and time_stride agree with the root attributes; level0_nk is between 1 and nk.",
+    "no_unexpected_datasets": "Every dataset in the file is an instance of a template of datasets, or a chunk table.",
+    "pyramid_levels": "levels equals the number of levels pyramid.rule gives the root shape with the layout's pyramid_max_values; level factors follow the same rule.",
+    "segments_match": "/rupture/isochrones has the same members as /rupture/segments.",
+    "source_spacing": "h_m equals source_h_m x source_factors[0] (relative tolerance 1e-9); every source factor is a power of two.",
+    "triangle_indices": "Each segment's triangles index vertices below 4 Nc."
+  },
+  "keys": {
+    "display": "{kind}_vmax",
+    "stats": "{measure}_{statistic}",
+    "surface_display": "surface_{kind}_vmax",
+    "surface_stats": "surface_{measure}_{statistic}"
+  },
+  "layout": {
+    "chunk_table": {
+      "columns": [
+        "offset",
+        "size"
+      ],
+      "dtype": "<u8",
+      "prefix": "/index",
+      "shape": [
+        "frames",
+        "chunks_per_frame",
+        2
+      ],
+      "units": "B"
+    },
+    "codec_of_predictor": {
+      "k_difference": "kdiff+zstd",
+      "none": "zstd"
+    },
+    "codecs": {
+      "gzip": {
+        "filter_id": 1,
+        "level": 4
+      },
+      "zstd": {
+        "filter_id": 32015,
+        "level": 3
+      }
+    },
+    "coded_classes": {
+      "peak": {
+        "chunk": [
+          64,
+          64,
+          32
+        ],
+        "predictor": "k_difference",
+        "time_axis": false
+      },
+      "surface": {
+        "chunk": [
+          1,
+          256,
+          256
+        ],
+        "predictor": "none",
+        "time_axis": true
+      },
+      "surface_peak": {
+        "chunk": [
+          256,
+          256
+        ],
+        "predictor": "none",
+        "time_axis": false
+      },
+      "volume": {
+        "chunk": [
+          1,
+          64,
+          64,
+          32
+        ],
+        "predictor": "k_difference",
+        "time_axis": true
+      }
+    },
+    "max_filters_per_dataset": 1,
+    "predictors": {
+      "k_difference": "Value of `ATTR_PREDICTOR` for datasets with a k axis: inside each chunk, the stored byte at chunk-local k > 0 is ``(c[k] - c[k - 1]) mod 256`` and at chunk-local k = 0 the code itself; readers undo it with a wrapping cumulative sum along k inside each chunk.",
+      "none": "Value of `ATTR_PREDICTOR` for datasets without a k axis (surfaces): codes are stored as they are."
+    },
+    "presets": {
+      "default": "Every SW4 frame; level 0 at full depth.",
+      "small": "Every second SW4 frame; level 0 down to the slab depth only."
+    }
+  },
+  "pyramid": {
+    "doc": "An axis halves from level L to L + 1 (n -> ceil(n / 2)) only if the result has at least this many nodes; otherwise its factor stays. Default top-level rule: the coarsest level Lmax is the first whose nodes (product of its three extents) are at most this many. A store records the value it used in its `ATTR_LAYOUT` (``pyramid_max_values``).",
+    "level_extent": "ceil(n / f) with the level's cumulative factor f",
+    "level_origin_offset": "(f - 1) h / 2 per axis",
+    "max_values_default": 2000000,
+    "max_values_layout_key": "pyramid_max_values",
+    "min_extent": 16
+  },
+  "readers_accept": [
+    2
+  ],
+  "root_attrs": [
+    {
+      "constant": "ATTR_FORMAT_VERSION",
+      "constraint": {
+        "in": "readers_accept"
+      },
+      "doc": "Root attribute: equal to `FORMAT_VERSION` (int).",
+      "fields": {},
+      "name": "format_version",
+      "required": true,
+      "type": "int",
+      "units": null
+    },
+    {
+      "constant": "ATTR_CREATED_BY",
+      "constraint": null,
+      "doc": "Root attribute: the writing program and its version (str).",
+      "fields": {},
+      "name": "created_by",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_CREATED_UTC",
+      "constraint": null,
+      "doc": "Root attribute: ISO-8601 UTC creation time (str).",
+      "fields": {},
+      "name": "created_utc",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_SOURCE_SSI",
+      "constraint": null,
+      "doc": "Root attribute: path of the SW4 ``.ssi`` read (str).",
+      "fields": {},
+      "name": "source_ssi",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_SOURCE_INPUT",
+      "constraint": null,
+      "doc": "Root attribute: path of the SW4 ``.in`` read (str).",
+      "fields": {},
+      "name": "source_input",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_SOURCE_FIELDS",
+      "constraint": null,
+      "doc": "Root attribute: path of the rupture fields file, or empty if none (str).",
+      "fields": {},
+      "name": "source_fields",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_SSI_HEADER_SHA256",
+      "constraint": null,
+      "doc": "Root attribute: SHA-256 hex digest of the ``.ssi`` header (str).",
+      "fields": {},
+      "name": "ssi_header_sha256",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_H_M",
+      "constraint": {
+        "exclusive_min": 0
+      },
+      "doc": "Root attribute: level-0 node spacing h of the store (m, float): `ATTR_SOURCE_H_M` x the decimation factor; nominal for a curvilinear run.",
+      "fields": {},
+      "name": "h_m",
+      "required": true,
+      "type": "float",
+      "units": "m"
+    },
+    {
+      "constant": "ATTR_SOURCE_H_M",
+      "constraint": {
+        "exclusive_min": 0
+      },
+      "doc": "Root attribute: node spacing of the ``.ssi`` (m, float), before the decimation to the finest stored spacing (DESIGN.md §29).",
+      "fields": {},
+      "name": "source_h_m",
+      "required": true,
+      "type": "float",
+      "units": "m"
+    },
+    {
+      "constant": "ATTR_SOURCE_FACTORS",
+      "constraint": {
+        "min": 1
+      },
+      "doc": "Root attribute: per-axis power-of-two factors (fi, fj, fk) of the block mean taking the ``.ssi``'s nodes to level 0 (int[3]; all 1 without decimation). Node n of level 0 is the mean of source nodes n f .. n f + f - 1 (the last edge-replicated), placed like pyramid nodes at origin + n h.",
+      "fields": {},
+      "name": "source_factors",
+      "required": true,
+      "type": "int[3]",
+      "units": null
+    },
+    {
+      "constant": "ATTR_ORIGIN_M",
+      "constraint": null,
+      "doc": "Root attribute: SW4 coordinate (x0, y0, z0) of node (0, 0, 0) (m, float[3]); for a curvilinear run z0 means \"layer k = 0\".",
+      "fields": {},
+      "name": "origin_m",
+      "required": true,
+      "type": "float[3]",
+      "units": "m"
+    },
+    {
+      "constant": "ATTR_SHAPE",
+      "constraint": {
+        "min": 1
+      },
+      "doc": "Root attribute: level-0 node counts (ni, nj, nk) of the store (int[3]): the ``.ssi``'s, divided by `ATTR_SOURCE_FACTORS` and rounded up.",
+      "fields": {},
+      "name": "shape",
+      "required": true,
+      "type": "int[3]",
+      "units": null
+    },
+    {
+      "constant": "ATTR_LEVELS",
+      "constraint": {
+        "rule": "pyramid_levels"
+      },
+      "doc": "Root attribute: number of pyramid levels, level 0 included (int).",
+      "fields": {},
+      "name": "levels",
+      "required": true,
+      "type": "int",
+      "units": null
+    },
+    {
+      "constant": "ATTR_AZIMUTH_DEG",
+      "constraint": null,
+      "doc": "Root attribute: azimuth of SW4's x axis, clockwise from north (degrees, float).",
+      "fields": {},
+      "name": "azimuth_deg",
+      "required": true,
+      "type": "float",
+      "units": "deg"
+    },
+    {
+      "constant": "ATTR_LON_LAT_ORIGIN",
+      "constraint": null,
+      "doc": "Root attribute: longitude, latitude of SW4's grid command (degrees, float[2]).",
+      "fields": {},
+      "name": "lon_lat_origin",
+      "required": true,
+      "type": "float[2]",
+      "units": "deg"
+    },
+    {
+      "constant": "ATTR_PROJECTION",
+      "constraint": null,
+      "doc": "Root attribute: SW4's map projection as a PROJ string (str).",
+      "fields": {},
+      "name": "projection",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_DUMP_INTERVAL",
+      "constraint": {
+        "min": 1
+      },
+      "doc": "Root attribute: solver steps between SW4's frames (int).",
+      "fields": {},
+      "name": "dump_interval",
+      "required": true,
+      "type": "int",
+      "units": null
+    },
+    {
+      "constant": "ATTR_SOLVER_DT_S",
+      "constraint": null,
+      "doc": "Root attribute: SW4 solver time step (s, float).",
+      "fields": {},
+      "name": "solver_dt_s",
+      "required": true,
+      "type": "float",
+      "units": "s"
+    },
+    {
+      "constant": "ATTR_TIME_STRIDE",
+      "constraint": {
+        "min": 1
+      },
+      "doc": "Root attribute: SW4 frames per stored frame (int, 1 or 2).",
+      "fields": {},
+      "name": "time_stride",
+      "required": true,
+      "type": "int",
+      "units": null
+    },
+    {
+      "constant": "ATTR_FRAME_DT_S",
+      "constraint": null,
+      "doc": "Root attribute: time between stored frames, time_stride x dump_interval x solver_dt_s (s, float).",
+      "fields": {},
+      "name": "frame_dt_s",
+      "required": true,
+      "type": "float",
+      "units": "s"
+    },
+    {
+      "constant": "ATTR_CURVILINEAR",
+      "constraint": null,
+      "doc": "Root attribute: whether SW4's top grid is curvilinear (bool); the store is then in index space and has the ``/grid`` datasets.",
+      "fields": {},
+      "name": "curvilinear",
+      "required": true,
+      "type": "bool",
+      "units": null
+    },
+    {
+      "constant": "ATTR_F_MAX_HZ",
+      "constraint": null,
+      "doc": "Root attribute: estimated maximum frequency of the wavefield (Hz, float).",
+      "fields": {},
+      "name": "f_max_hz",
+      "required": true,
+      "type": "float",
+      "units": "Hz"
+    },
+    {
+      "constant": "ATTR_F_MAX_SOURCE",
+      "constraint": {
+        "enum": "f_max_sources"
+      },
+      "doc": "Root attribute: one of `F_MAX_SOURCES` (str).",
+      "fields": {},
+      "name": "f_max_source",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_QUANTITY_CHECK",
+      "constraint": null,
+      "doc": "Root attribute: JSON object of the velocity check V1's numbers (str).",
+      "fields": {},
+      "name": "quantity_check",
+      "required": true,
+      "type": "json",
+      "units": null
+    },
+    {
+      "constant": "ATTR_WORLD_FRAME",
+      "constraint": {
+        "equals": "X=y/1000,Y=x/1000,Z=-z/1000 km"
+      },
+      "doc": "Root attribute: equal to `WORLD_FRAME` (str).",
+      "fields": {},
+      "name": "world_frame",
+      "required": true,
+      "type": "str",
+      "units": null
+    },
+    {
+      "constant": "ATTR_LAYOUT",
+      "constraint": null,
+      "doc": "Root attribute: JSON object of the physical layout (``store.layout.Layout.to_json``): preset, time_stride, slab_depth_m, level0_nk (k extent of ``/vol0``), pyramid_max_values, chunk shapes and codec, so a reader never infers them from the data (json).",
+      "fields": {},
+      "name": "layout",
+      "required": true,
+      "type": "json",
+      "units": null
+    },
+    {
+      "constant": "ATTR_PREPARE_OPTIONS",
+      "constraint": null,
+      "doc": "Optional root attribute: JSON object of the ``prepare`` options (str).",
+      "fields": {},
+      "name": "prepare_options",
+      "required": false,
+      "type": "json",
+      "units": null
+    },
+    {
+      "constant": "ATTR_COMPRESSION_RATIO",
+      "constraint": null,
+      "doc": "Optional root attribute: raw float32 bytes of the three ``.ssi`` components over the stored bytes of the coded datasets (dimensionless, float).",
+      "fields": {},
+      "name": "compression_ratio",
+      "required": false,
+      "type": "float",
+      "units": "1"
+    }
+  ],
+  "schema_version": 1,
+  "units": {
+    "named": {
+      "UNITS_BYTES": "B",
+      "UNITS_DENSITY": "kg/m^3",
+      "UNITS_DIMENSIONLESS": "1",
+      "UNITS_KM": "km",
+      "UNITS_METRES": "m",
+      "UNITS_MOMENT_RATE": "N m/s",
+      "UNITS_SECONDS": "s",
+      "UNITS_VELOCITY": "m/s"
+    }
+  }
+}

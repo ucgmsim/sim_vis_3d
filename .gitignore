@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+/build/
+/dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Rust (Cargo workspace at the root)
+target/
+
+# Coverage
+.coverage
+htmlcov/
+
+# Simulation data, builds and scratch (large; regenerate from sw4_case/README.md)
+.scratch/
+sw4_case/build/
+sw4_case/output*/
+*.rrd
+*.h5
+*.hdf5
+*.sfile
+*.rfile
+*.srf
+
+# Rust/Nix (WP-R0): `target/` above is the shared CARGO_TARGET_DIR; nix build links.
+/result
+/result-*
+sw4_case/rch/output/
+
+# Regenerable benchmark intermediates (hundreds of MB)
+benchmarks/compression/results/*.npz
+
+# The small fixture store is needed by the tests
+!testdata/stores/*.h5

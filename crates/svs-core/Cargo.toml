@@ -1,0 +1,26 @@
+[package]
+name = "svs-core"
+description = "Geometry (§3), colour (§7), camera maths and SceneInfo for svs. wasm-safe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+svs-schema.workspace = true
+glam.workspace = true
+# R0: the design lists svs-schema and glam only. Camera, Projection, Scale, Axis and the
+# SceneInfo family are fields of ViewState / API responses, so they derive serde and
+# schemars here rather than being duplicated in svs-session.
+serde.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+# R9: TexBuf moved here (§24.1) carries f16 static fields.
+half.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "svs-schema"
+description = "Store-format constants generated from schema/svs-format.json (DESIGN.md §4.4). wasm-safe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# R0: the design lists only serde_json (build); the generated enums (Quantity, DisplayKind,
+# ...) are fields of ViewState, so they derive serde and schemars here, once.
+serde.workspace = true
+schemars.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

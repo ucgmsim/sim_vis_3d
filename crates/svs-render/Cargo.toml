@@ -1,0 +1,34 @@
+[package]
+name = "svs-render"
+description = "wgpu scene rendering, offscreen targets, overlays and CPU picking for svs (DESIGN.md §15). wasm-safe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+svs-core.workspace = true
+svs-session.workspace = true
+svs-schema.workspace = true
+wgpu.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+half.workspace = true
+thiserror.workspace = true
+# R0: §15.1 step 8 draws overlays "through egui's painter (GUI and screenshot share the
+# code)", but §10.3 gives svs-render no egui. The shared overlay code lives here (egui is
+# wasm-safe) so both svs-gui and the engine's screenshot worker can call it.
+egui.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster.workspace = true
+
+[dev-dependencies]
+# Test data only: the synthetic store (no hdf5: the workspace dependency has default
+# features off) and PNG writing for the sample images.
+svs-store.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true

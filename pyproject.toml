@@ -1,0 +1,121 @@
+[project]
+name = "sim-vis-3d"
+version = "0.1.0"
+description = "Scene stores for 3D viewing of SW4 earthquake simulations: wavefield pyramids, Vs, rupture slip and moment rate"
+readme = "README.md"
+authors = [
+    { name = "Jake Faulkner", email = "jake.faulkner@canterbury.ac.nz" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "h5netcdf>=1.8",
+    "h5py>=3.12",
+    "hdf5plugin>=5",
+    "numpy>=2",
+    "psutil>=7",
+    "pyproj>=3.7",
+    "scipy>=1.15",
+    "typer>=0.15",
+    "xarray>=2026.9",
+]
+
+[project.scripts]
+sim-vis-3d = "sim_vis_3d:main"
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "pytest-timeout>=2.3",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "deptry>=0.25.1",
+    "numpydoc>=1.11.0",
+    "ruff>=0.17.6",
+    "ty>=1.1.0",
+]
+
+[tool.deptry]
+optional_dependencies_dev_groups = ["test"]
+known_first_party = ["sim_vis_3d"]
+extend_exclude = ["sw4_case", "\\.scratch"]
+
+[tool.deptry.package_module_name_map]
+pytest-timeout = "pytest_timeout"
+
+[tool.deptry.per_rule_ignores]
+# h5netcdf is used only as xarray's engine="h5netcdf", never imported.
+DEP002 = ["h5netcdf"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers"]
+timeout = 600
+
+# Coverage is opt-in (`pytest --cov`), as in CI (meta-ci-action, cov-fail-under 90),
+# so running a single test file never trips the threshold.
+[tool.coverage.run]
+source = ["sim_vis_3d"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_empty = true
+exclude_also = [
+  "if TYPE_CHECKING:",
+  "@overload",
+  "raise NotImplementedError",
+]
+
+[tool.ty.environment]
+python-version = "3.13"
+
+[tool.ty.src]
+# sw4_case/ holds one-off case scripts and .scratch/ prototypes, not the package.
+include = ["src", "tests"]
+
+[tool.ruff]
+# One-off case scripts and prototypes are not held to the package's lint rules,
+# and DESIGN.md's code blocks are signatures, not formatted code.
+extend-exclude = ["sw4_case", ".scratch", "*.md"]
+
+[tool.ruff.lint]
+extend-select = [
+  "I",      # isort imports
+  "W605",   # Use r'\s+' rather than '\s+'
+  "N",      # Naming conventions
+  "D101",   # Missing docstrings in classes, methods and functions
+  "D102",
+  "D103",
+  "D105",
+  "D107",
+  "UP032",  # Use f-strings
+  "UP035",  # Deprecated standard library imports
+  "ANN001", # Missing annotations
+  "ANN002",
+  "ANN003",
+  "ANN201",
+  "ANN202",
+  "ANN204",
+  "ANN205",
+  "ANN206",
+  "BLE001", # Bare except
+]
+ignore = ["D104"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sim_vis_3d"]
+
+[tool.npdlint]
+include = ["src/sim_vis_3d"]
+select = ["ALL"]
+ignore = ["ES01", "SA01", "EX01"]
+# Private helpers (a leading underscore) are documented by a one-line summary,
+# and constructors' parameters are documented on their class.
+exclude-object-patterns = ['\._[a-z]\w*$', '\.__init__$']

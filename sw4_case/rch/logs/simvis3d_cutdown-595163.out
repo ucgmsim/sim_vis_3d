@@ -1,0 +1,24 @@
+SW4=/scratch/projects/rch-quakecore/realtime/builds/sw4/spack-prefix/spack/opt/spack/linux-x86_64_v4/sw4-git.5b31a786c002d8d51a4f5d0510b7d70b634ebd95_2026.07.30-vgue2hqrn2ilfomab3rmrqj7vhboenpn/bin/sw4
+Sat Dec  5 10:35:25 AM NZDT 2026
+Sat Dec  5 10:36:32 AM NZDT 2026
+Sat Dec  5 10:38:20 AM NZDT 2026
+786M	output_smoke_a
+682M	output_smoke_b
+/scratch/jobs/jfa92/sim_vis_3d/run/run.in
+{
+ "dt_cfl_at_cfl0": 0.0284636095,
+ "cfl0": 1.29999995,
+ "steps_per_frame": 4,
+ "dt": 0.025,
+ "cfl": 1.1418087628696565,
+ "steps": 3600,
+ "per_step_a": 0.3032122602836879,
+ "per_step_b": 0.6189155992907801,
+ "steps_a": 141,
+ "steps_b": 141,
+ "ssi_overhead_frac": 1.0411958233869485,
+ "est_stepping_s": 2495.4676963404254
+}
+estimated stepping 2495 s, time left 5225 s
+Sat Dec  5 10:59:36 AM NZDT 2026
+5.8G	output_run

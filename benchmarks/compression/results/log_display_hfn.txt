@@ -1,0 +1,14 @@
+[u8_D4_d3] ok=True MB=359.2 prodGB=1388.7 vol_hmag_r1_p99=2.23 r100_p99=2.17 
+[u10_D4_d3] ok=True MB=583.0 prodGB=2253.5 vol_hmag_r1_p99=0.55 r100_p99=0.54 
+[sz3s_1] ok=True MB=298.5 prodGB=1153.3 vol_hmag_r1_p99=5.82 r100_p99=5.43 
+[sz3s_2] ok=True MB=240.6 prodGB=929.6 vol_hmag_r1_p99=9.88 r100_p99=9.35 
+[u8_D4_d3_d222] ok=True MB=58.0 prodGB=214.4 vol_hmag_r1_p99=102.35 r100_p99=206.06 
+[u8_D4_d3_d221] ok=True MB=104.1 prodGB=393.9 vol_hmag_r1_p99=86.41 r100_p99=175.79 
+[hu8_D4_d3_sl12_222] ok=True MB=66.8 prodGB=254.8 vol_hmag_r1_p99=42.03 r100_p99=82.16 
+[u8_D4_d3_sl12_222] ok=True MB=108.1 prodGB=412.9 vol_hmag_r1_p99=94.45 r100_p99=198.72 
+[u8_D4_d3_sl12_222_t2] ok=True MB=53.8 prodGB=205.6 vol_hmag_r1_p99=106.39 r100_p99=238.28 
+[u8_D4_d3_t2] ok=True MB=178.8 prodGB=691.3 vol_hmag_r1_p99=67.39 r100_p99=248.92 
+[hsz3s_1_sl12_222] ok=True MB=53.6 prodGB=204.3 vol_hmag_r1_p99=42.16 r100_p99=82.14 
+[sz3s_1_sl12_222] ok=True MB=90.4 prodGB=344.3 vol_hmag_r1_p99=94.44 r100_p99=198.7 
+[sz3s_1_sl12_222_t2] ok=True MB=45.0 prodGB=171.3 vol_hmag_r1_p99=106.38 r100_p99=238.41 
+EXIT 0

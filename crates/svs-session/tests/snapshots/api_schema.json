@@ -1,0 +1,4785 @@
+{
+  "$defs": {
+    "ApiError": {
+      "description": "An API error: the inner object of an error body or SSE `error` event.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode",
+          "description": "Machine-readable code."
+        },
+        "detail": {
+          "description": "Extra data (e.g. `status` for timeouts, `revision` for conflicts)."
+        },
+        "message": {
+          "description": "Human-readable message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ApiErrorBody": {
+      "description": "The HTTP error body `{\"error\": ApiError}`.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ApiError",
+          "description": "The error."
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "type": "object"
+    },
+    "Applied": {
+      "description": "The outcome of an accepted batch, returned by [`crate::SessionHandle::submit`].",
+      "properties": {
+        "changed": {
+          "description": "Parts of the state that changed (sorted, unique).",
+          "items": {
+            "$ref": "#/$defs/StateField"
+          },
+          "type": "array"
+        },
+        "created": {
+          "$ref": "#/$defs/Created",
+          "description": "Created ids."
+        },
+        "notes": {
+          "description": "Clamps and adjustments.",
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "type": "array"
+        },
+        "ops": {
+          "description": "The ops of the batch, in order (for the `state` event).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "The new revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "created",
+        "notes",
+        "ops",
+        "changed"
+      ],
+      "type": "object"
+    },
+    "Background": {
+      "description": "Screenshot background.",
+      "oneOf": [
+        {
+          "const": "dark",
+          "description": "Dark (default).",
+          "type": "string"
+        },
+        {
+          "const": "light",
+          "description": "Light.",
+          "type": "string"
+        }
+      ]
+    },
+    "BlockState": {
+      "additionalProperties": false,
+      "description": "The block view (§27.8): the volume drawn as a solid block whose outer faces sit at the\ncut extents. `cuts[a] = [lo, hi]` are level-0 node indices along `[i, j, k]`\n(inclusive, `lo ≤ hi`); the uncut block is `[0, n − 1]` on every axis.\n\nR5: `Default` (a state without a scene, or a saved view without the field) is\n`[0, u32::MAX]`, which every consumer clamps to `n − 1`; the reducer stores clamped\nvalues.",
+      "properties": {
+        "cuts": {
+          "default": [
+            [
+              0,
+              4294967295
+            ],
+            [
+              0,
+              4294967295
+            ],
+            [
+              0,
+              4294967295
+            ]
+          ],
+          "description": "`[lo, hi]` per axis `[i, j, k]` (level-0 node indices).",
+          "items": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Camera": {
+      "additionalProperties": false,
+      "description": "The session camera (§12.1). Lives here rather than in svs-session because the camera\nmaths below needs it and svs-core cannot depend on the session; svs-session re-exports it.",
+      "properties": {
+        "distance_km": {
+          "default": 50.0,
+          "description": "Eye distance from the target, km.",
+          "format": "double",
+          "type": "number"
+        },
+        "pitch_deg": {
+          "default": 35.0,
+          "description": "Eye elevation, degrees, −89..=89.",
+          "format": "double",
+          "type": "number"
+        },
+        "projection": {
+          "$ref": "#/$defs/Projection",
+          "default": {
+            "perspective": {
+              "fov_y_deg": 30.0
+            }
+          },
+          "description": "Projection."
+        },
+        "target_km": {
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "description": "Orbit centre, world km.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "vertical_exaggeration": {
+          "default": 1.0,
+          "description": "View-only vertical exaggeration (default 1).",
+          "format": "double",
+          "type": "number"
+        },
+        "yaw_deg": {
+          "default": 225.0,
+          "description": "Eye azimuth from the target, degrees clockwise from world +Y.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "CameraPatch": {
+      "additionalProperties": false,
+      "description": "Partial [`svs_core::Camera`]: only present fields change. Also the screenshot\nrequest's camera override (§13.5), merged onto the session camera.",
+      "properties": {
+        "distance_km": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pitch_deg": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "projection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Projection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target_km": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "vertical_exaggeration": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "yaw_deg": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Command": {
+      "description": "One change to the session. Applied only through [`reduce`] (§12.2).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Go to the frame nearest `time_s` (floor(u + 0.5) on the frame index).",
+          "properties": {
+            "op": {
+              "const": "set_time",
+              "type": "string"
+            },
+            "time_s": {
+              "description": "SW4 time (s).",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "op",
+            "time_s"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Go to a frame.",
+          "properties": {
+            "frame": {
+              "description": "Frame index; ≥ nt is `422 invalid`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "set_frame",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "frame"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Step frames (clamped, or wrapped when looping).",
+          "properties": {
+            "delta": {
+              "description": "Frames to move; negative = backwards.",
+              "format": "int32",
+              "type": "integer"
+            },
+            "op": {
+              "const": "step_frames",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "delta"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Start playback.",
+          "properties": {
+            "op": {
+              "const": "play",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stop playback.",
+          "properties": {
+            "op": {
+              "const": "pause",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Toggle playback.",
+          "properties": {
+            "op": {
+              "const": "toggle_play",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Set the playback speed (simulated s per wall s, 0.05..=8).",
+          "properties": {
+            "op": {
+              "const": "set_speed",
+              "type": "string"
+            },
+            "speed": {
+              "description": "Speed.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "op",
+            "speed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Set looping.",
+          "properties": {
+            "looping": {
+              "description": "Whether playback wraps.",
+              "type": "boolean"
+            },
+            "op": {
+              "const": "set_looping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "looping"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Set the playback direction (the GUI time bar's direction control, §17.1).",
+          "properties": {
+            "direction": {
+              "description": "+1 forward, −1 backward; anything else is `422 invalid`.",
+              "format": "int8",
+              "maximum": 127,
+              "minimum": -128,
+              "type": "integer"
+            },
+            "op": {
+              "const": "set_direction",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add a slice; its id is reported in [`Applied::created`].",
+          "properties": {
+            "label": {
+              "description": "Optional label.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "add_slice",
+              "type": "string"
+            },
+            "spec": {
+              "$ref": "#/$defs/SliceSpec",
+              "description": "Where."
+            }
+          },
+          "required": [
+            "op",
+            "spec"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move a slice along its normal.",
+          "properties": {
+            "id": {
+              "description": "Slice id.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "move_slice",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/SlicePosition",
+              "description": "New position."
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change an oblique slice; absent fields stay.",
+          "properties": {
+            "dip_deg": {
+              "description": "New dip (degrees, 0..=90).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Slice id (must be oblique).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "set_oblique",
+              "type": "string"
+            },
+            "point_km": {
+              "description": "New point, world km.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "strike_deg": {
+              "description": "New strike (degrees).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove a slice.",
+          "properties": {
+            "id": {
+              "description": "Slice id.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "remove_slice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Show or hide a slice.",
+          "properties": {
+            "id": {
+              "description": "Slice id.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "set_slice_visible",
+              "type": "string"
+            },
+            "visible": {
+              "description": "Visibility.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "visible"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change what a slice shows.",
+          "properties": {
+            "id": {
+              "description": "Slice id.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "layer": {
+              "$ref": "#/$defs/SliceLayer",
+              "description": "Layer."
+            },
+            "op": {
+              "const": "set_slice_layer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id",
+            "layer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change layer visibility; only the given fields change.",
+          "properties": {
+            "layers": {
+              "$ref": "#/$defs/LayersPatch",
+              "description": "The changes."
+            },
+            "op": {
+              "const": "set_layers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "layers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change the display; only the given fields change (`null` resets one to its default).",
+          "properties": {
+            "display": {
+              "$ref": "#/$defs/DisplayPatch",
+              "description": "The changes."
+            },
+            "op": {
+              "const": "set_display",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "display"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Back to the store's display defaults.",
+          "properties": {
+            "op": {
+              "const": "reset_display",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change the camera; only the given fields change.",
+          "properties": {
+            "camera": {
+              "$ref": "#/$defs/CameraPatch",
+              "description": "The changes."
+            },
+            "op": {
+              "const": "set_camera",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "camera"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Back to the initial camera.",
+          "properties": {
+            "op": {
+              "const": "reset_camera",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Frame the whole domain from the current direction.",
+          "properties": {
+            "op": {
+              "const": "frame_all",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "WP-TOPO2: a named view, framed on the whole domain: `map` (orthographic, straight\ndown, map north up), `default` (the initial camera), `x` / `y` (horizontal, looking\nalong world +X / +Y) or `z` (straight down, world +Y up). The GUI keys `m`, `1`–`3`\nsend the same command.",
+          "properties": {
+            "op": {
+              "const": "set_view",
+              "type": "string"
+            },
+            "view": {
+              "$ref": "#/$defs/ViewPreset",
+              "description": "The view."
+            }
+          },
+          "required": [
+            "op",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Add an already resolved pick (§12.3: picking happens before the reducer).",
+          "properties": {
+            "hit": {
+              "$ref": "#/$defs/PickHit",
+              "description": "The hit."
+            },
+            "op": {
+              "const": "add_pick",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "hit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove a pick.",
+          "properties": {
+            "id": {
+              "description": "Pick id.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "remove_pick",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove all picks.",
+          "properties": {
+            "op": {
+              "const": "clear_picks",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change the plot panel; only the given fields change.",
+          "properties": {
+            "op": {
+              "const": "set_plot",
+              "type": "string"
+            },
+            "plot": {
+              "$ref": "#/$defs/PlotPatch",
+              "description": "The changes."
+            }
+          },
+          "required": [
+            "op",
+            "plot"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Replace the level-of-detail policy.",
+          "properties": {
+            "lod": {
+              "$ref": "#/$defs/LodPolicy",
+              "description": "The policy."
+            },
+            "op": {
+              "const": "set_lod",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "lod"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move one block face inwards or back (§27.8). `to` as for axis slices: a user\nposition (km; depth for `depth`, world Y for `east_west`, world X for\n`north_south`), a delta, a level-0 index or a delta in nodes. Clamps to the grid and\nso that `lo ≤ hi`, with a note.",
+          "properties": {
+            "axis": {
+              "$ref": "#/$defs/CutAxis",
+              "description": "Which face family."
+            },
+            "op": {
+              "const": "set_cut",
+              "type": "string"
+            },
+            "side": {
+              "$ref": "#/$defs/CutSide",
+              "description": "Which end."
+            },
+            "to": {
+              "$ref": "#/$defs/SlicePosition",
+              "description": "Where to."
+            }
+          },
+          "required": [
+            "op",
+            "axis",
+            "side",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Restore the uncut block.",
+          "properties": {
+            "op": {
+              "const": "reset_cuts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Replace the whole state from a saved view (§12.5).",
+          "properties": {
+            "op": {
+              "const": "load_view",
+              "type": "string"
+            },
+            "strict": {
+              "default": false,
+              "description": "Refuse (`409 conflict`) a view saved on another store.",
+              "type": "boolean"
+            },
+            "view": {
+              "$ref": "#/$defs/SavedView",
+              "description": "The view. R0: boxed (clippy `large_enum_variant`); the JSON is unchanged."
+            }
+          },
+          "required": [
+            "op",
+            "view"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Playback driver only: next frame in the playback direction.",
+          "properties": {
+            "op": {
+              "const": "advance",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CommandBatch": {
+      "additionalProperties": false,
+      "description": "A list of commands applied atomically (all or nothing), with optimistic concurrency.",
+      "properties": {
+        "commands": {
+          "description": "The commands, in order.",
+          "items": {
+            "$ref": "#/$defs/Command"
+          },
+          "type": "array"
+        },
+        "if_revision": {
+          "default": null,
+          "description": "Apply only if the session is at this revision, else `409 conflict`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "commands"
+      ],
+      "type": "object"
+    },
+    "CommandsRequest": {
+      "additionalProperties": false,
+      "description": "`POST /commands` body.",
+      "properties": {
+        "commands": {
+          "description": "The batch.",
+          "items": {
+            "$ref": "#/$defs/Command"
+          },
+          "type": "array"
+        },
+        "if_revision": {
+          "default": null,
+          "description": "Optimistic concurrency.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "default": 30000,
+          "description": "Wait timeout (ms).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wait": {
+          "$ref": "#/$defs/WaitMode",
+          "default": "none",
+          "description": "Wait for readiness of the new revision."
+        }
+      },
+      "required": [
+        "commands"
+      ],
+      "type": "object"
+    },
+    "CommandsResponse": {
+      "description": "`POST /commands` (and `POST /state`) response.",
+      "properties": {
+        "created": {
+          "$ref": "#/$defs/Created",
+          "description": "Created ids."
+        },
+        "notes": {
+          "description": "Clamps and adjustments.",
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "New revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ViewState",
+          "description": "The new state."
+        },
+        "status": {
+          "$ref": "#/$defs/Status",
+          "description": "Status at reply time (ready if `wait = ready` succeeded)."
+        }
+      },
+      "required": [
+        "revision",
+        "created",
+        "notes",
+        "state",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ContextSummary": {
+      "description": "What `/info` reports about the context.",
+      "properties": {
+        "attribution": {
+          "description": "The attribution line (shown whenever a context layer is visible).",
+          "type": "string"
+        },
+        "basin_names": {
+          "description": "Distinct basin names.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lines": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Polylines per line kind present (`\"lake\": 22`, ...).",
+          "type": "object"
+        },
+        "stations": {
+          "description": "Number of stations.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "towns": {
+          "description": "Number of towns.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "towns",
+        "stations",
+        "lines",
+        "basin_names",
+        "attribution"
+      ],
+      "type": "object"
+    },
+    "Created": {
+      "description": "Ids created by a batch (`created` of `POST /commands`, §13.2).",
+      "properties": {
+        "picks": {
+          "description": "New pick ids, in command order.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "slices": {
+          "description": "New slice ids, in command order.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "slices",
+        "picks"
+      ],
+      "type": "object"
+    },
+    "CutAxis": {
+      "description": "Which family of block faces a cut moves, in the slice kinds' terms (§13.1): `depth`\nmoves the top/bottom faces (k), `east_west` the faces at fixed i (positions are world\nY, as for E–W sections), `north_south` the faces at fixed j (world X).",
+      "oneOf": [
+        {
+          "const": "depth",
+          "description": "k: top (lo) and bottom (hi) faces.",
+          "type": "string"
+        },
+        {
+          "const": "east_west",
+          "description": "i: the faces at fixed i.",
+          "type": "string"
+        },
+        {
+          "const": "north_south",
+          "description": "j: the faces at fixed j.",
+          "type": "string"
+        }
+      ]
+    },
+    "CutSide": {
+      "description": "Which end of an axis a cut moves.",
+      "oneOf": [
+        {
+          "const": "lo",
+          "description": "The low-index face (the top face for `depth`).",
+          "type": "string"
+        },
+        {
+          "const": "hi",
+          "description": "The high-index face.",
+          "type": "string"
+        }
+      ]
+    },
+    "DataFormat": {
+      "description": "Encoding of numeric responses (`format=`).",
+      "oneOf": [
+        {
+          "const": "json",
+          "description": "JSON (default).",
+          "type": "string"
+        },
+        {
+          "const": "csv",
+          "description": "CSV (moment rate).",
+          "type": "string"
+        },
+        {
+          "const": "npy",
+          "description": "NumPy `.npy` v1.0, little-endian, C order.",
+          "type": "string"
+        }
+      ]
+    },
+    "DiscoveryFile": {
+      "description": "`$XDG_RUNTIME_DIR/sim-vis-3d/session-<pid>.json` (mode 0600), read by `svs ctl` and\n`svs mcp` to find a running session.",
+      "properties": {
+        "pid": {
+          "description": "Server process id.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_utc": {
+          "description": "Start time, RFC 3339 UTC.",
+          "type": "string"
+        },
+        "store": {
+          "description": "Store path.",
+          "type": "string"
+        },
+        "token": {
+          "description": "Bearer token; `None` with `--no-token`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Base URL, e.g. `http://127.0.0.1:7878/api/v1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "pid",
+        "store",
+        "started_utc"
+      ],
+      "type": "object"
+    },
+    "DisplayDefaults": {
+      "description": "Default normalisation of each display kind (`/display` attributes).",
+      "properties": {
+        "surface_vmax": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "`surface_{kind}_vmax`.",
+          "type": "object"
+        },
+        "vmax": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "`{kind}_vmax` (m/s).",
+          "type": "object"
+        }
+      },
+      "required": [
+        "vmax",
+        "surface_vmax"
+      ],
+      "type": "object"
+    },
+    "DisplayKind": {
+      "description": "A display kind (DESIGN.md §7, §26.3).\n\nGenerated from `enums.display_kinds`; serialises as the store's own string.",
+      "oneOf": [
+        {
+          "const": "mag",
+          "description": "`mag`",
+          "type": "string"
+        },
+        {
+          "const": "peak_mag",
+          "description": "`peak_mag`",
+          "type": "string"
+        }
+      ]
+    },
+    "DisplayPatch": {
+      "additionalProperties": false,
+      "description": "Partial [`crate::DisplayState`]. A missing key leaves a field alone; for the fields that\nare `Option` in the state, `null` resets to the default (see [`crate::patch`]).",
+      "properties": {
+        "decades": {
+          "description": "Decades; `null` = 2.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "face_layer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SliceLayer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the block's faces show (R6: the GUI's Vs overlay)."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Display kind."
+        },
+        "label_density": {
+          "description": "WP-CTX2: context label density, 0..=2.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "relief_shading": {
+          "description": "WP-TOPO: hill-shading strength, 0..=1.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scale"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scale; `null` = the kind's default."
+        },
+        "slip_max_m": {
+          "description": "Slip range top (m); `null` = store default.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "surface_own_range": {
+          "description": "Surface own range.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "vmax": {
+          "description": "vmax; `null` = store default; ≤ 0 is `422 invalid`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vs_range_m_s": {
+          "description": "Vs range (m/s); `null` = store default.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DisplayState": {
+      "additionalProperties": false,
+      "description": "Display kind and colour range (§12.1). `None` fields mean \"the store/kind default\".",
+      "properties": {
+        "decades": {
+          "default": null,
+          "description": "Decades for log/asinh; `None` = 2.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "face_layer": {
+          "$ref": "#/$defs/SliceLayer",
+          "description": "What the block's faces show (§27.8): the wavefield (default), Vs, or the wave over\nVs. R6: added for the GUI's \"Vs overlay\" layer (the design has no block-face layer);\nfaces that are not `wave` are drawn from the volume, not the surface dataset.\nOmitted from JSON while `wave`."
+        },
+        "kind": {
+          "$ref": "#/$defs/DisplayKind",
+          "default": "mag",
+          "description": "Display kind (§26.3: `mag` or `peak_mag`)."
+        },
+        "label_density": {
+          "description": "WP-CTX2: how many context labels to place, 0..=2 (default 1 = up to\n[`CONTEXT_LABEL_CAP`] labels; the cap scales with it). Omitted from JSON while 1.",
+          "format": "float",
+          "type": "number"
+        },
+        "relief_shading": {
+          "description": "WP-TOPO: hill-shading strength of the relief, 0..=1 (0 off; default\n[`DEFAULT_RELIEF_SHADING`]). Only curvilinear stores have relief to shade. Omitted\nfrom JSON while at the default.",
+          "format": "float",
+          "type": "number"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scale"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Scale; `None` = the kind's default (§7)."
+        },
+        "slip_max_m": {
+          "default": null,
+          "description": "Slip colour range top (m); `None` = `/rupture` `slip_max_m`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "surface_own_range": {
+          "default": true,
+          "description": "Whether the free surface uses `surface_{kind}_vmax` (default true).",
+          "type": "boolean"
+        },
+        "vmax": {
+          "default": null,
+          "description": "Colour range top (m/s); `None` = `/display {kind}_vmax`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vs_range_m_s": {
+          "default": null,
+          "description": "Vs colour range (m/s); `None` = `/material/vs` [p1, p99].",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ErrorCode": {
+      "description": "Error codes of §13.3, plus `decode_failed` from §12.4's event example.",
+      "oneOf": [
+        {
+          "const": "bad_request",
+          "description": "400: malformed JSON, unknown op or field.",
+          "type": "string"
+        },
+        {
+          "const": "unauthorised",
+          "description": "401: missing or wrong token.",
+          "type": "string"
+        },
+        {
+          "const": "forbidden",
+          "description": "403: bad `Host` or foreign `Origin`.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "404: unknown slice, pick, segment, curve.",
+          "type": "string"
+        },
+        {
+          "const": "conflict",
+          "description": "409: `if_revision` mismatch, or a strict `LoadView` on another store.",
+          "type": "string"
+        },
+        {
+          "const": "playing",
+          "description": "409: waiting for `ready` while playing.",
+          "type": "string"
+        },
+        {
+          "const": "invalid",
+          "description": "422: value out of domain.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "503: store or GPU failure; headless without an adapter.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "504: `wait` or screenshot readiness exceeded `timeout_ms` (detail has `status`).",
+          "type": "string"
+        },
+        {
+          "const": "decode_failed",
+          "description": "R0: §12.4 shows an `error` event with code `decode_failed`, absent from §13.3's\ntable. As an HTTP status it maps to 503.",
+          "type": "string"
+        }
+      ]
+    },
+    "Event": {
+      "description": "One event. Serde form (externally tagged, `{\"state\": {...}}`) is for in-process use and\nthe JSON Schema; the wire form is SSE (`name` + `data_json`).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A batch was accepted.",
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/StateEvent"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A revision became ready.",
+          "properties": {
+            "ready": {
+              "$ref": "#/$defs/ReadyEvent"
+            }
+          },
+          "required": [
+            "ready"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Status changed (throttled to 4 Hz while loading).",
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/Status"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Something failed outside a request (e.g. a decode).",
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/ApiError"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FrameStats": {
+      "description": "What the last presented frame cost (WP-R5, §27.7). Decode figures are the work done for\nthat frame's planes, whenever it happened (decode-ahead included).",
+      "properties": {
+        "bytes_requested": {
+          "description": "Bytes the store returned for this frame's planes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "description": "Whether every plane was at its selected level (else a coarser stand-in was drawn).",
+          "type": "boolean"
+        },
+        "decode_ms": {
+          "description": "Worker milliseconds spent in the store for this frame's planes.",
+          "format": "double",
+          "type": "number"
+        },
+        "frame": {
+          "description": "Frame (time index) presented.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "levels": {
+          "description": "Level per drawn plane.",
+          "items": {
+            "$ref": "#/$defs/PlaneLevel"
+          },
+          "type": "array"
+        },
+        "presented": {
+          "description": "Frames presented since the session started.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "render_ms": {
+          "description": "Milliseconds encoding and submitting the draw (render thread).",
+          "format": "double",
+          "type": "number"
+        },
+        "revision": {
+          "description": "Revision of the presented frame.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upload_ms": {
+          "description": "Milliseconds uploading textures for this frame (render thread).",
+          "format": "double",
+          "type": "number"
+        },
+        "values_decoded": {
+          "description": "Values the store decoded for this frame's planes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "presented",
+        "revision",
+        "frame",
+        "complete",
+        "values_decoded",
+        "bytes_requested",
+        "decode_ms",
+        "upload_ms",
+        "render_ms",
+        "levels"
+      ],
+      "type": "object"
+    },
+    "FramesInfo": {
+      "description": "Frame summary of `/info`.",
+      "properties": {
+        "dt_s": {
+          "description": "Frame interval (s).",
+          "format": "double",
+          "type": "number"
+        },
+        "n": {
+          "description": "Number of frames.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "t0_s": {
+          "description": "Time of frame 0 (s).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "n",
+        "t0_s",
+        "dt_s"
+      ],
+      "type": "object"
+    },
+    "GpuInfo": {
+      "description": "The wgpu adapter in use (also `GET /health`'s `gpu`).",
+      "properties": {
+        "adapter": {
+          "description": "Adapter name, e.g. \"NVIDIA GeForce RTX 2060\" or \"llvmpipe (LLVM ...)\".",
+          "type": "string"
+        },
+        "backend": {
+          "description": "Backend, e.g. \"vulkan\".",
+          "type": "string"
+        },
+        "driver": {
+          "description": "Driver name and version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "adapter",
+        "backend",
+        "driver"
+      ],
+      "type": "object"
+    },
+    "GridInfo": {
+      "description": "Grid summary of `/info`.",
+      "properties": {
+        "azimuth_deg": {
+          "description": "Grid azimuth (degrees).",
+          "format": "double",
+          "type": "number"
+        },
+        "h_m": {
+          "description": "Level-0 node spacing (m).",
+          "format": "double",
+          "type": "number"
+        },
+        "origin_m": {
+          "description": "SW4 origin (m).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "shape": {
+          "description": "(ni, nj, nk).",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "h_m",
+        "origin_m",
+        "shape",
+        "azimuth_deg"
+      ],
+      "type": "object"
+    },
+    "GuiView": {
+      "description": "The literal `\"gui\"`.",
+      "oneOf": [
+        {
+          "const": "gui",
+          "description": "The GUI's view.",
+          "type": "string"
+        }
+      ]
+    },
+    "HealthResponse": {
+      "description": "`GET /health`.",
+      "properties": {
+        "gpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The adapter; `None` headless without one."
+        },
+        "ok": {
+          "description": "Always true when the server answers.",
+          "type": "boolean"
+        },
+        "store": {
+          "description": "Store path.",
+          "type": "string"
+        },
+        "version": {
+          "description": "svs version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "version",
+        "store"
+      ],
+      "type": "object"
+    },
+    "ImageWhat": {
+      "description": "What a slice image holds (§13.6).",
+      "oneOf": [
+        {
+          "const": "display",
+          "description": "(rows, cols) `mag` decoded from the stored codes, before normalisation.",
+          "type": "string"
+        },
+        {
+          "const": "vs",
+          "description": "(rows, cols) Vs.",
+          "type": "string"
+        },
+        {
+          "const": "rgb",
+          "description": "(rows, cols, 3) u8 from the CPU colour path.",
+          "type": "string"
+        }
+      ]
+    },
+    "InfoResponse": {
+      "description": "`GET /info`: store summary (§13.2).\n\nR0: §13.2 lists the contents in prose; the field names below are R0's.",
+      "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "WP-CTX2: geographic context counts and attribution (absent without `/context`)."
+        },
+        "display": {
+          "$ref": "#/$defs/DisplayDefaults",
+          "description": "Default vmax per kind (and on the surface)."
+        },
+        "envelope": {
+          "default": false,
+          "description": "Whether each stored frame is a window maximum (`layout.time_aggregate = \"max\"`, the\n`small` preset, §30.2) rather than an instantaneous frame. R7: added.",
+          "type": "boolean"
+        },
+        "format_version": {
+          "description": "Root `format_version`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frames": {
+          "$ref": "#/$defs/FramesInfo",
+          "description": "Frame times."
+        },
+        "grid": {
+          "$ref": "#/$defs/GridInfo",
+          "description": "Level-0 grid."
+        },
+        "layout": {
+          "description": "The schema's `layout` object (provisional until WP4b)."
+        },
+        "levels": {
+          "description": "Pyramid levels.",
+          "items": {
+            "$ref": "#/$defs/LevelSummary"
+          },
+          "type": "array"
+        },
+        "relief": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReliefInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "WP-TOPO2: the relief of a curvilinear store (absent on a flat store)."
+        },
+        "rupture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuptureSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Rupture summary."
+        },
+        "store": {
+          "description": "Store path.",
+          "type": "string"
+        },
+        "time_aggregate": {
+          "default": "",
+          "description": "`\"none\"` or `\"max\"` (root `time_aggregate`, §30.2).",
+          "type": "string"
+        },
+        "time_stride": {
+          "default": 0,
+          "description": "Source frames per stored frame (root `time_stride`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "units": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Unit of each API quantity (`\"mag\": \"m/s\"`, `\"position\": \"km\"`, ...).",
+          "type": "object"
+        },
+        "vp_max_m_s": {
+          "description": "`/material/vp` max (m/s).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vs_range_m_s": {
+          "description": "`/material/vs` [p1, p99] (m/s).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "world_frame": {
+          "description": "The world-frame string (§3).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "store",
+        "format_version",
+        "grid",
+        "levels",
+        "frames",
+        "display",
+        "units",
+        "world_frame",
+        "layout"
+      ],
+      "type": "object"
+    },
+    "Layers": {
+      "additionalProperties": false,
+      "description": "Layer visibility (§12.1).",
+      "properties": {
+        "basins": {
+          "default": true,
+          "description": "WP-CTX2: named basin outlines.",
+          "type": "boolean"
+        },
+        "coast": {
+          "default": true,
+          "description": "WP-CTX2: coastline.",
+          "type": "boolean"
+        },
+        "colour_bar": {
+          "default": true,
+          "description": "Colour bar overlay.",
+          "type": "boolean"
+        },
+        "compass": {
+          "default": true,
+          "description": "Compass overlay.",
+          "type": "boolean"
+        },
+        "domain_box": {
+          "default": true,
+          "description": "Domain box.",
+          "type": "boolean"
+        },
+        "hypocentre": {
+          "default": true,
+          "description": "Hypocentre star.",
+          "type": "boolean"
+        },
+        "isochrones": {
+          "default": false,
+          "description": "Rupture isochrones.",
+          "type": "boolean"
+        },
+        "labels": {
+          "default": true,
+          "description": "Slice labels.",
+          "type": "boolean"
+        },
+        "lakes": {
+          "default": true,
+          "description": "WP-CTX2: lake outlines.",
+          "type": "boolean"
+        },
+        "pick_markers": {
+          "default": true,
+          "description": "Pick markers.",
+          "type": "boolean"
+        },
+        "rivers": {
+          "default": false,
+          "description": "WP-CTX2: rivers.",
+          "type": "boolean"
+        },
+        "roads": {
+          "default": false,
+          "description": "WP-CTX2: roads.",
+          "type": "boolean"
+        },
+        "rupture": {
+          "default": true,
+          "description": "Rupture mesh.",
+          "type": "boolean"
+        },
+        "stations": {
+          "default": true,
+          "description": "WP-CTX2: seismic station markers and labels.",
+          "type": "boolean"
+        },
+        "surface": {
+          "default": true,
+          "description": "Free surface.",
+          "type": "boolean"
+        },
+        "towns": {
+          "default": true,
+          "description": "WP-CTX2: town markers and labels.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LayersPatch": {
+      "additionalProperties": false,
+      "description": "Partial [`crate::Layers`]: only present fields change.",
+      "properties": {
+        "basins": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "coast": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "colour_bar": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "compass": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain_box": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hypocentre": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "isochrones": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "labels": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "lakes": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pick_markers": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rivers": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "roads": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rupture": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "stations": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "surface": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "towns": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LevelChoice": {
+      "description": "A level choice: automatic (§16.2) or fixed. JSON `\"auto\"` or `{\"level\": 2}`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Chosen from the decode cost.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A fixed level.",
+          "properties": {
+            "level": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "level"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LevelStatus": {
+      "description": "Volume level shown and targeted.",
+      "properties": {
+        "shown": {
+          "description": "Level drawn; `None` before the first upload.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "Level the planner wants.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    },
+    "LevelSummary": {
+      "description": "A level of `/info`.",
+      "properties": {
+        "factors": {
+          "description": "Cumulative per-axis factors from level 0 (§27.1).",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "level": {
+          "description": "Level number.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shape": {
+          "description": "(ni_L, nj_L, nk_L).",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "level",
+        "factors",
+        "shape"
+      ],
+      "type": "object"
+    },
+    "LodPolicy": {
+      "additionalProperties": false,
+      "description": "Level-of-detail policy (§12.1, §16).",
+      "properties": {
+        "pause_full_resolution": {
+          "default": true,
+          "description": "Whether paused axis slices get level-0 planes.",
+          "type": "boolean"
+        },
+        "play_level": {
+          "$ref": "#/$defs/LevelChoice",
+          "default": "auto",
+          "description": "Level while playing."
+        }
+      },
+      "type": "object"
+    },
+    "MemoryStatus": {
+      "description": "Memory against budgets (bytes).",
+      "properties": {
+        "ram_budget": {
+          "description": "RAM budget.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ram_bytes": {
+          "description": "RAM in decoded caches.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vram_budget": {
+          "description": "VRAM budget.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vram_bytes": {
+          "description": "VRAM in our textures and buffers.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ram_bytes",
+        "ram_budget",
+        "vram_bytes",
+        "vram_budget"
+      ],
+      "type": "object"
+    },
+    "MomentCurve": {
+      "description": "A moment-rate curve under `/rupture/moment_rate`.\n\nGenerated from `enums.moment_rate_curves`; serialises as the store's own string.",
+      "oneOf": [
+        {
+          "const": "sw4_mu_prefiltered",
+          "description": "`sw4_mu_prefiltered`",
+          "type": "string"
+        },
+        {
+          "const": "sw4_mu",
+          "description": "`sw4_mu`",
+          "type": "string"
+        },
+        {
+          "const": "generator",
+          "description": "`generator`",
+          "type": "string"
+        }
+      ]
+    },
+    "MomentPair": {
+      "description": "Seismic moment with the generator's and SW4's rigidity (`m0_nm` of §13.2).",
+      "properties": {
+        "generator": {
+          "description": "Generator rigidity (N m).",
+          "format": "double",
+          "type": "number"
+        },
+        "sw4": {
+          "description": "SW4 model rigidity (N m).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "generator",
+        "sw4"
+      ],
+      "type": "object"
+    },
+    "MomentRate": {
+      "description": "A moment-rate curve (`GET /moment-rate`, §13.2):\n`{\"curve\", \"time_s\", \"rate_nm_s\", \"m0_nm\", \"units\": \"N m/s\"}`. Time may be negative.",
+      "properties": {
+        "curve": {
+          "$ref": "#/$defs/MomentCurve",
+          "description": "Which curve."
+        },
+        "m0_nm": {
+          "description": "Seismic moment of this curve's rigidity (N m).",
+          "format": "double",
+          "type": "number"
+        },
+        "rate_nm_s": {
+          "description": "Moment rate (N m/s).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "time_s": {
+          "description": "Sample times (s).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "units": {
+          "description": "`\"N m/s\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "curve",
+        "time_s",
+        "rate_nm_s",
+        "m0_nm",
+        "units"
+      ],
+      "type": "object"
+    },
+    "MomentRateQuery": {
+      "description": "`GET /moment-rate` query.",
+      "properties": {
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MomentCurve"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "t0": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "t1": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NodeOfPixel": {
+      "description": "The §3 pixel-to-node rule of an axis slice image.",
+      "properties": {
+        "formula": {
+          "description": "e.g. \"(i, j=col, k=nk-1-row)\".",
+          "type": "string"
+        },
+        "index": {
+          "description": "The fixed index.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "formula",
+        "index"
+      ],
+      "type": "object"
+    },
+    "Note": {
+      "description": "A note about an accepted batch: a clamp, a snap, a `LoadView` adjustment (§12.2, §12.5).\n\nR0: the design says only \"reported in `Applied.notes`\"; a note names the command it\ncame from by its index in the batch.",
+      "properties": {
+        "command": {
+          "description": "Index of the command in its batch.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "description": "Human-readable text, e.g. \"slice 2: 99.0 km clamped to 40.0 km\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Orientation": {
+      "description": "Slice placement. Axis slices store the exact level-0 node index.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Depth slice at node layer k.",
+          "properties": {
+            "depth": {
+              "additionalProperties": false,
+              "properties": {
+                "k": {
+                  "description": "Level-0 k.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "k"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "depth"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "East–west section at node i.",
+          "properties": {
+            "east_west": {
+              "additionalProperties": false,
+              "properties": {
+                "i": {
+                  "description": "Level-0 i.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "i"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "east_west"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "North–south section at node j.",
+          "properties": {
+            "north_south": {
+              "additionalProperties": false,
+              "properties": {
+                "j": {
+                  "description": "Level-0 j.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "j"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "north_south"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Oblique plane (§3).",
+          "properties": {
+            "oblique": {
+              "additionalProperties": false,
+              "properties": {
+                "dip_deg": {
+                  "description": "Dip, degrees in [0, 90].",
+                  "format": "double",
+                  "type": "number"
+                },
+                "point_km": {
+                  "description": "A point on the plane, world km.",
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "strike_deg": {
+                  "description": "Strike, degrees clockwise from world +Y.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "point_km",
+                "strike_deg",
+                "dip_deg"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "oblique"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Origin": {
+      "description": "Who submitted a batch. JSON `\"gui\"`, `{\"api\": {\"client\": \"claude\"}}`, `\"playback\"`.",
+      "oneOf": [
+        {
+          "const": "gui",
+          "description": "The window.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An HTTP client.",
+          "properties": {
+            "api": {
+              "properties": {
+                "client": {
+                  "description": "Client name. R0: from the optional `X-Svs-Client` request header; `\"api\"` when\nthe header is absent (design silent).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "client"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "api"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "playback",
+          "description": "The residency thread's playback driver.",
+          "type": "string"
+        }
+      ]
+    },
+    "Overlays": {
+      "additionalProperties": false,
+      "description": "Screenshot overlays (§13.5).",
+      "properties": {
+        "colour_bar": {
+          "default": true,
+          "type": "boolean"
+        },
+        "compass": {
+          "default": true,
+          "type": "boolean"
+        },
+        "labels": {
+          "default": true,
+          "type": "boolean"
+        },
+        "picks": {
+          "default": true,
+          "type": "boolean"
+        },
+        "time": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Pending": {
+      "description": "Outstanding work.",
+      "properties": {
+        "decode_jobs": {
+          "description": "Queued and running decode jobs.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "decode_jobs"
+      ],
+      "type": "object"
+    },
+    "Pick": {
+      "additionalProperties": false,
+      "description": "A pick: a marker with a position label (§12.1; R9: no series, §26.2).\n\nR0: §13.2 says `PickHit` is \"also embedded in `Pick`\", while §12.1 lists `Pick`'s fields\nflat. The fields are kept flat as in §12.1 (target, node, node_km, hit_km are those of\nthe `PickHit`); the hit's time-dependent `value` and `rupture` parts are not stored in\nstate.",
+      "properties": {
+        "colour": {
+          "description": "Marker colour (from the fixed 8-colour palette).",
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "hit_km": {
+          "description": "The hit position (km).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "id": {
+          "description": "Session-stable id.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "description": "Legend label (\"1: depth 2.0 km, node (80, 80, 10)\").",
+          "type": "string"
+        },
+        "node": {
+          "description": "Snapped level-0 node.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "node_km": {
+          "description": "The node's world position (km).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "target": {
+          "$ref": "#/$defs/PickTarget",
+          "description": "What was hit."
+        }
+      },
+      "required": [
+        "id",
+        "target",
+        "node",
+        "node_km",
+        "hit_km",
+        "colour",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PickHit": {
+      "additionalProperties": false,
+      "description": "A resolved pick (§13.2):\n`{\"target\": {\"rupture\": {...}}, \"hit_km\": [...], \"node\": [...], \"node_km\": [...],\n\"rupture\": {...}}`. R9 (§26.2): a pick is a marker with a position label; it carries no\nvalue or series.",
+      "properties": {
+        "hit_km": {
+          "description": "Hit position, world km (vertical exaggeration undone).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "node": {
+          "description": "Snapped level-0 node.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "node_km": {
+          "description": "The node's world position (km).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "rupture": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PickRupture"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For rupture hits: the cell's timing and slip."
+        },
+        "target": {
+          "$ref": "#/$defs/PickTarget",
+          "description": "What was hit."
+        }
+      },
+      "required": [
+        "target",
+        "hit_km",
+        "node",
+        "node_km"
+      ],
+      "type": "object"
+    },
+    "PickRequest": {
+      "anyOf": [
+        {
+          "description": "A world position (snapped per §3).",
+          "properties": {
+            "world_km": {
+              "description": "World km.",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "world_km"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A pixel of a view.",
+          "properties": {
+            "screen_px": {
+              "description": "Pixel (x right, y down).",
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "view": {
+              "$ref": "#/$defs/PickView",
+              "default": "gui",
+              "description": "Which view (default the GUI's)."
+            }
+          },
+          "required": [
+            "screen_px"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "`POST /pick` body: `{\"world_km\": [X,Y,Z]}` or `{\"screen_px\": [x,y], \"view\": ...}`, with\n`\"add\"` (default true).",
+      "properties": {
+        "add": {
+          "default": true,
+          "description": "Add the hit as a pick (`false`: just return it).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "PickResponse": {
+      "description": "`POST /pick` response.",
+      "properties": {
+        "hit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PickHit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The hit, or `None`."
+        },
+        "pick_id": {
+          "description": "Id of the added pick.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Revision after the request.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "type": "object"
+    },
+    "PickRupture": {
+      "additionalProperties": false,
+      "description": "The rupture part of a [`PickHit`].",
+      "properties": {
+        "final_slip_m": {
+          "description": "Final slip (m).",
+          "format": "double",
+          "type": "number"
+        },
+        "onset_s": {
+          "description": "Cell onset (s).",
+          "format": "double",
+          "type": "number"
+        },
+        "slip_so_far_m": {
+          "description": "Slip so far at the current time (m).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "onset_s",
+        "slip_so_far_m",
+        "final_slip_m"
+      ],
+      "type": "object"
+    },
+    "PickTarget": {
+      "description": "What a pick hit (§12.1, JSON in §13.2).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A slice.",
+          "properties": {
+            "slice": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "description": "Slice id.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "slice"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "surface",
+          "description": "The free surface.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A rupture cell.",
+          "properties": {
+            "rupture": {
+              "additionalProperties": false,
+              "properties": {
+                "cell": {
+                  "description": "(dip, strike) cell index.",
+                  "items": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "segment": {
+                  "description": "Segment name.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "segment",
+                "cell"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "rupture"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "world",
+          "description": "Nothing drawn: a world position.",
+          "type": "string"
+        }
+      ]
+    },
+    "PickView": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GuiView",
+          "description": "The window's current camera and viewport (1600×1000 headless)."
+        },
+        {
+          "description": "An explicit camera and viewport.",
+          "properties": {
+            "camera": {
+              "$ref": "#/$defs/Camera",
+              "description": "Camera."
+            },
+            "size": {
+              "description": "Viewport (px).",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "camera",
+            "size"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The view of a screen pick: `\"gui\"` or `{\"camera\": Camera, \"size\": [w, h]}`."
+    },
+    "PlaneLevel": {
+      "description": "The level a drawn plane was selected at (§27.4).",
+      "properties": {
+        "level": {
+          "description": "Selected level.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plane": {
+          "description": "`face:{i_lo,i_hi,j_lo,j_hi,top,bottom}`, `slice:{id}` or `volume`.",
+          "type": "string"
+        },
+        "shown": {
+          "description": "Level drawn (`None`: sampled from the coarsest volume).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "plane",
+        "level"
+      ],
+      "type": "object"
+    },
+    "PlaybackStatus": {
+      "description": "Playback.",
+      "properties": {
+        "data_limited": {
+          "description": "Playback is slower than asked because data lags.",
+          "type": "boolean"
+        },
+        "effective_speed": {
+          "description": "Achieved simulated seconds per wall second.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "effective_speed",
+        "data_limited"
+      ],
+      "type": "object"
+    },
+    "PlotPatch": {
+      "additionalProperties": false,
+      "description": "Partial [`crate::PlotState`]: only present fields change.",
+      "properties": {
+        "moment_curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MomentCurve"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PlotState": {
+      "additionalProperties": false,
+      "description": "Plot panel (§12.1). R9 (§26.2): it always shows the rupture's moment rate with the\ntime cursor; only the curve is chosen.",
+      "properties": {
+        "moment_curve": {
+          "$ref": "#/$defs/MomentCurve",
+          "default": "sw4_mu_prefiltered",
+          "description": "Moment-rate curve shown."
+        }
+      },
+      "type": "object"
+    },
+    "PreloadStatus": {
+      "description": "Background preload (§16.2 level R).",
+      "properties": {
+        "frames_done": {
+          "description": "Frames decoded.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frames_total": {
+          "description": "Frames to decode.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "description": "Preload level; R0: `None` when nothing is preloaded (design writes `level`).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "frames_done",
+        "frames_total"
+      ],
+      "type": "object"
+    },
+    "ProjectResponse": {
+      "description": "`GET /project` response.",
+      "properties": {
+        "screen_px": {
+          "description": "Window physical pixels of the point.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "visible": {
+          "description": "In front of the camera and inside the 3D view.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "screen_px",
+        "visible"
+      ],
+      "type": "object"
+    },
+    "Projection": {
+      "description": "Camera projection (§12.1).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Perspective with a vertical field of view.",
+          "properties": {
+            "perspective": {
+              "additionalProperties": false,
+              "properties": {
+                "fov_y_deg": {
+                  "description": "Vertical field of view, degrees.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "fov_y_deg"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "perspective"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Orthographic with a fixed view height.",
+          "properties": {
+            "orthographic": {
+              "additionalProperties": false,
+              "properties": {
+                "height_km": {
+                  "description": "Height of the view, km.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "height_km"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "orthographic"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ReadyEvent": {
+      "description": "`event: ready`.",
+      "properties": {
+        "revision": {
+          "description": "The revision now ready.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shown_frame": {
+          "description": "Frame drawn.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "shown_frame"
+      ],
+      "type": "object"
+    },
+    "ReliefInfo": {
+      "description": "WP-TOPO2: relief summary of `/info`.",
+      "properties": {
+        "elevation_range_m": {
+          "description": "Free-surface elevation range (m).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "layer_weight": {
+          "description": "`\"stored\"` (`/grid/layer_weight`) or `\"linear_fallback\"` (an older store without\nit: w(k) linear in the layer depth).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "elevation_range_m",
+        "layer_weight"
+      ],
+      "type": "object"
+    },
+    "Resolution": {
+      "description": "Which data a screenshot draws (§13.5).",
+      "oneOf": [
+        {
+          "const": "target",
+          "description": "What the session would show when ready.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "Level-0 planes for axis slices.",
+          "type": "string"
+        }
+      ]
+    },
+    "RuptureResponse": {
+      "description": "`GET /rupture`.",
+      "properties": {
+        "hypocentre_km": {
+          "description": "Hypocentre, world km.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "m0_nm": {
+          "$ref": "#/$defs/MomentPair",
+          "description": "M0 with each rigidity."
+        },
+        "segments": {
+          "description": "Segments (name, n_cells, cell grid shape).",
+          "items": {
+            "$ref": "#/$defs/SegmentSummary"
+          },
+          "type": "array"
+        },
+        "slip_max_m": {
+          "description": "Max final slip (m).",
+          "format": "double",
+          "type": "number"
+        },
+        "slip_time_s": {
+          "description": "Slip frame times (s).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "segments",
+        "hypocentre_km",
+        "slip_max_m",
+        "m0_nm",
+        "slip_time_s"
+      ],
+      "type": "object"
+    },
+    "RuptureSlipResponse": {
+      "description": "`GET /rupture/slip` response.\n\nR0: §13.2 shows one segment's arrays; with no `segment` given the response lists every\nsegment, so the arrays sit per segment.",
+      "properties": {
+        "segments": {
+          "description": "Per segment.",
+          "items": {
+            "$ref": "#/$defs/SegmentSlip"
+          },
+          "type": "array"
+        },
+        "time_s": {
+          "description": "Requested time (s).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "time_s",
+        "segments"
+      ],
+      "type": "object"
+    },
+    "RuptureSummary": {
+      "description": "Rupture summary for `/info`, `/rupture` and the reducer (§13.2).",
+      "properties": {
+        "hypocentre_km": {
+          "description": "Hypocentre, world km.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "hypocentre_segment": {
+          "description": "Segment holding the hypocentre.",
+          "type": "string"
+        },
+        "hypocentre_strike_dip_deg": {
+          "description": "Strike and dip of the hypocentre's segment (degrees), for the GUI's \"oblique slice\nthrough the hypocentre\" button (§17.1). R0: not a store attribute; derived from the\nsegment's quads by the store reader.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "m0_nm": {
+          "$ref": "#/$defs/MomentPair",
+          "description": "Seismic moment (N m) with each rigidity."
+        },
+        "moment_rate_span_s": {
+          "description": "First and last moment-rate sample times (s); the first may be negative.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "n_cells": {
+          "description": "Total cells over all segments.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segments": {
+          "description": "Segments in fields-file order.",
+          "items": {
+            "$ref": "#/$defs/SegmentSummary"
+          },
+          "type": "array"
+        },
+        "slip_max_m": {
+          "description": "Max final slip (m).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "segments",
+        "n_cells",
+        "hypocentre_km",
+        "hypocentre_segment",
+        "slip_max_m",
+        "m0_nm",
+        "moment_rate_span_s",
+        "hypocentre_strike_dip_deg"
+      ],
+      "type": "object"
+    },
+    "SavedPickPosition": {
+      "additionalProperties": false,
+      "description": "A pick's node position.",
+      "properties": {
+        "id": {
+          "description": "Pick id.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node_km": {
+          "description": "Node position, world km.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "node_km"
+      ],
+      "type": "object"
+    },
+    "SavedPositions": {
+      "additionalProperties": false,
+      "description": "User positions recorded with a view (§12.5): per slice `position_km`, per pick\n`node_km`, and `time_s`.\n\nR0: the design gives only that comment; the shape is lists keyed by id. Oblique slices\nhave no entry (their `point_km` is already a position).",
+      "properties": {
+        "picks": {
+          "default": [],
+          "description": "Picks' node positions.",
+          "items": {
+            "$ref": "#/$defs/SavedPickPosition"
+          },
+          "type": "array"
+        },
+        "slices": {
+          "default": [],
+          "description": "Axis slices' user positions.",
+          "items": {
+            "$ref": "#/$defs/SavedSlicePosition"
+          },
+          "type": "array"
+        },
+        "time_s": {
+          "default": 0.0,
+          "description": "Time of the saved frame (s).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "SavedSlicePosition": {
+      "additionalProperties": false,
+      "description": "An axis slice's user position (§13.1 meanings).",
+      "properties": {
+        "id": {
+          "description": "Slice id.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "position_km": {
+          "description": "Depth (depth slice), world Y (E–W) or world X (N–S), km.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "position_km"
+      ],
+      "type": "object"
+    },
+    "SavedView": {
+      "description": "A saved view. The body of `GET /state` (plus `revision` and `status`, ignored on input),\nof `POST /state`, of `--state VIEW.json` and of File → Save view.\n\nUnknown top-level keys are ignored (so a `GET /state` body loads verbatim); unknown keys\ninside `state` are refused.",
+      "properties": {
+        "positions": {
+          "$ref": "#/$defs/SavedPositions",
+          "default": {
+            "picks": [],
+            "slices": [],
+            "time_s": 0.0
+          },
+          "description": "Positions to re-derive indices on another store.\n\nR0: `#[serde(default)]`: §13.2's `GET /state` example omits it, so a body without\nit loads (as a same-store view)."
+        },
+        "state": {
+          "$ref": "#/$defs/ViewState",
+          "description": "The state."
+        },
+        "store": {
+          "$ref": "#/$defs/StoreFingerprint",
+          "description": "The store the view was saved on."
+        },
+        "svs_view_version": {
+          "description": "Always [`SVS_VIEW_VERSION`] when written.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "svs_view_version",
+        "store",
+        "state"
+      ],
+      "type": "object"
+    },
+    "Scale": {
+      "description": "How values map to [0, 1] (`colour.Scale`).",
+      "oneOf": [
+        {
+          "const": "linear",
+          "description": "Proportional to the value.",
+          "type": "string"
+        },
+        {
+          "const": "log",
+          "description": "log10 over `decades` below vmax.",
+          "type": "string"
+        },
+        {
+          "const": "asinh",
+          "description": "Linear within v0 of zero, logarithmic beyond.",
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenshotMeta": {
+      "description": "What a screenshot drew (the `X-Svs-*` headers; also MCP's text block).",
+      "properties": {
+        "adapter": {
+          "description": "Adapter name.",
+          "type": "string"
+        },
+        "frame": {
+          "description": "Frame drawn.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "levels": {
+          "additionalProperties": false,
+          "description": "Level drawn per slice id (`X-Svs-Levels`).",
+          "patternProperties": {
+            "^\\d+$": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "revision": {
+          "description": "Revision drawn.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "frame",
+        "levels",
+        "adapter"
+      ],
+      "type": "object"
+    },
+    "ScreenshotRequest": {
+      "additionalProperties": false,
+      "description": "`POST /screenshot` body (§13.5). Overrides never touch the session.",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/Background",
+          "default": "dark",
+          "description": "Background."
+        },
+        "camera": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraPatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Camera override merged onto the session camera."
+        },
+        "height": {
+          "default": 1000,
+          "description": "Height (px).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "msaa": {
+          "default": 1,
+          "description": "MSAA sample count (default 1).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overlays": {
+          "$ref": "#/$defs/Overlays",
+          "default": {
+            "colour_bar": true,
+            "compass": true,
+            "labels": true,
+            "picks": true,
+            "time": true
+          },
+          "description": "Overlays."
+        },
+        "resolution": {
+          "$ref": "#/$defs/Resolution",
+          "default": "target",
+          "description": "Data resolution."
+        },
+        "time_s": {
+          "default": null,
+          "description": "Time override (rendered from private textures).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "default": 30000,
+          "description": "Timeout (ms).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wait": {
+          "$ref": "#/$defs/WaitMode",
+          "default": "ready",
+          "description": "Wait for readiness first (default `ready`)."
+        },
+        "width": {
+          "default": 1600,
+          "description": "Width (px).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "SegmentSlip": {
+      "description": "One segment's slip at a time.",
+      "properties": {
+        "cell_ij": {
+          "description": "(Nc) (dip, strike) cells.",
+          "items": {
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "final_slip_m": {
+          "description": "Final slip (m).",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "onset_s": {
+          "description": "Onsets (s).",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "segment": {
+          "description": "Segment name.",
+          "type": "string"
+        },
+        "slip_m": {
+          "description": "Slip so far from the history (m).",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "segment",
+        "cell_ij",
+        "slip_m",
+        "final_slip_m",
+        "onset_s"
+      ],
+      "type": "object"
+    },
+    "SegmentSummary": {
+      "description": "One rupture segment in summaries.",
+      "properties": {
+        "cell_grid_shape": {
+          "description": "Cell grid shape (n_dip, n_strike), from max `cell_ij` + 1.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "n_cells": {
+          "description": "Occupied cells.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Segment name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "n_cells",
+        "cell_grid_shape"
+      ],
+      "type": "object"
+    },
+    "Slice": {
+      "additionalProperties": false,
+      "description": "One slice (§12.1).",
+      "properties": {
+        "id": {
+          "description": "Session-stable id.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "default": null,
+          "description": "User label; `None` = generated (\"E–W section 2\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layer": {
+          "$ref": "#/$defs/SliceLayer",
+          "description": "What it shows."
+        },
+        "orientation": {
+          "$ref": "#/$defs/Orientation",
+          "description": "Where the slice is."
+        },
+        "visible": {
+          "description": "Whether it is drawn.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "orientation",
+        "visible",
+        "layer"
+      ],
+      "type": "object"
+    },
+    "SliceImageData": {
+      "anyOf": [
+        {
+          "description": "f32 values (components, display, vs).",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        {
+          "description": "u8 RGB.",
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Slice image values."
+    },
+    "SliceImageJson": {
+      "description": "A slice image with `format=json`: metadata plus values flattened in C order.",
+      "properties": {
+        "axis_x_km": {
+          "description": "One pixel step along columns (km vector).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "axis_y_km": {
+          "description": "One pixel step along rows (km vector).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "cell_km": {
+          "description": "Pixel size (km) along columns and rows (a pyramid level may be anisotropic).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "frame": {
+          "description": "Frame.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "description": "Level sampled.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node_of_pixel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeOfPixel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Axis slices: the §3 formula as a string plus the fixed index."
+        },
+        "origin_km": {
+          "description": "World km of pixel (0, 0)'s centre.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "shape": {
+          "description": "Array shape.",
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "time_s": {
+          "description": "Frame time (s).",
+          "format": "double",
+          "type": "number"
+        },
+        "values": {
+          "$ref": "#/$defs/SliceImageData",
+          "description": "Values (NaN outside an oblique plane's box is `null`)."
+        }
+      },
+      "required": [
+        "origin_km",
+        "axis_x_km",
+        "axis_y_km",
+        "cell_km",
+        "level",
+        "frame",
+        "time_s",
+        "shape",
+        "values"
+      ],
+      "type": "object"
+    },
+    "SliceImageQuery": {
+      "description": "`GET /slices/{id}/image` query (raw `level`: an integer or `shown`).",
+      "properties": {
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "frame": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "level": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "what": {
+          "$ref": "#/$defs/ImageWhat",
+          "default": "display"
+        }
+      },
+      "type": "object"
+    },
+    "SliceLayer": {
+      "description": "What a slice shows. Blending happens inside one shader (no coplanar quads).",
+      "oneOf": [
+        {
+          "const": "wave",
+          "description": "The wavefield display kind.",
+          "type": "string"
+        },
+        {
+          "const": "vs",
+          "description": "Vs.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The wave over Vs with weight `wave_opacity · s`.",
+          "properties": {
+            "wave_over_vs": {
+              "additionalProperties": false,
+              "properties": {
+                "wave_opacity": {
+                  "description": "Wave opacity, 0..=1.",
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "wave_opacity"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "wave_over_vs"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "relief",
+          "description": "WP-TOPO: no data, a neutral grey (hill-shaded on a curvilinear store), to show the\nbare relief.",
+          "type": "string"
+        }
+      ]
+    },
+    "SlicePosition": {
+      "description": "A slice move (§12.2). `PositionKm` is depth for a depth slice, world Y for E–W, world\nX for N–S; for an oblique slice, R0: the signed offset of its point along its normal\nfrom the plane through the domain centre (design silent).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Absolute user position, km.",
+          "properties": {
+            "position_km": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "position_km"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Relative move, km.",
+          "properties": {
+            "delta_km": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "delta_km"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Absolute level-0 node index (axis slices only).",
+          "properties": {
+            "index": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Relative move in nodes (axis slices only).",
+          "properties": {
+            "delta_nodes": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "delta_nodes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SliceSource": {
+      "description": "Where a slice samples its data.",
+      "oneOf": [
+        {
+          "const": "volume",
+          "description": "The volume texture of the shown level.",
+          "type": "string"
+        },
+        {
+          "const": "plane",
+          "description": "A level-0 plane texture.",
+          "type": "string"
+        }
+      ]
+    },
+    "SliceSpec": {
+      "description": "Where to add a slice, in user positions (§13.1).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Depth slice at a depth (km, positive down from z = 0).",
+          "properties": {
+            "depth": {
+              "additionalProperties": false,
+              "properties": {
+                "depth_km": {
+                  "description": "Depth, km.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "depth_km"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "depth"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "East–west section at a grid-north offset (world Y, km).",
+          "properties": {
+            "east_west": {
+              "additionalProperties": false,
+              "properties": {
+                "north_km": {
+                  "description": "World Y, km.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "north_km"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "east_west"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "North–south section at a grid-east offset (world X, km).",
+          "properties": {
+            "north_south": {
+              "additionalProperties": false,
+              "properties": {
+                "east_km": {
+                  "description": "World X, km.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "east_km"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "north_south"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Oblique plane.",
+          "properties": {
+            "oblique": {
+              "additionalProperties": false,
+              "properties": {
+                "dip_deg": {
+                  "description": "Dip, degrees in [0, 90].",
+                  "format": "double",
+                  "type": "number"
+                },
+                "point_km": {
+                  "description": "A point on the plane, world km.",
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "strike_deg": {
+                  "description": "Strike, degrees clockwise from world +Y.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "point_km",
+                "strike_deg",
+                "dip_deg"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "oblique"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SliceStatus": {
+      "description": "One slice's residency.",
+      "properties": {
+        "frame": {
+          "description": "Frame of the data drawn; R0: `Option`, `None` before data (design writes `frame`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Slice id.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shown_level": {
+          "description": "Level drawn; `None` if nothing is drawn yet.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/SliceSource",
+          "description": "Where its data comes from."
+        },
+        "target_level": {
+          "description": "Level wanted.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "target_level",
+        "source"
+      ],
+      "type": "object"
+    },
+    "Snapshot": {
+      "description": "The snapshot a session publishes after each accepted batch.",
+      "properties": {
+        "last_origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Who submitted the batch that made this revision."
+        },
+        "revision": {
+          "description": "Incremented by 1 per accepted batch; 0 for the initial state.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ViewState",
+          "description": "The state at this revision."
+        }
+      },
+      "required": [
+        "revision",
+        "state",
+        "last_origin"
+      ],
+      "type": "object"
+    },
+    "StateEvent": {
+      "description": "`event: state`.",
+      "properties": {
+        "changed": {
+          "description": "Parts of the state that changed.",
+          "items": {
+            "$ref": "#/$defs/StateField"
+          },
+          "type": "array"
+        },
+        "ops": {
+          "description": "The batch's ops.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Who submitted the batch."
+        },
+        "revision": {
+          "description": "The new revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "origin",
+        "ops",
+        "changed"
+      ],
+      "type": "object"
+    },
+    "StateField": {
+      "description": "A top-level part of [`ViewState`], for `state` events' `changed` (§12.4).",
+      "enum": [
+        "time",
+        "slices",
+        "layers",
+        "display",
+        "camera",
+        "picks",
+        "plot",
+        "lod",
+        "block"
+      ],
+      "type": "string"
+    },
+    "StateResponse": {
+      "description": "`GET /state`: a [`SavedView`] plus `revision` and `status` (§13.2).",
+      "properties": {
+        "positions": {
+          "$ref": "#/$defs/SavedPositions",
+          "default": {
+            "picks": [],
+            "slices": [],
+            "time_s": 0.0
+          },
+          "description": "Positions to re-derive indices on another store.\n\nR0: `#[serde(default)]`: §13.2's `GET /state` example omits it, so a body without\nit loads (as a same-store view)."
+        },
+        "revision": {
+          "description": "Current revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ViewState",
+          "description": "The state."
+        },
+        "status": {
+          "$ref": "#/$defs/Status",
+          "description": "Current status."
+        },
+        "store": {
+          "$ref": "#/$defs/StoreFingerprint",
+          "description": "The store the view was saved on."
+        },
+        "svs_view_version": {
+          "description": "Always [`SVS_VIEW_VERSION`] when written.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "svs_view_version",
+        "store",
+        "state",
+        "revision",
+        "status"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "What is on the GPU and whether \"what I asked for is on screen\".",
+      "properties": {
+        "frame_stats": {
+          "$ref": "#/$defs/FrameStats",
+          "default": {
+            "bytes_requested": 0,
+            "complete": false,
+            "decode_ms": 0.0,
+            "frame": 0,
+            "levels": [],
+            "presented": 0,
+            "render_ms": 0.0,
+            "revision": 0,
+            "upload_ms": 0.0,
+            "values_decoded": 0
+          },
+          "description": "Instrumentation of the last presented frame (WP-R5, §27.7)."
+        },
+        "gpu": {
+          "$ref": "#/$defs/GpuInfo",
+          "description": "The adapter."
+        },
+        "gui_view_rect": {
+          "description": "The 3D view in window physical pixels (x, y, w, h); `None` headless.",
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "memory": {
+          "$ref": "#/$defs/MemoryStatus",
+          "description": "Memory against budgets."
+        },
+        "pending": {
+          "$ref": "#/$defs/Pending",
+          "description": "Outstanding work."
+        },
+        "planned_revision": {
+          "description": "Revision the residency manager last planned for.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "playback": {
+          "$ref": "#/$defs/PlaybackStatus",
+          "description": "Playback."
+        },
+        "preload": {
+          "$ref": "#/$defs/PreloadStatus",
+          "description": "Background preload."
+        },
+        "ready": {
+          "description": "`ready_revision` == current revision, and not playing.",
+          "type": "boolean"
+        },
+        "ready_revision": {
+          "description": "Latest revision whose whole target set is resident on the GPU.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shown_frame": {
+          "description": "Frame of the data actually drawn (may lag while loading).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slices": {
+          "description": "Per slice.",
+          "items": {
+            "$ref": "#/$defs/SliceStatus"
+          },
+          "type": "array"
+        },
+        "volume": {
+          "$ref": "#/$defs/LevelStatus",
+          "description": "The volume's level."
+        }
+      },
+      "required": [
+        "planned_revision",
+        "ready_revision",
+        "ready",
+        "shown_frame",
+        "volume",
+        "slices",
+        "pending",
+        "playback",
+        "memory",
+        "preload",
+        "gpu"
+      ],
+      "type": "object"
+    },
+    "StoreFingerprint": {
+      "additionalProperties": false,
+      "description": "Identity of a store's data (§12.5). Matching uses (`ssi_header_sha256`, `shape`,\n`h_m`, `nt`); `path` and `format_version` are informational.\n\nR0: defined here (re-exported by svs-session) because `SceneInfo` carries the open\nstore's fingerprint for the reducer's `LoadView` matching.",
+      "properties": {
+        "format_version": {
+          "description": "Format version (informational).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "h_m": {
+          "description": "Node spacing (m).",
+          "format": "double",
+          "type": "number"
+        },
+        "nt": {
+          "description": "Number of frames.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Store path (informational).",
+          "type": "string"
+        },
+        "shape": {
+          "description": "Level-0 shape (ni, nj, nk).",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "ssi_header_sha256": {
+          "description": "Root attribute `ssi_header_sha256`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "format_version",
+        "ssi_header_sha256",
+        "shape",
+        "h_m",
+        "nt"
+      ],
+      "type": "object"
+    },
+    "TimeState": {
+      "additionalProperties": false,
+      "description": "Time and playback (§12.1).",
+      "properties": {
+        "direction": {
+          "default": 1,
+          "description": "Playback direction, +1 or −1.",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        },
+        "frame": {
+          "default": 0,
+          "description": "Frame index into `/time/frame_s`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "looping": {
+          "default": false,
+          "description": "Whether playback wraps at the end.",
+          "type": "boolean"
+        },
+        "playing": {
+          "default": false,
+          "description": "Whether playback runs.",
+          "type": "boolean"
+        },
+        "speed": {
+          "default": 1.0,
+          "description": "Simulated seconds per wall second, 0.05..=8.",
+          "format": "double",
+          "type": "number"
+        },
+        "time_s": {
+          "default": 0.0,
+          "description": "Derived: `frame_times[frame]` (s). Read-only: the reducer keeps it equal to the\nframe's time and ignores it on input.\n\nR0: §12.1 says it is \"serialised alongside as a read-only field\" but not how; it is\nstored here so serialising needs no scene. `ViewState::default()` has 0.0 (no scene).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "ViewPreset": {
+      "description": "WP-TOPO2: the named views of [`Command::SetView`].",
+      "oneOf": [
+        {
+          "const": "map",
+          "description": "Orthographic, straight down, map north up, east right.",
+          "type": "string"
+        },
+        {
+          "const": "default",
+          "description": "The initial camera (as `reset_camera`).",
+          "type": "string"
+        },
+        {
+          "const": "x",
+          "description": "Horizontal, looking along world +X (from the west of the grid).",
+          "type": "string"
+        },
+        {
+          "const": "y",
+          "description": "Horizontal, looking along world +Y.",
+          "type": "string"
+        },
+        {
+          "const": "z",
+          "description": "Straight down, world +Y up (perspective).",
+          "type": "string"
+        }
+      ]
+    },
+    "ViewState": {
+      "additionalProperties": false,
+      "description": "The authoritative view of a session. Changed only by [`crate::reduce`].",
+      "properties": {
+        "block": {
+          "$ref": "#/$defs/BlockState",
+          "default": {
+            "cuts": [
+              [
+                0,
+                4294967295
+              ],
+              [
+                0,
+                4294967295
+              ],
+              [
+                0,
+                4294967295
+              ]
+            ]
+          },
+          "description": "The block view's cut extents (§27.8)."
+        },
+        "camera": {
+          "$ref": "#/$defs/Camera",
+          "default": {
+            "distance_km": 50.0,
+            "pitch_deg": 35.0,
+            "projection": {
+              "perspective": {
+                "fov_y_deg": 30.0
+              }
+            },
+            "target_km": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "vertical_exaggeration": 1.0,
+            "yaw_deg": 225.0
+          },
+          "description": "The shared camera."
+        },
+        "display": {
+          "$ref": "#/$defs/DisplayState",
+          "default": {
+            "decades": null,
+            "kind": "mag",
+            "scale": null,
+            "slip_max_m": null,
+            "surface_own_range": true,
+            "vmax": null,
+            "vs_range_m_s": null
+          },
+          "description": "Display kind and colour range."
+        },
+        "layers": {
+          "$ref": "#/$defs/Layers",
+          "default": {
+            "basins": true,
+            "coast": true,
+            "colour_bar": true,
+            "compass": true,
+            "domain_box": true,
+            "hypocentre": true,
+            "isochrones": false,
+            "labels": true,
+            "lakes": true,
+            "pick_markers": true,
+            "rivers": false,
+            "roads": false,
+            "rupture": true,
+            "stations": true,
+            "surface": true,
+            "towns": true
+          },
+          "description": "Layer visibility."
+        },
+        "lod": {
+          "$ref": "#/$defs/LodPolicy",
+          "default": {
+            "pause_full_resolution": true,
+            "play_level": "auto"
+          },
+          "description": "Level-of-detail policy."
+        },
+        "next_pick_id": {
+          "default": 1,
+          "description": "Id the next added pick gets.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_slice_id": {
+          "default": 1,
+          "description": "Id the next added slice gets.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "picks": {
+          "default": [],
+          "description": "Picks, at most [`crate::MAX_PICKS`]; oldest dropped.",
+          "items": {
+            "$ref": "#/$defs/Pick"
+          },
+          "type": "array"
+        },
+        "plot": {
+          "$ref": "#/$defs/PlotState",
+          "default": {
+            "moment_curve": "sw4_mu_prefiltered"
+          },
+          "description": "Plot panel."
+        },
+        "slices": {
+          "default": [],
+          "description": "Slices; list order = GUI order; ids stable for the session.",
+          "items": {
+            "$ref": "#/$defs/Slice"
+          },
+          "type": "array"
+        },
+        "time": {
+          "$ref": "#/$defs/TimeState",
+          "default": {
+            "direction": 1,
+            "frame": 0,
+            "looping": false,
+            "playing": false,
+            "speed": 1.0,
+            "time_s": 0.0
+          },
+          "description": "Time and playback."
+        }
+      },
+      "type": "object"
+    },
+    "WaitMode": {
+      "description": "Whether a request waits for readiness.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Return at once.",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "Return when `Status.ready_revision` ≥ the new revision.",
+          "type": "string"
+        }
+      ]
+    },
+    "WaitQuery": {
+      "description": "`GET /wait` query.",
+      "properties": {
+        "allow_playing": {
+          "default": false,
+          "description": "Allow waiting while playing (else `409 playing`).",
+          "type": "boolean"
+        },
+        "revision": {
+          "default": null,
+          "description": "Revision to wait for; `None` = current.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "default": null,
+          "description": "Timeout (ms), default 30000.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "until": {
+          "$ref": "#/$defs/WaitUntil",
+          "default": "ready",
+          "description": "Condition."
+        }
+      },
+      "type": "object"
+    },
+    "WaitResponse": {
+      "description": "`GET /wait` response.",
+      "properties": {
+        "revision": {
+          "description": "Revision waited for.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/Status",
+          "description": "Status at the time."
+        }
+      },
+      "required": [
+        "revision",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WaitUntil": {
+      "description": "What `GET /wait` waits for. R0: only `ready` exists (§12.3).",
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "`ready_revision` ≥ revision.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "svs_view_version": 1,
+  "title": "svs agent API (DESIGN.md §13)",
+  "types": {
+    "ApiErrorBody": {
+      "$ref": "#/$defs/ApiErrorBody"
+    },
+    "Applied": {
+      "$ref": "#/$defs/Applied"
+    },
+    "Command": {
+      "$ref": "#/$defs/Command"
+    },
+    "CommandBatch": {
+      "$ref": "#/$defs/CommandBatch"
+    },
+    "CommandsRequest": {
+      "$ref": "#/$defs/CommandsRequest"
+    },
+    "CommandsResponse": {
+      "$ref": "#/$defs/CommandsResponse"
+    },
+    "DiscoveryFile": {
+      "$ref": "#/$defs/DiscoveryFile"
+    },
+    "Event": {
+      "$ref": "#/$defs/Event"
+    },
+    "HealthResponse": {
+      "$ref": "#/$defs/HealthResponse"
+    },
+    "InfoResponse": {
+      "$ref": "#/$defs/InfoResponse"
+    },
+    "MomentRate": {
+      "$ref": "#/$defs/MomentRate"
+    },
+    "MomentRateQuery": {
+      "$ref": "#/$defs/MomentRateQuery"
+    },
+    "PickHit": {
+      "$ref": "#/$defs/PickHit"
+    },
+    "PickRequest": {
+      "$ref": "#/$defs/PickRequest"
+    },
+    "PickResponse": {
+      "$ref": "#/$defs/PickResponse"
+    },
+    "ProjectResponse": {
+      "$ref": "#/$defs/ProjectResponse"
+    },
+    "RuptureResponse": {
+      "$ref": "#/$defs/RuptureResponse"
+    },
+    "RuptureSlipResponse": {
+      "$ref": "#/$defs/RuptureSlipResponse"
+    },
+    "SavedView": {
+      "$ref": "#/$defs/SavedView"
+    },
+    "ScreenshotMeta": {
+      "$ref": "#/$defs/ScreenshotMeta"
+    },
+    "ScreenshotRequest": {
+      "$ref": "#/$defs/ScreenshotRequest"
+    },
+    "SliceImageJson": {
+      "$ref": "#/$defs/SliceImageJson"
+    },
+    "SliceImageQuery": {
+      "$ref": "#/$defs/SliceImageQuery"
+    },
+    "Snapshot": {
+      "$ref": "#/$defs/Snapshot"
+    },
+    "StateResponse": {
+      "$ref": "#/$defs/StateResponse"
+    },
+    "Status": {
+      "$ref": "#/$defs/Status"
+    },
+    "ViewState": {
+      "$ref": "#/$defs/ViewState"
+    },
+    "WaitQuery": {
+      "$ref": "#/$defs/WaitQuery"
+    },
+    "WaitResponse": {
+      "$ref": "#/$defs/WaitResponse"
+    }
+  }
+}

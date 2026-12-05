@@ -1,0 +1,54 @@
+{
+ "input": "../../sw4_case/rch/output/vel.ssi",
+ "shape": [
+  900,
+  401,
+  451,
+  77
+ ],
+ "absx_p999": 0.006045344285666943,
+ "absx_p99": 0.0027208260726183653,
+ "absx_p50": 0.0003312453627586365,
+ "absx_max": 0.04931235685944557,
+ "absy_p999": 0.011345514096319675,
+ "absy_p99": 0.004209138918668032,
+ "absy_p50": 0.0003279373049736023,
+ "absy_max": 0.11623482406139374,
+ "absz_p999": 0.009847583249211311,
+ "absz_p99": 0.003536042757332325,
+ "absz_p50": 0.00045611709356307983,
+ "absz_max": 0.08188087493181229,
+ "hmag_p999": 0.012384766712784767,
+ "hmag_p99": 0.004793210886418819,
+ "hmag_p50": 0.00044857923057861626,
+ "hmag_max": 0.11623817682266235,
+ "mag_p999": 0.015249318443238735,
+ "mag_p99": 0.0060790954157710075,
+ "mag_p50": 0.0006022516754455864,
+ "mag_max": 0.13082341849803925,
+ "visible_fraction_hmag": 0.9554643066650188
+}
+	Command being timed: "./prep_inputs.py stats ../../sw4_case/rch/output/vel.ssi"
+	User time (seconds): 477.91
+	System time (seconds): 86.27
+	Percent of CPU this job got: 87%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 10:44.40
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 3121764
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 148
+	Minor (reclaiming a frame) page faults: 11677722
+	Voluntary context switches: 653
+	Involuntary context switches: 140174
+	Swaps: 0
+	File system inputs: 7174224
+	File system outputs: 410744
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+EXIT 0

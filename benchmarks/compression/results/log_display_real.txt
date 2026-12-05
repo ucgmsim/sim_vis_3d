@@ -1,0 +1,37 @@
+Installed 1 package in 175ms
+[u8_D2] ok=True MB=357.5 prodGB=461.9 vol_hmag_r1_p99=1.58 r100_p99=45.74 
+[u8_D4] ok=True MB=526.4 prodGB=681.8 vol_hmag_r1_p99=2.22 r100_p99=2.27 
+[u8_D5] ok=True MB=517.3 prodGB=670.2 vol_hmag_r1_p99=2.7 r100_p99=2.65 
+[u8_D3_d3] ok=True MB=387.3 prodGB=502.2 vol_hmag_r1_p99=1.74 r100_p99=8.88 
+[u8_D4_d3] ok=True MB=445.3 prodGB=577.6 vol_hmag_r1_p99=2.22 r100_p99=2.27 
+[u10_D4_d3] ok=True MB=692.4 prodGB=897.6 vol_hmag_r1_p99=0.55 r100_p99=0.56 
+[u5_D3] ok=True MB=165.5 prodGB=214.2 vol_hmag_r1_p99=14.77 r100_p99=55.51 
+[u6_D4_d3] ok=True MB=331.9 prodGB=430.5 vol_hmag_r1_p99=9.1 r100_p99=9.27 
+[u6_D3_d3] ok=True MB=282.7 prodGB=366.6 vol_hmag_r1_p99=7.14 r100_p99=27.21 
+[u8_D4_dk] ok=True MB=444.2 prodGB=574.7 vol_hmag_r1_p99=2.22 r100_p99=2.27 
+[u8_D4_d3_zstd1] ok=True MB=448.2 prodGB=581.4 vol_hmag_r1_p99=2.22 r100_p99=2.27 
+[u8_D4_d3_zstd9] ok=True MB=425.2 prodGB=551.5 vol_hmag_r1_p99=2.22 r100_p99=2.27 
+[u8_D4_d3_lz4] ok=True MB=764.0 prodGB=991.2 vol_hmag_r1_p99=2.22 r100_p99=2.27 
+[u8_D4_blosc_zstd3_bsh] ok=True MB=833.3 prodGB=1082.4 vol_hmag_r1_p99=2.22 r100_p99=2.27 
+[u8_D4_key10] ok=True MB=514.9 prodGB=667.7 vol_hmag_r1_p99=2.22 r100_p99=2.27 
+[u8_D4_d3_d222] ok=True MB=82.8 prodGB=102.3 vol_hmag_r1_p99=30.69 r100_p99=39.62 
+[hu8_D4_d3] ok=True MB=282.1 prodGB=365.9 vol_hmag_r1_p99=1.08 r100_p99=1.08 
+[u8_D4_d3_d221] ok=True MB=136.1 prodGB=172.4 vol_hmag_r1_p99=13.67 r100_p99=20.33 
+[u8_D4_d442] ok=True MB=40.5 prodGB=46.3 vol_hmag_r1_p99=57.61 r100_p99=75.33 
+[u8_D4_d3_sl12_222] ok=True MB=159.2 prodGB=203.9 vol_hmag_r1_p99=5.69 r100_p99=16.25 
+[u8_D4_d3_sl12_442] ok=True MB=119.4 prodGB=152.5 vol_hmag_r1_p99=16.94 r100_p99=43.22 
+[hu8_D4_d3_sl12_222] ok=True MB=98.7 prodGB=126.3 vol_hmag_r1_p99=3.8 r100_p99=9.32 
+[u8_D4_d3_t2] ok=True MB=222.6 prodGB=288.7 vol_hmag_r1_p99=10.52 r100_p99=31.49 
+[hu8_D4_d3_t2] ok=True MB=141.0 prodGB=182.9 vol_hmag_r1_p99=8.52 r100_p99=20.41 
+[u8_D4_d3_sl12_222_t2] ok=True MB=79.6 prodGB=101.9 vol_hmag_r1_p99=16.08 r100_p99=52.73 
+[hu8_D4_d3_sl12_222_t2] ok=True MB=49.3 prodGB=63.1 vol_hmag_r1_p99=9.74 r100_p99=22.19 
+[sz3s_0.5] ok=True MB=249.3 prodGB=321.5 vol_hmag_r1_p99=3.56 r100_p99=3.35 
+[sz3s_1] ok=True MB=183.8 prodGB=237.0 vol_hmag_r1_p99=5.11 r100_p99=4.91 
+[sz3s_2] ok=True MB=129.7 prodGB=167.2 vol_hmag_r1_p99=8.18 r100_p99=7.78 
+[sz3s_1_sl12_222] ok=True MB=89.5 prodGB=113.6 vol_hmag_r1_p99=6.56 r100_p99=16.39 
+[hsz3s_1_sl12_222] ok=True MB=49.8 prodGB=63.2 vol_hmag_r1_p99=4.06 r100_p99=9.34 
+[sz3s_1_sl12_222_t2] ok=True MB=44.7 prodGB=56.7 vol_hmag_r1_p99=16.39 r100_p99=52.72 
+[zs_acc1lv] ok=True MB=598.3 prodGB=774.7 vol_hmag_r1_p99=2.27 r100_p99=2.31 
+[zs_acc2lv] ok=True MB=509.1 prodGB=659.1 vol_hmag_r1_p99=2.36 r100_p99=2.39 
+[zs_rate4] ok=True MB=772.1 prodGB=1003.1 vol_hmag_r1_p99=17.07 r100_p99=6.15 
+EXIT 0

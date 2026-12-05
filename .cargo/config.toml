@@ -1,0 +1,13 @@
+# Shared build settings (DESIGN.md §11.2, §19 "Build and machine rules").
+
+[build]
+# 8 cores shared with other agents' Python tests and benchmarks. A single agent working
+# alone may override with CARGO_BUILD_JOBS=8. All agents share one target dir (target/,
+# set by the dev shell as CARGO_TARGET_DIR): concurrent cargo runs serialise on its lock;
+# do not work around that with private target dirs.
+jobs = 3
+
+[target.x86_64-unknown-linux-gnu]
+# Test binaries and `cargo run` get the runtime library path (vulkan-loader, wayland, X,
+# libglvnd, hdf5, the generated hostgl dir) through this wrapper, never the whole shell.
+runner = "nix/with-runtime"

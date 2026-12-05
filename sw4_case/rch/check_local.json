@@ -1,0 +1,355 @@
+{
+ "read_case": {
+  "h_m": "800.0",
+  "extent_m": "(104000.0, 114400.0, 47200.0)",
+  "t_end_s": "90.0",
+  "source_kind": "rupture",
+  "ssi": [
+   "SsiOutputSpec(file='vel', dump_interval=4, buffer_interval=10, window_m=(12000.0, 92000.0, 12000.0, 102000.0, 16000.0), compression={'zfp-accuracy': '2e-05'}, precision=4)"
+  ],
+  "receivers": 8
+ },
+ "ssi_header": {
+  "h_m": 200.0,
+  "origin_m": [
+   12000.0,
+   12000.0,
+   0.0
+  ],
+  "azimuth_deg": 38.5609245300293,
+  "lon_lat_origin": [
+   167.78199768066406,
+   -44.60243606567383
+  ],
+  "solver_dt_s": 0.02500000037252903,
+  "time_start_s": 0.02500000037252903,
+  "shape": [
+   900,
+   401,
+   451,
+   77
+  ],
+  "chunks": [
+   10,
+   128,
+   96,
+   77
+  ],
+  "filters": [
+   32013
+  ],
+  "has_z_coordinates": true
+ },
+ "frames": {
+  "n": 900,
+  "first": 0.10000000149011612,
+  "last": 90.00000134110451,
+  "spacing": 0.10000000149011612,
+  "spacing_spread": 0.0
+ },
+ "z_coordinates": {
+  "shape": [
+   401,
+   451,
+   77
+  ],
+  "surface_min": -2538.6474609375,
+  "surface_max": -20.2347412109375,
+  "bottom_min": 14000.0,
+  "bottom_max": 14000.0,
+  "dz_min": 135.81033325195312,
+  "dz_max": 272.834228515625,
+  "relief_m": 2518.4127197265625
+ },
+ "SRC9KM_node": {
+  "k": 51,
+  "z": 9000.7822265625
+ },
+ "receivers_vs_volume": {
+  "SRC": {
+   "node": [
+    141,
+    47,
+    0
+   ],
+   "frames": 400,
+   "time_match_s": 8.748302455785506e-07,
+   "rec_peak": 0.006786496844142675,
+   "max_abs_diff": 8.988063200376928e-07,
+   "rel": 0.00013244039460704078,
+   "surface_z": -1091.9334716796875
+  },
+  "VALLEY": {
+   "node": [
+    180,
+    139,
+    0
+   ],
+   "frames": 400,
+   "time_match_s": 8.748302455785506e-07,
+   "rec_peak": 0.0024041899014264345,
+   "max_abs_diff": 1.0186049621552229e-06,
+   "rel": 0.00042367907857481326,
+   "surface_z": -1064.5906982421875
+  },
+  "RIDGE": {
+   "node": [
+    190,
+    161,
+    0
+   ],
+   "frames": 400,
+   "time_match_s": 8.748302455785506e-07,
+   "rec_peak": 0.001876929891295731,
+   "max_abs_diff": 7.881899364292622e-07,
+   "rel": 0.0004199357365901069,
+   "surface_z": -2079.18505859375
+  },
+  "PEAK": {
+   "node": [
+    281,
+    139,
+    0
+   ],
+   "frames": 400,
+   "time_match_s": 8.748302455785506e-07,
+   "rec_peak": 0.001949356752447784,
+   "max_abs_diff": 9.792856872081757e-07,
+   "rel": 0.0005023635032317703,
+   "surface_z": -2525.129150390625
+  },
+  "BEDGE": {
+   "node": [
+    235,
+    267,
+    0
+   ],
+   "frames": 400,
+   "time_match_s": 8.748302455785506e-07,
+   "rec_peak": 0.0008198747527785599,
+   "max_abs_diff": 1.0271905921399593e-06,
+   "rel": 0.001252862816739758,
+   "surface_z": -451.8541259765625
+  },
+  "BDEEP": {
+   "node": [
+    298,
+    415,
+    0
+   ],
+   "frames": 400,
+   "time_match_s": 8.748302455785506e-07,
+   "rec_peak": 0.0021474335808306932,
+   "max_abs_diff": 8.397619239985943e-07,
+   "rel": 0.00039105373572194423,
+   "surface_z": -367.94287109375
+  },
+  "WAKA": {
+   "node": [
+    10,
+    388,
+    0
+   ],
+   "frames": 400,
+   "time_match_s": 8.748302455785506e-07,
+   "rec_peak": 0.0005118679837323725,
+   "max_abs_diff": 7.508133421652019e-07,
+   "rel": 0.0014668105176075257,
+   "surface_z": -405.28045654296875
+  },
+  "SRC9KM": {
+   "node": [
+    141,
+    47,
+    51
+   ],
+   "frames": 400,
+   "time_match_s": 8.748302455785506e-07,
+   "rec_peak": 0.023334255442023277,
+   "max_abs_diff": 7.59027898311615e-07,
+   "rel": 3.252848157926058e-05,
+   "surface_z": -1091.9334716796875
+  }
+ },
+ "ssi_peak_first_frames": 0.002789563499391079,
+ "volimage_s": {
+  "header": {
+   "precision": "4",
+   "time_s": "0.0",
+   "mode": "8",
+   "mode_name": "s",
+   "gridinfo": "1",
+   "created": "Sat Dec  5 10:40:26 2026",
+   "plane": "-1",
+   "coordinate": "-1.0"
+  },
+  "patches": [
+   {
+    "h": 800.0,
+    "zmin": 25200.0,
+    "shape": [
+     131,
+     144,
+     29
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 400.0,
+    "zmin": 16000.0,
+    "shape": [
+     261,
+     287,
+     24
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 200.0,
+    "zmin": 14000.0,
+    "shape": [
+     521,
+     573,
+     11
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 200.0,
+    "zmin": -1269.3212890625,
+    "shape": [
+     521,
+     573,
+     77
+    ],
+    "curvilinear": true
+   }
+  ],
+  "top_window_min": 508.7502746582031,
+  "top_window_max": 3942.874755859375,
+  "volimage_z_equals_ssi_z_max_abs": 0.0,
+  "surface_vs_at_receivers": {
+   "SRC": 1193.1983642578125,
+   "VALLEY": 1106.7783203125,
+   "RIDGE": 2085.67724609375,
+   "PEAK": 2395.849609375,
+   "BEDGE": 849.0724487304688,
+   "BDEEP": 508.7502746582031,
+   "WAKA": 577.7726440429688
+  }
+ },
+ "volimage_p": {
+  "header": {
+   "precision": "4",
+   "time_s": "0.0",
+   "mode": "7",
+   "mode_name": "p",
+   "gridinfo": "1",
+   "created": "Sat Dec  5 10:40:28 2026",
+   "plane": "-1",
+   "coordinate": "-1.0"
+  },
+  "patches": [
+   {
+    "h": 800.0,
+    "zmin": 25200.0,
+    "shape": [
+     131,
+     144,
+     29
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 400.0,
+    "zmin": 16000.0,
+    "shape": [
+     261,
+     287,
+     24
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 200.0,
+    "zmin": 14000.0,
+    "shape": [
+     521,
+     573,
+     11
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 200.0,
+    "zmin": -1269.3212890625,
+    "shape": [
+     521,
+     573,
+     77
+    ],
+    "curvilinear": true
+   }
+  ],
+  "top_window_min": 1807.1248779296875,
+  "top_window_max": 6813.47119140625,
+  "volimage_z_equals_ssi_z_max_abs": 0.0
+ },
+ "volimage_rho": {
+  "header": {
+   "precision": "4",
+   "time_s": "0.0",
+   "mode": "4",
+   "mode_name": "rho",
+   "gridinfo": "1",
+   "created": "Sat Dec  5 10:40:31 2026",
+   "plane": "-1",
+   "coordinate": "-1.0"
+  },
+  "patches": [
+   {
+    "h": 800.0,
+    "zmin": 25200.0,
+    "shape": [
+     131,
+     144,
+     29
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 400.0,
+    "zmin": 16000.0,
+    "shape": [
+     261,
+     287,
+     24
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 200.0,
+    "zmin": 14000.0,
+    "shape": [
+     521,
+     573,
+     11
+    ],
+    "curvilinear": false
+   },
+   {
+    "h": 200.0,
+    "zmin": -1269.3212890625,
+    "shape": [
+     521,
+     573,
+     77
+    ],
+    "curvilinear": true
+   }
+  ],
+  "top_window_min": 1809.9998779296875,
+  "top_window_max": 3003.342529296875,
+  "volimage_z_equals_ssi_z_max_abs": 0.0
+ }
+}

@@ -1,0 +1,38 @@
+[package]
+name = "svs"
+description = "The sim-vis-3d viewer: svs view | serve | ctl | mcp | check-store | api-schema (DESIGN.md §10.1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "svs"
+path = "src/main.rs"
+
+[dependencies]
+svs-core.workspace = true
+svs-session.workspace = true
+svs-store = { workspace = true, features = ["hdf5"] }
+svs-render.workspace = true
+svs-engine.workspace = true
+svs-gui.workspace = true
+svs-server.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+clap.workspace = true
+ureq.workspace = true
+rmcp.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+# WP-TOPO2: examples/topo_frame_bench.rs waits on the device.
+wgpu.workspace = true
+
+[lints]
+workspace = true

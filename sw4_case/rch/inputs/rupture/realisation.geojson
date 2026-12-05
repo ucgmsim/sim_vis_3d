@@ -1,0 +1,28 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            168.30512927861574,
+            -44.47104852574269
+          ],
+          [
+            168.30989199096555,
+            -44.43876041343851
+          ]
+        ]
+      },
+      "properties": {
+        "name": "2026p660160",
+        "dip_deg": 49.99999999999801,
+        "dip_direction_deg": 96.02844203600048,
+        "upper_depth_km": 7.616292757293367,
+        "lower_depth_km": 10.383707242706633
+      }
+    }
+  ]
+}

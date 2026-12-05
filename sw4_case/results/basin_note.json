@@ -1,0 +1,310 @@
+{
+ "basin_def": "columns with Vs < 1500 m/s down to >= 1 km depth",
+ "basin_i_range": [
+  0,
+  160
+ ],
+ "basin_j_range": [
+  0,
+  160
+ ],
+ "basin_n_columns": 10948,
+ "basin_fraction_of_surface": 0.422360248447205,
+ "sediment_thickness_max_m": 2200.0,
+ "deepest_column_ij": [
+  119,
+  111
+ ],
+ "vs_surface_basin_median": 500.0,
+ "vs_surface_rock_median": 793.8239135742188,
+ "rock_n_columns": 7392,
+ "vs_at_3km_median": 2873.023193359375,
+ "thickness_km_every_20_nodes_rows_i": [
+  [
+   1.0,
+   0.6,
+   0.4,
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.2
+  ],
+  [
+   1.0,
+   0.6,
+   0.4,
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.2
+  ],
+  [
+   1.0,
+   0.8,
+   0.6,
+   0.2,
+   0.4,
+   0.6,
+   0.2,
+   0.2,
+   0.2
+  ],
+  [
+   1.2,
+   1.0,
+   0.2,
+   0.2,
+   0.2,
+   0.2,
+   0.0,
+   0.2,
+   0.4
+  ],
+  [
+   1.4,
+   1.6,
+   1.4,
+   0.4,
+   0.2,
+   0.2,
+   0.4,
+   0.6,
+   0.6
+  ],
+  [
+   1.4,
+   1.6,
+   1.6,
+   1.8,
+   0.8,
+   0.6,
+   0.6,
+   0.6,
+   0.6
+  ],
+  [
+   1.4,
+   1.8,
+   1.8,
+   1.8,
+   2.0,
+   2.0,
+   2.2,
+   2.0,
+   0.8
+  ],
+  [
+   1.8,
+   1.8,
+   1.8,
+   2.0,
+   2.2,
+   2.2,
+   2.2,
+   2.2,
+   2.2
+  ],
+  [
+   2.0,
+   2.0,
+   2.0,
+   2.2,
+   2.2,
+   2.2,
+   2.0,
+   2.0,
+   1.8
+  ]
+ ],
+ "receivers": {
+  "CBGS": {
+   "lon": 172.6192,
+   "lat": -43.52848,
+   "ssi_ij": [
+    98,
+    64
+   ],
+   "vs_surface": 500.0,
+   "sediment_thickness_m": 1800.0,
+   "class": "basin"
+  },
+  "CCCC": {
+   "lon": 172.6464,
+   "lat": -43.53749,
+   "ssi_ij": [
+    93,
+    75
+   ],
+   "vs_surface": 500.0,
+   "sediment_thickness_m": 600.0,
+   "class": "intermediate"
+  },
+  "GRIDC4km_disp": {
+   "lon": 172.6588,
+   "lat": -43.5609,
+   "ssi_ij": [
+    80,
+    80
+   ],
+   "vs_surface": 500.0,
+   "sediment_thickness_m": 200.0,
+   "class": "rock"
+  },
+  "GRIDC_disp": {
+   "lon": 172.6588,
+   "lat": -43.5609,
+   "ssi_ij": [
+    80,
+    80
+   ],
+   "vs_surface": 500.0,
+   "sediment_thickness_m": 200.0,
+   "class": "rock"
+  },
+  "GRIDC_vel": {
+   "lon": 172.6588,
+   "lat": -43.5609,
+   "ssi_ij": [
+    80,
+    80
+   ],
+   "vs_surface": 500.0,
+   "sediment_thickness_m": 200.0,
+   "class": "rock"
+  },
+  "HVSC": {
+   "lon": 172.7083,
+   "lat": -43.5807,
+   "ssi_ij": [
+    69,
+    100
+   ],
+   "vs_surface": 1511.9383544921875,
+   "sediment_thickness_m": 0.0,
+   "class": "rock"
+  },
+  "LPCC": {
+   "lon": 172.7257,
+   "lat": -43.6077,
+   "ssi_ij": [
+    54,
+    107
+   ],
+   "vs_surface": 629.7997436523438,
+   "sediment_thickness_m": 200.0,
+   "class": "rock"
+  },
+  "PRPC": {
+   "lon": 172.6835,
+   "lat": -43.52848,
+   "ssi_ij": [
+    98,
+    90
+   ],
+   "vs_surface": 500.0,
+   "sediment_thickness_m": 600.0,
+   "class": "intermediate"
+  },
+  "RHSC": {
+   "lon": 172.5647,
+   "lat": -43.53745,
+   "ssi_ij": [
+    93,
+    42
+   ],
+   "vs_surface": 500.0,
+   "sediment_thickness_m": 1600.0,
+   "class": "basin"
+  }
+ },
+ "rupture_toml_keys": [
+  "seed",
+  "geometry",
+  "hypocentre",
+  "medium",
+  "source",
+  "slip",
+  "rise",
+  "rake",
+  "speed",
+  "perturbation",
+  "pulse"
+ ],
+ "fault_outline_ssi_ij": [
+  [
+   59.3,
+   59.0
+  ],
+  [
+   85.0,
+   102.0
+  ]
+ ],
+ "peak_speed_volume_m_s": 0.5156986713409424,
+ "windows": [
+  {
+   "t": [
+    0,
+    5
+   ],
+   "max_v_basin_surface": 0.10652680695056915,
+   "max_v_rock_surface": 0.1410667598247528,
+   "max_v_volume": 0.5156986713409424,
+   "basin_decades_below_peak": 0.6849371028681592,
+   "rock_decades_below_peak": 0.5629713213726621,
+   "basin_over_rock": 0.7551517244948943
+  },
+  {
+   "t": [
+    5,
+    10
+   ],
+   "max_v_basin_surface": 0.14347410202026367,
+   "max_v_rock_surface": 0.13946159183979034,
+   "max_v_volume": 0.18162156641483307,
+   "basin_decades_below_peak": 0.5556224972278943,
+   "rock_decades_below_peak": 0.5679413944680818,
+   "basin_over_rock": 1.028771435400528
+  },
+  {
+   "t": [
+    10,
+    15
+   ],
+   "max_v_basin_surface": 0.10931345075368881,
+   "max_v_rock_surface": 0.04608204588294029,
+   "max_v_volume": 0.12711207568645477,
+   "basin_decades_below_peak": 0.673722408365665,
+   "rock_decades_below_peak": 1.0488642604696596,
+   "basin_over_rock": 2.372148385758996
+  },
+  {
+   "t": [
+    15,
+    20
+   ],
+   "max_v_basin_surface": 0.10948360711336136,
+   "max_v_rock_surface": 0.01254048477858305,
+   "max_v_volume": 0.10948360711336136,
+   "basin_decades_below_peak": 0.6730469149775471,
+   "rock_decades_below_peak": 1.6140816871031012,
+   "basin_over_rock": 8.730412663180308
+  },
+  {
+   "t": [
+    20,
+    25.01
+   ],
+   "max_v_basin_surface": 0.08764944225549698,
+   "max_v_rock_surface": 0.0035026981495320797,
+   "max_v_volume": 0.08764944225549698,
+   "basin_decades_below_peak": 0.7696468556121935,
+   "rock_decades_below_peak": 2.167993299554004,
+   "basin_over_rock": 25.023407245984338
+  }
+ ]
+}

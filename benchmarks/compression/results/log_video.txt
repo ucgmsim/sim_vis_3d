@@ -1,0 +1,137 @@
+{'stack': 'surface_hmag', 'encoder': 'ffv1', 'bytes': 1879294, 'ratio_vs_f32': 13.792945648738304, 'enc_cpu_s': 0.245884, 'enc_wall_s': 0.850021435006056, 'dec_cpu_ms_per_frame_1t': 0.8569560000000003, 'dec_wall_ms_per_frame_1t': 1.8138205480063334, 'load': '36.93 39.81 27.91', 'code_err_p99': 0, 'code_err_max': 0, 'lv_r1_p99': 1.0883979797363281, 'lv_r1_p999': 1.0982359647750854, 'lv_r100_p99': 1.066009521484375, 'lv_r100_p999': 1.095967411994934}
+{'stack': 'surface_hmag', 'encoder': 'x265_crf12', 'bytes': 665797, 'ratio_vs_f32': 38.93228716861145, 'enc_cpu_s': 2.287118, 'enc_wall_s': 5.715899030008586, 'dec_cpu_ms_per_frame_1t': 0.7865719999999996, 'dec_wall_ms_per_frame_1t': 1.5175190599402413, 'load': '34.68 39.24 27.85', 'code_err_p99': 2, 'code_err_max': 43, 'lv_r1_p99': 4.646252155303955, 'lv_r1_p999': 8.234095573425293, 'lv_r100_p99': 4.764645576477051, 'lv_r100_p999': 9.734423637390137}
+{'stack': 'surface_hmag', 'encoder': 'x265_crf20', 'bytes': 295986, 'ratio_vs_f32': 87.57508801091943, 'enc_cpu_s': 1.7146550000000005, 'enc_wall_s': 3.197396278002998, 'dec_cpu_ms_per_frame_1t': 0.5619599999999956, 'dec_wall_ms_per_frame_1t': 0.9646357840392739, 'load': '34.68 39.24 27.85', 'code_err_p99': 5, 'code_err_max': 75, 'lv_r1_p99': 8.204399108886719, 'lv_r1_p999': 16.391403198242188, 'lv_r100_p99': 9.164560317993164, 'lv_r100_p999': 23.392852783203125}
+{'stack': 'surface_hmag', 'encoder': 'x265_crf28', 'bytes': 123491, 'ratio_vs_f32': 209.90193617348632, 'enc_cpu_s': 1.2850090000000014, 'enc_wall_s': 1.9871145480137784, 'dec_cpu_ms_per_frame_1t': 0.4186279999999982, 'dec_wall_ms_per_frame_1t': 0.5980985319474712, 'load': '33.66 38.95 27.82', 'code_err_p99': 9, 'code_err_max': 123, 'lv_r1_p99': 14.245126724243164, 'lv_r1_p999': 27.972658157348633, 'lv_r100_p99': 16.2811279296875, 'lv_r100_p999': 45.51061248779297}
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [version]:	SVT-AV1 Encoder Lib v4.1.0
+Svt[info]: SVT [build]  :	GCC 16.2.0	 64 bit
+Svt[info]: LIB Build date: Jan  1 1980 00:00:00
+Svt[info]: -------------------------------------------
+Svt[info]: Level of Parallelism: 4
+Svt[info]: Number of PPCS 107
+Svt[info]: [asm level on system : up to avx2]
+Svt[info]: [asm level selected : up to avx2]
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [config]: main profile	tier (auto)	level (auto)
+Svt[info]: SVT [config]: width / height / fps numerator / fps denominator 		: 168 / 168 / 10 / 1
+Svt[info]: SVT [config]: bit-depth / color format 					: 8 / YUV420
+Svt[info]: SVT [config]: preset / tune / pred struct 					: 8 / PSNR / random access
+Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type 			: 161 / 32 / key frame
+Svt[info]: SVT [config]: BRC mode / rate factor 					: CRF / 20.00 
+Svt[info]: SVT [config]: AQ mode / Variance Boost 					: 2 / 0
+Svt[info]: SVT [config]: sharpness / luminance-based QP bias 				: 0 / 0
+Svt[info]: SVT [config]: QP scale compress strength 					: 0
+Svt[info]: -------------------------------------------
+{'stack': 'surface_hmag', 'encoder': 'svtav1_crf20', 'bytes': 185020, 'ratio_vs_f32': 140.09836774402768, 'enc_cpu_s': 1.1082270000000003, 'enc_wall_s': 0.87887760301237, 'dec_cpu_ms_per_frame_1t': 0.6846159999999948, 'dec_wall_ms_per_frame_1t': 1.4545167960459366, 'load': '33.66 38.95 27.82', 'code_err_p99': 6, 'code_err_max': 125, 'lv_r1_p99': 11.103699684143066, 'lv_r1_p999': 21.7111759185791, 'lv_r100_p99': 11.501867294311523, 'lv_r100_p999': 29.98653793334961}
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [version]:	SVT-AV1 Encoder Lib v4.1.0
+Svt[info]: SVT [build]  :	GCC 16.2.0	 64 bit
+Svt[info]: LIB Build date: Jan  1 1980 00:00:00
+Svt[info]: -------------------------------------------
+Svt[info]: Level of Parallelism: 4
+Svt[info]: Number of PPCS 107
+Svt[info]: [asm level on system : up to avx2]
+Svt[info]: [asm level selected : up to avx2]
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [config]: main profile	tier (auto)	level (auto)
+Svt[info]: SVT [config]: width / height / fps numerator / fps denominator 		: 168 / 168 / 10 / 1
+Svt[info]: SVT [config]: bit-depth / color format 					: 8 / YUV420
+Svt[info]: SVT [config]: preset / tune / pred struct 					: 8 / PSNR / random access
+Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type 			: 161 / 32 / key frame
+Svt[info]: SVT [config]: BRC mode / rate factor 					: CRF / 35.00 
+Svt[info]: SVT [config]: AQ mode / Variance Boost 					: 2 / 0
+Svt[info]: SVT [config]: sharpness / luminance-based QP bias 				: 0 / 0
+Svt[info]: SVT [config]: QP scale compress strength 					: 0
+Svt[info]: -------------------------------------------
+{'stack': 'surface_hmag', 'encoder': 'svtav1_crf35', 'bytes': 80046, 'ratio_vs_f32': 323.8262998775704, 'enc_cpu_s': 1.1507050000000012, 'enc_wall_s': 1.2085239249863662, 'dec_cpu_ms_per_frame_1t': 0.6192799999999963, 'dec_wall_ms_per_frame_1t': 1.2505300319753587, 'load': '32.09 38.54 27.74', 'code_err_p99': 10, 'code_err_max': 126, 'lv_r1_p99': 16.53828239440918, 'lv_r1_p999': 31.555492401123047, 'lv_r100_p99': 18.760417938232422, 'lv_r100_p999': 53.91854476928711}
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [version]:	SVT-AV1 Encoder Lib v4.1.0
+Svt[info]: SVT [build]  :	GCC 16.2.0	 64 bit
+Svt[info]: LIB Build date: Jan  1 1980 00:00:00
+Svt[info]: -------------------------------------------
+Svt[info]: Level of Parallelism: 4
+Svt[info]: Number of PPCS 107
+Svt[info]: [asm level on system : up to avx2]
+Svt[info]: [asm level selected : up to avx2]
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [config]: main profile	tier (auto)	level (auto)
+Svt[info]: SVT [config]: width / height / fps numerator / fps denominator 		: 168 / 168 / 10 / 1
+Svt[info]: SVT [config]: bit-depth / color format 					: 8 / YUV420
+Svt[info]: SVT [config]: preset / tune / pred struct 					: 8 / PSNR / random access
+Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type 			: 161 / 32 / key frame
+Svt[info]: SVT [config]: BRC mode / rate factor 					: CRF / 50.00 
+Svt[info]: SVT [config]: AQ mode / Variance Boost 					: 2 / 0
+Svt[info]: SVT [config]: sharpness / luminance-based QP bias 				: 0 / 0
+Svt[info]: SVT [config]: QP scale compress strength 					: 0
+Svt[info]: -------------------------------------------
+{'stack': 'surface_hmag', 'encoder': 'svtav1_crf50', 'bytes': 35302, 'ratio_vs_f32': 734.2643476290295, 'enc_cpu_s': 0.8497629999999994, 'enc_wall_s': 0.7751815259980503, 'dec_cpu_ms_per_frame_1t': 0.5542600000000064, 'dec_wall_ms_per_frame_1t': 1.103754664072767, 'load': '32.09 38.54 27.74', 'code_err_p99': 16, 'code_err_max': 131, 'lv_r1_p99': 25.369068145751953, 'lv_r1_p999': 49.360145568847656, 'lv_r100_p99': 29.85442352294922, 'lv_r100_p999': 78.02699279785156}
+{'stack': 'surface_hmag', 'encoder': 'vp9_crf20', 'bytes': 671803, 'ratio_vs_f32': 38.58422781678558, 'enc_cpu_s': 12.078811, 'enc_wall_s': 13.886268125992501, 'dec_cpu_ms_per_frame_1t': 1.2201919999999973, 'dec_wall_ms_per_frame_1t': 2.043646008009091, 'load': '28.27 37.38 27.54', 'code_err_p99': 4, 'code_err_max': 26, 'lv_r1_p99': 8.207996368408203, 'lv_r1_p999': 14.199625015258789, 'lv_r100_p99': 7.820333003997803, 'lv_r100_p999': 15.967622756958008}
+{'stack': 'volume_up', 'encoder': 'ffv1', 'bytes': 98468762, 'ratio_vs_f32': 18.690099912091917, 'enc_cpu_s': 6.8111570000000015, 'enc_wall_s': 5.5380269769812, 'dec_cpu_ms_per_frame_1t': 31.424760000000003, 'dec_wall_ms_per_frame_1t': 39.45149828400463, 'load': '23.05 35.42 27.15', 'code_err_p99': 0, 'code_err_max': 0, 'lv_r1_p99': 0.9731668824075186, 'lv_r1_p999': 1.0065696508863269, 'lv_r100_p99': 1.0035632869765152, 'lv_r100_p999': 1.0178176975374527}
+{'stack': 'volume_up', 'encoder': 'x265_crf12', 'bytes': 26347302, 'ratio_vs_f32': 69.85121284904238, 'enc_cpu_s': 109.132697, 'enc_wall_s': 63.83106535702245, 'dec_cpu_ms_per_frame_1t': 23.960536000000047, 'dec_wall_ms_per_frame_1t': 24.57812241197098, 'load': '16.10 27.58 25.45', 'code_err_p99': 3, 'code_err_max': 56, 'lv_r1_p99': 3.5568760730992373, 'lv_r1_p999': 6.243790684552102, 'lv_r100_p99': 4.8537442392515535, 'lv_r100_p999': 11.99485085462796}
+{'stack': 'volume_up', 'encoder': 'x265_crf20', 'bytes': 12068898, 'ratio_vs_f32': 152.49039307482755, 'enc_cpu_s': 80.147514, 'enc_wall_s': 31.18265274100122, 'dec_cpu_ms_per_frame_1t': 16.731707999999912, 'dec_wall_ms_per_frame_1t': 15.509666316094808, 'load': '13.67 24.72 24.59', 'code_err_p99': 5, 'code_err_max': 106, 'lv_r1_p99': 6.285919091513627, 'lv_r1_p999': 12.874083093446608, 'lv_r100_p99': 10.367641012384919, 'lv_r100_p999': 30.215729579515}
+{'stack': 'volume_up', 'encoder': 'x265_crf28', 'bytes': 5196737, 'ratio_vs_f32': 354.1435712448023, 'enc_cpu_s': 61.95376600000003, 'enc_wall_s': 47.00719149899669, 'dec_cpu_ms_per_frame_1t': 11.76851600000009, 'dec_wall_ms_per_frame_1t': 11.899922695942223, 'load': '14.22 21.96 23.61', 'code_err_p99': 11, 'code_err_max': 181, 'lv_r1_p99': 11.387150650221963, 'lv_r1_p999': 24.465086921094954, 'lv_r100_p99': 22.744405765282, 'lv_r100_p999': 63.32530441461791}
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [version]:	SVT-AV1 Encoder Lib v4.1.0
+Svt[info]: SVT [build]  :	GCC 16.2.0	 64 bit
+Svt[info]: LIB Build date: Jan  1 1980 00:00:00
+Svt[info]: -------------------------------------------
+Svt[info]: Level of Parallelism: 4
+Svt[info]: Number of PPCS 59
+Svt[info]: [asm level on system : up to avx2]
+Svt[info]: [asm level selected : up to avx2]
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [config]: main profile	tier (auto)	level (auto)
+Svt[info]: SVT [config]: width / height / fps numerator / fps denominator 		: 1288 / 1456 / 10 / 1
+Svt[info]: SVT [config]: bit-depth / color format 					: 8 / YUV420
+Svt[info]: SVT [config]: preset / tune / pred struct 					: 8 / PSNR / random access
+Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type 			: 81 / 16 / key frame
+Svt[info]: SVT [config]: BRC mode / rate factor 					: CRF / 20.00 
+Svt[info]: SVT [config]: AQ mode / Variance Boost 					: 2 / 0
+Svt[info]: SVT [config]: sharpness / luminance-based QP bias 				: 0 / 0
+Svt[info]: SVT [config]: QP scale compress strength 					: 0
+Svt[info]: -------------------------------------------
+{'stack': 'volume_up', 'encoder': 'svtav1_crf20', 'bytes': 15737026, 'ratio_vs_f32': 116.94655648405232, 'enc_cpu_s': 31.44963199999995, 'enc_wall_s': 11.728723025007639, 'dec_cpu_ms_per_frame_1t': 18.4780760000001, 'dec_wall_ms_per_frame_1t': 14.63281487999484, 'load': '13.62 20.54 23.04', 'code_err_p99': 8, 'code_err_max': 117, 'lv_r1_p99': 7.586235052184953, 'lv_r1_p999': 14.89755772355735, 'lv_r100_p99': 15.643170879139461, 'lv_r100_p999': 42.344332990755625}
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [version]:	SVT-AV1 Encoder Lib v4.1.0
+Svt[info]: SVT [build]  :	GCC 16.2.0	 64 bit
+Svt[info]: LIB Build date: Jan  1 1980 00:00:00
+Svt[info]: -------------------------------------------
+Svt[info]: Level of Parallelism: 4
+Svt[info]: Number of PPCS 59
+Svt[info]: [asm level on system : up to avx2]
+Svt[info]: [asm level selected : up to avx2]
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [config]: main profile	tier (auto)	level (auto)
+Svt[info]: SVT [config]: width / height / fps numerator / fps denominator 		: 1288 / 1456 / 10 / 1
+Svt[info]: SVT [config]: bit-depth / color format 					: 8 / YUV420
+Svt[info]: SVT [config]: preset / tune / pred struct 					: 8 / PSNR / random access
+Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type 			: 81 / 16 / key frame
+Svt[info]: SVT [config]: BRC mode / rate factor 					: CRF / 35.00 
+Svt[info]: SVT [config]: AQ mode / Variance Boost 					: 2 / 0
+Svt[info]: SVT [config]: sharpness / luminance-based QP bias 				: 0 / 0
+Svt[info]: SVT [config]: QP scale compress strength 					: 0
+Svt[info]: -------------------------------------------
+{'stack': 'volume_up', 'encoder': 'svtav1_crf35', 'bytes': 5815587, 'ratio_vs_f32': 316.4583385993538, 'enc_cpu_s': 33.096903999999995, 'enc_wall_s': 10.841526290983893, 'dec_cpu_ms_per_frame_1t': 14.822668000000021, 'dec_wall_ms_per_frame_1t': 10.825314304092899, 'load': '12.59 19.59 22.64', 'code_err_p99': 13, 'code_err_max': 170, 'lv_r1_p99': 11.110729717307754, 'lv_r1_p999': 24.170886908539416, 'lv_r100_p99': 26.237593969646145, 'lv_r100_p999': 60.416967016227694}
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [version]:	SVT-AV1 Encoder Lib v4.1.0
+Svt[info]: SVT [build]  :	GCC 16.2.0	 64 bit
+Svt[info]: LIB Build date: Jan  1 1980 00:00:00
+Svt[info]: -------------------------------------------
+Svt[info]: Level of Parallelism: 4
+Svt[info]: Number of PPCS 59
+Svt[info]: [asm level on system : up to avx2]
+Svt[info]: [asm level selected : up to avx2]
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [config]: main profile	tier (auto)	level (auto)
+Svt[info]: SVT [config]: width / height / fps numerator / fps denominator 		: 1288 / 1456 / 10 / 1
+Svt[info]: SVT [config]: bit-depth / color format 					: 8 / YUV420
+Svt[info]: SVT [config]: preset / tune / pred struct 					: 8 / PSNR / random access
+Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type 			: 81 / 16 / key frame
+Svt[info]: SVT [config]: BRC mode / rate factor 					: CRF / 50.00 
+Svt[info]: SVT [config]: AQ mode / Variance Boost 					: 2 / 0
+Svt[info]: SVT [config]: sharpness / luminance-based QP bias 				: 0 / 0
+Svt[info]: SVT [config]: QP scale compress strength 					: 0
+Svt[info]: -------------------------------------------
+{'stack': 'volume_up', 'encoder': 'svtav1_crf50', 'bytes': 2462938, 'ratio_vs_f32': 747.2339945219896, 'enc_cpu_s': 30.95657399999999, 'enc_wall_s': 12.484521795006003, 'dec_cpu_ms_per_frame_1t': 13.481363999999985, 'dec_wall_ms_per_frame_1t': 12.08571445196867, 'load': '11.86 18.47 22.12', 'code_err_p99': 21, 'code_err_max': 225, 'lv_r1_p99': 19.42045657159212, 'lv_r1_p999': 36.39994363885813, 'lv_r100_p99': 44.29305667718239, 'lv_r100_p999': 87.52700554346062}
+{'stack': 'volume_up', 'encoder': 'vp9_crf20', 'bytes': 30782763, 'ratio_vs_f32': 59.78641358477145, 'enc_cpu_s': 290.435107, 'enc_wall_s': 80.30231921499944, 'dec_cpu_ms_per_frame_1t': 26.67081199999984, 'dec_wall_ms_per_frame_1t': 22.969311599968933, 'load': '8.66 15.80 20.49', 'code_err_p99': 4, 'code_err_max': 31, 'lv_r1_p99': 5.035673605399919, 'lv_r1_p999': 9.28700985049797, 'lv_r100_p99': 7.566999142524175, 'lv_r100_p999': 16.141309796391262}
+EXIT

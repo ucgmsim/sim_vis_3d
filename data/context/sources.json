@@ -1,0 +1,54 @@
+{
+  "attribution": "Places (c) OpenStreetMap contributors (ODbL); stations GeoNet (CC BY 4.0); coast, lakes, rivers, roads LINZ (CC BY); basins NZCVM v2.09 (MIT)",
+  "sources": [
+    {
+      "key": "osm_places",
+      "title": "OpenStreetMap place=city|town|village|hamlet nodes in New Zealand, via the Overpass API",
+      "licence": "ODbL 1.0, (c) OpenStreetMap contributors",
+      "url": "https://www.openstreetmap.org/copyright",
+      "retrieved": "2026-12-05"
+    },
+    {
+      "key": "geonet_stations",
+      "title": "GeoNet FDSN station service, networks NZ and IU, stations open on the retrieval date",
+      "licence": "CC BY 4.0, GeoNet (GNS Science / Toka Tu Ake EQC)",
+      "url": "https://service.geonet.org.nz/fdsnws/station/1/query?level=station&format=text",
+      "retrieved": "2026-12-05"
+    },
+    {
+      "key": "linz_coast",
+      "title": "LINZ NZ Coastlines and Islands Polygons (Topo 1:150k), simplified to 40 m",
+      "licence": "CC BY 3.0 NZ, Toitu Te Whenua LINZ",
+      "url": "https://data.linz.govt.nz/layer/1153",
+      "retrieved": "2026-10-22"
+    },
+    {
+      "key": "linz_lakes",
+      "title": "LINZ NZ Lake Polygons (Topo 1:50k), lakes of 0.25 km^2 or more, simplified to 20 m",
+      "licence": "CC BY 4.0, Toitu Te Whenua LINZ",
+      "url": "https://data.linz.govt.nz/layer/50293",
+      "retrieved": "2026-11-20"
+    },
+    {
+      "key": "linz_rivers",
+      "title": "LINZ NZ River Polygons (Topo 1:50k), pieces of 0.1 km^2 or more, simplified to 30 m",
+      "licence": "CC BY 4.0, Toitu Te Whenua LINZ",
+      "url": "https://data.linz.govt.nz/layer/50328",
+      "retrieved": "2026-11-20"
+    },
+    {
+      "key": "linz_roads",
+      "title": "State highways of LINZ NZ Road Centrelines (Topo 1:50k), simplified to 20 m",
+      "licence": "CC BY 4.0, Toitu Te Whenua LINZ",
+      "url": "https://data.linz.govt.nz/layer/50329",
+      "retrieved": "2026-11-20"
+    },
+    {
+      "key": "nzcvm_basins",
+      "title": "NZ Community Velocity Model v2.09 basin outlines (ucgmsim/nzcvm_data e8171d6, model_versions/2p09.yaml), simplified to 25 m, vendored as basins.geojson",
+      "licence": "MIT, ucgmsim/nzcvm_data",
+      "url": "https://github.com/ucgmsim/nzcvm_data",
+      "retrieved": "2026-12-05"
+    }
+  ]
+}
