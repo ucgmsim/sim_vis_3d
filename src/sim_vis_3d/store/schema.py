@@ -945,7 +945,9 @@ _DESCRIPTION: Final = {
     "free, bound by first use).",
     "pyramid": "The pyramid rule: per-axis halving while the axis keeps "
     "min_extent nodes, up to the first level with at most max_values nodes "
-    "(the store's layout records the bound it used).",
+    "(the store's layout records the bound it used); a grid below the top of a "
+    "multi-grid store also halves until its volume_finest_level exists "
+    "(DESIGN.md §33.3).",
     "companding": "The log companding of every coded dataset: decades, bits, "
     "formula, and how vref and vclip are chosen.",
     "root_attrs": "Root attributes: name, format.py constant, type, required, "
@@ -1202,12 +1204,12 @@ def _expand_name(
 
 
 def _pyramid_factors(
-    shape: Sequence[int], min_extent: int, max_values: int
+    shape: Sequence[int], min_extent: int, max_values: int, min_levels: int = 1
 ) -> list[tuple[int, ...]]:
     """Cumulative per-axis factors of every level the pyramid rule gives."""
     factors = [(1, 1, 1)]
     extent = [int(n) for n in shape]
-    while math.prod(extent) > max_values:
+    while math.prod(extent) > max_values or len(factors) < min_levels:
         step = [2 if -(-n // 2) >= min_extent else 1 for n in extent]
         if step == [1, 1, 1]:
             break
@@ -1487,12 +1489,13 @@ class _Validator:
                     shape = [int(v) for v in group.attrs[fmt.ATTR_SHAPE]]
                     layout = json.loads(str(group.attrs[fmt.ATTR_LAYOUT]))
                     pyramid = self.schema["pyramid"]
+                    finest = int(group.attrs.get(fmt.ATTR_VOLUME_FINEST_LEVEL, 0))
                     factors = _pyramid_factors(
                         shape,
                         pyramid["min_extent"],
                         int(layout[pyramid["max_values_layout_key"]]),
+                        finest + 1 if n > 0 else 1,
                     )
-                    finest = int(group.attrs.get(fmt.ATTR_VOLUME_FINEST_LEVEL, 0))
                     result = (factors, min(max(finest, 0), len(factors) - 1))
                 except (KeyError, TypeError, ValueError):
                     result = None

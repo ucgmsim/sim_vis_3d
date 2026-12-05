@@ -512,6 +512,18 @@ fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Res
             if exists(file, &w) {
                 info.layer_weight = Some(read_1d::<f32>(file, &w)?);
             }
+            // WP-MG3: the grid's own e (its first stored layer's elevation), against
+            // which its w was fitted (DESIGN.md §32.5).
+            let e = paths::grids_surface_elevation_m(n);
+            if exists(file, &e) {
+                let (values, shape) = read_all::<f32>(file, &e)?;
+                if shape != [grid.shape[0], grid.shape[1]] {
+                    return Err(invalid(format!(
+                        "{e}: shape {shape:?}, expected the grid's (ni, nj)"
+                    )));
+                }
+                info.surface_elevation_m = Some(values);
+            }
         }
     }
     if let Some([top, bottom]) = spec.depth_top_bottom {

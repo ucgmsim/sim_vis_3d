@@ -24,12 +24,20 @@ struct Slice {
     topo_h: vec4<f32>,        // spacing h_i, h_j, h_k (m), nk
     topo_l: vec4<f32>,        // elevation level: factor, ni_L, nj_L, -
     light: vec4<f32>,         // light direction (world, unit), shading strength
+    // WP-MG3: slab-bottom blend (all zero: none), see wave_colour; blend_* is the other
+    // piece.s texture (level 1 for the slab piece, the slab.s level 0 for the rest).
+    blend_r0: vec4<f32>,
+    blend_r1: vec4<f32>,
+    blend_r2: vec4<f32>,
+    blend_q: vec4<f32>,
+    blend_z: vec4<f32>,       // z_L (last slab layer), z_L - one coarse cell (flat km), on, primary is level 0
 };
 
 @group(1) @binding(0) var<uniform> sl: Slice;
 @group(1) @binding(1) var tex_w: texture_3d<f32>;
 @group(1) @binding(2) var elev_tex: texture_2d<f32>;     // R32Float, x = j, y = i (level topo_l)
 @group(1) @binding(3) var profile_tex: texture_2d<f32>;  // R32Float, nk × 2: depth d(k), weight w(k)
+@group(1) @binding(4) var tex_b: texture_3d<f32>;        // WP-MG3: the slab's level-0 plane
 
 const TOPO_ON: u32 = 1u;       // displace vertices by the relief
 const TOPO_SHADE: u32 = 2u;    // hill-shade fragments (depth planes and the surface)
@@ -206,6 +214,28 @@ fn wave_colour(p: vec3<f32>) -> vec4<f32> {
             return floor_colour;
         }
         v = decode(textureSampleLevel(tex_w, samp, t, 0.0).r, sl.q);
+        if sl.blend_z.z > 0.0 && p.z < sl.blend_z.x {
+            // WP-MG3 slab bottom: log v = log v1 + w (log v0 - log v1(z_L)), v0 the slab's
+            // level 0 (clamped below its last layer z_L by the sampler), v1 level 1, w
+            // from 1 at z_L to 0 one coarse cell lower. Primary is v0 when blend_z.w = 1.
+            let w = clamp((p.z - sl.blend_z.y) / (sl.blend_z.x - sl.blend_z.y), 0.0, 1.0);
+            let pl = vec3<f32>(p.x, p.y, sl.blend_z.x);
+            let tb = affine(sl.blend_r0, sl.blend_r1, sl.blend_r2, p);
+            let vs = decode(textureSampleLevel(tex_b, samp, tb, 0.0).r, sl.blend_q);
+            var v0 = v;
+            var v1 = vs;
+            var v1l: f32;
+            if sl.blend_z.w > 0.5 {
+                v1l = decode(textureSampleLevel(tex_b, samp, affine(sl.blend_r0, sl.blend_r1, sl.blend_r2, pl), 0.0).r, sl.blend_q);
+            } else {
+                v0 = vs;
+                v1 = v;
+                v1l = decode(textureSampleLevel(tex_w, samp, affine(sl.src_r0, sl.src_r1, sl.src_r2, pl), 0.0).r, sl.q);
+            }
+            if v0 > 0.0 && v1 > 0.0 && v1l > 0.0 {
+                v = exp(log(v1) + w * (log(v0) - log(v1l)));
+            }
+        }
     }
     if non_finite(v) {
         return vec4<f32>(MASKED, -1.0);

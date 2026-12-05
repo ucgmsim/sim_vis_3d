@@ -283,3 +283,53 @@ fn allgrids_topo_equals_python_reader() {
         );
     }
 }
+
+/// WP-MG3 (real data, `--ignored`): on the Fiordland parent-stack store, the drawn
+/// positions of the top grid's last layer and of every layer of the 400 m curvilinear grid
+/// below it match SW4's own z (sampled from the `.ssi` into
+/// `.scratch/mg3/interface_samples.json` by `.scratch/mg3/interface_check.py`). Prints the
+/// largest mismatches; fails above 1 m.
+#[test]
+#[ignore = "needs .scratch/stores/rch_parent.svs.h5 and the sample file"]
+fn real_parent_stack_interface_matches_sw4() {
+    let store_path = root().join(".scratch/stores/rch_parent.svs.h5");
+    let samples = root().join(".scratch/mg3/interface_samples.json");
+    let s: Value = serde_json::from_str(&std::fs::read_to_string(samples).unwrap()).unwrap();
+    let store = Hdf5Store::open(&store_path).unwrap();
+    let scene = svs_store::scene_info(&store);
+    let topo = scene.topography.clone().expect("stack relief");
+    let grids = &scene.grids;
+    let g0 = &grids[0];
+    let g1 = &grids[1];
+    let nk0 = g0.grid.shape[2];
+    let (ti, tj) = (usizes(&s["top_i"]), usizes(&s["top_j"]));
+    let (mut top_err, mut upper_side, mut lower_err) = (0.0f64, 0.0f64, 0.0f64);
+    let mut lower_side = 0.0f64;
+    for (n, (&i, &j)) in ti.iter().zip(&tj).enumerate() {
+        let z_top: Vec<f64> =
+            s["z_top"][n].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let z_low: Vec<f64> =
+            s["z_lower"][n].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let drawn = |k: usize| -topo.displace_km(scene.grid.node_world_km([i, j, k])).z * 1000.0;
+        // The top grid's layers.
+        for (k, &z) in z_top.iter().enumerate() {
+            top_err = top_err.max((drawn(k) - z).abs());
+        }
+        // The interface, drawn as the top grid's last layer, against both grids' copies.
+        upper_side = upper_side.max((drawn(nk0 - 1) - z_top[nk0 - 1]).abs());
+        lower_side = lower_side.max((drawn(nk0 - 1) - z_low[0]).abs());
+        // The lower grid's stored layers (its source layers 1.. after the dropped one), at
+        // the same column (every second top node is a lower-grid node).
+        let f1 = g1.flat(&scene.grid);
+        let (i1, j1) = (i / 2, j / 2);
+        for k in 0..g1.grid.shape[2] {
+            let p = topo.displace_km(f1.node_world_km([i1, j1, k]));
+            lower_err = lower_err.max((-p.z * 1000.0 - z_low[k + 1]).abs());
+        }
+    }
+    eprintln!(
+        "max |drawn - SW4| (m): top grid layers {top_err:.3}; interface vs top grid's z \
+         {upper_side:.3}, vs lower grid's z {lower_side:.3}; lower grid layers {lower_err:.3}"
+    );
+    assert!(top_err < 1.0 && upper_side < 1.0 && lower_side < 1.0 && lower_err < 1.0);
+}

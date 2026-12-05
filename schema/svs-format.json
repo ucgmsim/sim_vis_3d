@@ -3119,7 +3119,7 @@
     "invariants": "Rules beyond names, types and shapes, by id.",
     "keys": "Attribute-name templates of the statistics and display groups.",
     "layout": "Physical layout: codecs, chunk rules and predictor of each coded class, chunk tables.",
-    "pyramid": "The pyramid rule: per-axis halving while the axis keeps min_extent nodes, up to the first level with at most max_values nodes (the store's layout records the bound it used).",
+    "pyramid": "The pyramid rule: per-axis halving while the axis keeps min_extent nodes, up to the first level with at most max_values nodes (the store's layout records the bound it used); a grid below the top of a multi-grid store also halves until its volume_finest_level exists (DESIGN.md §33.3).",
     "readers_accept": "Store format versions a reader built from this schema accepts; refuse any other.",
     "root_attrs": "Root attributes: name, format.py constant, type, required, units (null for non-float), constraint, doc.",
     "schema_version": "Version of this JSON's structure; independent of format_version.",

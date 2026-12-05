@@ -109,6 +109,15 @@ def magnitude() -> np.ndarray:
     return np.sqrt(squares)
 
 
+def _centred2(a: np.ndarray, axis: int) -> np.ndarray:
+    """Every second node along one axis, ``[1, 2, 1] / 4`` around it, clamped (§33.2)."""
+    n = a.shape[axis]
+    c = np.arange(0, n, 2)
+    lo = np.take(a, np.maximum(c - 1, 0), axis=axis)
+    hi = np.take(a, np.minimum(c + 1, n - 1), axis=axis)
+    return (lo + hi) * np.float32(0.25) + np.take(a, c, axis=axis) * np.float32(0.5)
+
+
 def _mean2(a: np.ndarray, axis: int) -> np.ndarray:
     """2-node block mean along one axis, the last node repeated if odd."""
     if a.shape[axis] % 2:
@@ -387,16 +396,17 @@ def test_noise_aware_floor(make_fake_case: FakeFactory, tmp_path: Path) -> None:
 def test_finer_input_is_decimated(
     make_fake_case: FakeFactory, magnitude: np.ndarray, tmp_path: Path
 ) -> None:
-    """An input finer than finest_spacing_m is block-meaned to level 0 (§29).
+    """An input finer than finest_spacing_m is decimated to level 0 (§29, §33.2).
 
     The fake grid is at 200 m, so asking for 400 m makes it the finer input:
-    level 0 is the 2x block mean of the magnitude, the surface the 2x mean of
-    the source surface in i and j, material follows, the pyramid builds on it.
+    level 0 keeps every second node of the magnitude low-passed by
+    ``[1, 2, 1] / 4`` around it (so stored node m sits on source node 2m), the
+    surface the same in i and j, material follows, the pyramid builds on it.
     """
     case = make_fake_case()
     prepared = run_prepare(case, tmp_path / "d.svs.h5", finest_spacing_m=400.0)
     assert validate_store(prepared.path) == []
-    assert any("block mean by 2" in w for w in prepared.report.warnings)
+    assert any("decimated by 2" in w for w in prepared.report.warnings)
     with h5py.File(prepared.path) as handle:
         attrs = handle.attrs
         assert attrs[fmt.ATTR_H_M] == 400.0 and attrs[fmt.ATTR_SOURCE_H_M] == 200.0
@@ -408,11 +418,11 @@ def test_finer_input_is_decimated(
         assert view.source_factors == (2, 2, 2)
         vref, vclip = view.vref, view.vclip
         for frame in (0, 31):
-            level0 = _mean2(_mean2(_mean2(magnitude[frame], 0), 1), 2)
+            level0 = _centred2(_centred2(_centred2(magnitude[frame], 0), 1), 2)
             np.testing.assert_array_equal(
                 view.volume_codes(frame, 0), fmt.compand(level0, vref, vclip)
             )
-            top = _mean2(_mean2(magnitude[frame][..., 0], 0), 1)
+            top = _centred2(_centred2(magnitude[frame][..., 0], 0), 1)
             np.testing.assert_array_equal(
                 view.surface_codes(slice(frame, frame + 1))[0],
                 fmt.compand(top, vref, vclip),

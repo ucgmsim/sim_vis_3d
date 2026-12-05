@@ -62,6 +62,12 @@ pub struct GridInfo {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_weight: Option<Vec<f32>>,
+    /// WP-MG3: e(i, j) of a curvilinear grid below the top (`/grids/{n}/grid/
+    /// surface_elevation_m`, `[i][j]` of its own level-0 (ni, nj)): the elevation of its
+    /// first stored layer, against which its `layer_weight` was fitted. Server-side only.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub surface_elevation_m: Option<Vec<f32>>,
 }
 
 impl GridInfo {
@@ -91,6 +97,7 @@ impl GridInfo {
             layer_depth_m,
             k_offset: 0,
             layer_weight: None,
+            surface_elevation_m: None,
         }
     }
 
@@ -254,11 +261,78 @@ pub fn scene_grid(grids: &[GridInfo]) -> NodeGrid {
     NodeGrid { h_m: g0.h_m, origin_m: g0.origin_m, shape: [g0.shape[0], g0.shape[1], nk] }
 }
 
+/// WP-MG3: a curvilinear grid below the top, re-expressed against the top grid's elevation.
+///
+/// The store gives the grid its own separable fit `z = d(k) − (e₁ − ē₁)·w(k)` with e₁ its
+/// own first-layer elevation (DESIGN.md §32.5). The scene's relief has one elevation
+/// field, the top grid's e₀ with mean ē₀ = −d₀(0). SW4's lower curvilinear grids follow
+/// a scaled copy of the topography (on the Fiordland file e₁ − ē₁ = α (e₀ − m₀) to
+/// 0.25 mm with α = 0.628), so the least-squares α over the grid's nodes gives the
+/// profile `d'(k) = d(k) − α w(k) (ē₀ − m₀)`, `w'(k) = α w(k)`, with m₀ the mean of e₀ over
+/// the grid's nodes. Using e₀ with the grid's own w (the previous code) put the lower
+/// grid's layers up to 570 m off on that file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LowerProfile {
+    /// d'(k) (m, down).
+    pub depth_m: Vec<f32>,
+    /// w'(k).
+    pub weight: Vec<f32>,
+    /// α.
+    pub alpha: f64,
+    /// Largest |e₁ − ē₁ − α (e₀ − m₀)| over the grid's nodes (m): how far the grid's own
+    /// surface is from a scaled copy of the top grid's; the depth error is this × |w(k)|.
+    pub residual_m: f64,
+}
+
+/// [`LowerProfile`] of grid `g` (curvilinear, below the top, with `layer_weight` and
+/// `surface_elevation_m`) against the top grid's relief `top`; `None` if either is
+/// missing or the elevations are degenerate.
+pub fn lower_profile(g: &GridInfo, top: &Topography) -> Option<LowerProfile> {
+    let (w, e1) = (g.layer_weight.as_ref()?, g.surface_elevation_m.as_ref()?);
+    let [ni, nj, nk] = g.grid.shape;
+    if w.len() != nk || e1.len() != ni * nj || ni * nj == 0 {
+        return None;
+    }
+    let t = &top.grid;
+    // e₀ at each of the grid's nodes (fractional top-grid level-0 indices).
+    let mut e0 = Vec::with_capacity(ni * nj);
+    for i in 0..ni {
+        let fi = (g.grid.origin_m[0] + i as f64 * g.grid.h_m[0] - t.origin_m[0]) / t.h_m[0];
+        for j in 0..nj {
+            let fj = (g.grid.origin_m[1] + j as f64 * g.grid.h_m[1] - t.origin_m[1]) / t.h_m[1];
+            e0.push(top.elevation_at(0, fi, fj));
+        }
+    }
+    let n = (ni * nj) as f64;
+    let m0 = e0.iter().sum::<f64>() / n;
+    let m1 = e1.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let (mut sxy, mut sxx) = (0.0, 0.0);
+    for (a, &b) in e0.iter().zip(e1) {
+        sxy += (a - m0) * (f64::from(b) - m1);
+        sxx += (a - m0) * (a - m0);
+    }
+    let alpha = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+    let residual_m = e0
+        .iter()
+        .zip(e1)
+        .map(|(a, &b)| (f64::from(b) - m1 - alpha * (a - m0)).abs())
+        .fold(0.0, f64::max);
+    let shift = top.mean_elevation_m() - m0;
+    let depth_m = g
+        .layer_depth_m
+        .iter()
+        .zip(w)
+        .map(|(&d, &wk)| (d - alpha * f64::from(wk) * shift) as f32)
+        .collect();
+    let weight = w.iter().map(|&wk| (alpha * f64::from(wk)) as f32).collect();
+    Some(LowerProfile { depth_m, weight, alpha, residual_m })
+}
+
 /// The relief of a multi-grid stack (see the module docs): the top grid's elevation (zero
 /// for a flat top grid) and every grid's layer profile concatenated; a Cartesian grid has
-/// w = 0 and d = its layer depths; a curvilinear grid below the top keeps its own d and w
-/// against the top grid's elevation (DESIGN.md §32.5: no real file with two curvilinear
-/// grids exists to check against).
+/// w = 0 and d = its layer depths; a curvilinear grid below the top is re-expressed
+/// against the top grid's elevation by [`lower_profile`] (WP-MG3), or, without its own
+/// surface (an older store), keeps its own d and w.
 pub fn stack_topography(
     grids: &[GridInfo],
     top: Option<&Topography>,
@@ -276,6 +350,12 @@ pub fn stack_topography(
             (0, Some(t)) => {
                 depth.extend_from_slice(&t.layer_depth_m);
                 weight.extend_from_slice(&t.layer_weight);
+            }
+            (_, Some(t)) if n > 0 && g.curvilinear && g.surface_elevation_m.is_some() => {
+                let p = lower_profile(g, t)
+                    .ok_or_else(|| format!("grid {n}: bad layer weight or surface"))?;
+                depth.extend_from_slice(&p.depth_m);
+                weight.extend_from_slice(&p.weight);
             }
             _ => {
                 depth.extend(g.layer_depth_m.iter().map(|&d| d as f32));
@@ -335,5 +415,70 @@ mod tests {
         assert_eq!(f.node_world_km([0, 0, 0]).z, s.node_world_km([0, 0, 6]).z);
         assert!(p[0].allows(&grids[0], 0) && !p[1].allows(&grids[0], 0));
         assert_eq!(p[1].level_for(&grids[0], 0), 1);
+    }
+
+    /// WP-MG3: a curvilinear grid below a curvilinear top is drawn with its own surface
+    /// (e₁ a scaled copy of e₀, as SW4 makes it): its first layer lands on its own
+    /// e₁-based depths, not on the top grid's surface shape.
+    #[test]
+    fn lower_curvilinear_grid_uses_its_own_surface() {
+        // Top: 200 m, 9 x 9 nodes, 4 layers, a ramp of elevation.
+        let g0n = NodeGrid::isotropic(200.0, [0.0, 0.0, 0.0], [9, 9, 4]);
+        let e0: Vec<f32> =
+            (0..81).map(|n| 100.0 + 50.0 * (n / 9) as f32 + 7.0 * (n % 9) as f32).collect();
+        let mean0 = e0.iter().map(|&v| f64::from(v)).sum::<f64>() / 81.0;
+        let d0: Vec<f32> = (0..4).map(|k| (-mean0 + 300.0 * k as f64) as f32).collect();
+        let w0 = vec![1.0f32, 0.8, 0.6, 0.4];
+        let top = Topography::new(g0n, e0.clone(), d0.clone(), Some(w0)).unwrap();
+        let mut g0 = GridInfo::single(
+            g0n,
+            LevelInfo::pyramid(&g0n),
+            0,
+            4,
+            Some(d0.iter().map(|&d| f64::from(d)).collect()),
+            true,
+        );
+        g0.depth_top_m = 0.0;
+        // Lower: 400 m, 5 x 5 nodes on every second top node, 3 layers. e₁ = −(interface
+        // depth one layer below) = α (e₀ − m₀) + c with α = 0.6.
+        let g1n = NodeGrid::isotropic(400.0, [0.0, 0.0, 1300.0], [5, 5, 3]);
+        let alpha = 0.6;
+        let e0s: Vec<f64> = (0..25).map(|n| f64::from(e0[(n / 5) * 2 * 9 + (n % 5) * 2])).collect();
+        let m0 = e0s.iter().sum::<f64>() / 25.0;
+        let e1: Vec<f32> = e0s.iter().map(|e| (alpha * (e - m0) - 1500.0) as f32).collect();
+        let w1 = vec![1.0f32, 0.5, 0.0];
+        let d1 = vec![1500.0, 2000.0, 2500.0];
+        let mut g1 = GridInfo::single(g1n, LevelInfo::pyramid(&g1n), 0, 3, Some(d1.clone()), true);
+        g1.n = 1;
+        g1.k_offset = 4;
+        g1.depth_top_m = 1300.0;
+        g1.layer_weight = Some(w1.clone());
+        g1.surface_elevation_m = Some(e1.clone());
+        let grids = vec![g0, g1];
+        let p = lower_profile(&grids[1], &top).unwrap();
+        assert!((p.alpha - alpha).abs() < 1e-6 && p.residual_m < 1e-3, "{p:?}");
+        let t = stack_topography(&grids, Some(&top)).unwrap();
+        let s = scene_grid(&grids);
+        let f1 = grids[1].flat(&s);
+        let mean1 = e1.iter().map(|&v| f64::from(v)).sum::<f64>() / 25.0;
+        let mut worst = 0.0f64;
+        for i in 0..5 {
+            for j in 0..5 {
+                for k in 0..3 {
+                    let want = d1[k] - (f64::from(e1[i * 5 + j]) - mean1) * f64::from(w1[k]);
+                    let got = -t.displace_km(f1.node_world_km([i, j, k])).z * 1000.0;
+                    worst = worst.max((got - want).abs());
+                }
+            }
+        }
+        assert!(worst < 1e-2, "lower grid layers off by {worst} m");
+        // Without its own surface the grid would follow e₀ with its own w: wrong by
+        // (1 − α)·(e₀ − m₀) at layer 0.
+        let mut old = grids.clone();
+        old[1].surface_elevation_m = None;
+        let t_old = stack_topography(&old, Some(&top)).unwrap();
+        let got = -t_old.displace_km(f1.node_world_km([4, 4, 0])).z * 1000.0;
+        let want = d1[0] - (f64::from(e1[24]) - mean1);
+        assert!((got - want).abs() > 50.0, "the old model happens to agree: {got} {want}");
     }
 }

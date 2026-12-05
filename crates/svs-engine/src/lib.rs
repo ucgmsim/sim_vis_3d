@@ -57,8 +57,8 @@ use svs_core::colour::Luts;
 use svs_core::{Camera, SceneInfo};
 use svs_render::overlay::OverlayFlags;
 use svs_render::{
-    DrawClips, GpuContext, GpuError, GpuOptions, RenderTarget, Renderer, ResidentPlane,
-    ResidentStatic, ResidentView, ResidentVolume, StaticScene, ViewInputs, upload,
+    DrawClips, GpuContext, GpuError, RenderTarget, Renderer, ResidentPlane, ResidentStatic,
+    ResidentView, ResidentVolume, StaticScene, ViewInputs, upload,
 };
 use svs_session::{
     ApiError, Applied, BoxFuture, CameraPatch, Command, CommandBatch, CommandError, ErrorCode,
@@ -1337,9 +1337,11 @@ impl SessionHandle for Engine {
     }
 }
 
-/// A headless device with the default options (Vulkan unless `WGPU_BACKEND`).
+/// The process's headless device with the default options (Vulkan unless
+/// `WGPU_BACKEND`): [`GpuContext::shared_headless`], so engines started one after another
+/// or side by side (tests) never destroy a device while another is in use.
 pub fn headless_gpu() -> Result<GpuContext, GpuError> {
-    GpuContext::headless(&GpuOptions::default())
+    GpuContext::shared_headless()
 }
 
 #[cfg(test)]

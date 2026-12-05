@@ -3,6 +3,9 @@
 
 #![allow(dead_code)]
 
+#[path = "../../../svs-render/tests/common/watchdog.rs"]
+pub mod watchdog;
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -220,6 +223,7 @@ pub fn engine(store: Arc<Counting>, gpu: Option<GpuContext>, opts: EngineOptions
 
 /// The device, checked against `SVS_EXPECT_ADAPTER` when set.
 pub fn gpu() -> GpuContext {
+    watchdog::start();
     let gpu = svs_engine::headless_gpu().expect("headless device");
     if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
         assert!(gpu.info.adapter.contains(&want), "adapter {:?} lacks {want:?}", gpu.info.adapter);

@@ -144,6 +144,10 @@ struct SliceU {
     lat_ab: [f32; 4],
     lat_fixed: [f32; 4],
     topo: [[f32; 4]; 4],
+    /// WP-MG3: the slab blend (slices.wgsl `blend_*`): affine rows and decode vector of
+    /// the other piece.s texture, then (flat z of the last slab layer, one coarse cell
+    /// lower, on, 1 if this piece samples level 0). All zero: no blend.
+    blend: [[f32; 4]; 5],
 }
 
 #[repr(C)]
@@ -633,6 +637,8 @@ fn pipeline(device: &wgpu::Device, spec: PipelineSpec) -> wgpu::RenderPipeline {
 struct SliceDraw {
     uniform: SliceU,
     texture: Option<wgpu::Texture>,
+    /// WP-MG3: the other piece.s texture at a slab bottom (see `SliceU::blend`).
+    blend_texture: Option<wgpu::Texture>,
     /// WP-MG2: the grid whose statics (Vs, peak) the draw samples.
     grid: u8,
     /// Mesh cells (1 × 1 without relief).
@@ -670,6 +676,7 @@ impl Renderer {
                 texture_entry(1, S::FRAGMENT, D::D3),
                 unfilterable_entry(2, vf),
                 unfilterable_entry(3, vf),
+                texture_entry(4, S::FRAGMENT, D::D3),
             ],
         });
         let rupture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1096,26 +1103,85 @@ impl Renderer {
                     };
                     // The finest resident plane of this slice in this part whose level
                     // index matches.
-                    let plane = resident
-                        .planes
-                        .iter()
-                        .filter(|p| p.slice_id == slice.id && p.grid == part.grid)
-                        .filter(|p| part.allows(g, p.level))
-                        .filter(|p| {
-                            let lg = self.flat_level_grid(part.grid, p.level);
-                            p.index as usize == upload::plane_index_at_level(grid, &lg, axis, index)
-                        })
-                        .min_by_key(|p| p.level);
-                    let source = match plane {
-                        Some(p) => {
-                            let lg = self.flat_level_grid(part.grid, p.level);
-                            let dims = upload::texture_dims(&p.texture);
-                            let m = upload::plane_affine_dims(&lg, axis, p.index as usize, dims);
-                            Some((m, p.companding, p.texture.clone()))
+                    let plane_of = |part: &svs_core::Part| {
+                        resident
+                            .planes
+                            .iter()
+                            .filter(|p| p.slice_id == slice.id && p.grid == part.grid)
+                            .filter(|p| part.allows(g, p.level))
+                            .filter(|p| {
+                                let lg = self.flat_level_grid(part.grid, p.level);
+                                p.index as usize
+                                    == upload::plane_index_at_level(grid, &lg, axis, index)
+                            })
+                            .min_by_key(|p| p.level)
+                            .map(|p| {
+                                let lg = self.flat_level_grid(part.grid, p.level);
+                                let dims = upload::texture_dims(&p.texture);
+                                let m =
+                                    upload::plane_affine_dims(&lg, axis, p.index as usize, dims);
+                                (m, p.companding, p.texture.clone(), p.level)
+                            })
+                    };
+                    let plane = plane_of(part);
+                    // WP-MG3: across a slab's bottom, both pieces draw
+                    // `v1 · (v0 / v1(z_L))^w` (slices.wgsl): the level-1 field's vertical
+                    // course with the slab's lateral detail (v0 clamped at its last layer
+                    // z_L), faded out over one coarse cell; so the 200 m / 400 m boundary
+                    // shows neither a step nor a flat band (vertical slices only).
+                    let volume_level = |gn: u8| {
+                        if gn == 0 {
+                            resident.volume.as_ref().map(|v| v.level)
+                        } else {
+                            resident
+                                .grids
+                                .iter()
+                                .find(|r| r.grid == gn)
+                                .and_then(|r| r.volume.as_ref())
+                                .map(|v| v.level)
                         }
+                    };
+                    let blend = if axis != Axis::Z && g.has_slab() {
+                        let slab_part = parts.iter().find(|q| q.grid == part.grid && q.slab);
+                        let rest_part = parts.iter().find(|q| q.grid == part.grid && !q.slab);
+                        let slab_src = slab_part.and_then(plane_of).filter(|s0| s0.3 == 0);
+                        let rest_src = rest_part.and_then(plane_of).or_else(|| {
+                            volume_source(part.grid)
+                                .zip(volume_level(part.grid))
+                                .map(|((m, c, t), l)| (m, c, t, l))
+                        });
+                        match (slab_src, rest_src) {
+                            (Some(s0), Some(r1)) if r1.3 > 0 => {
+                                let fk =
+                                    g.levels.get(usize::from(r1.3)).map_or(2, |l| l.factors[2]);
+                                let kl = (g.k_offset + g.level0_nk) as f64 - 1.0;
+                                let z = |k: f64| -(grid.origin_m[2] + k * grid.h_m[2]) / 1000.0;
+                                let zz = [z(kl), z(kl + f64::from(fk.max(1)))];
+                                // The other piece's texture is the secondary one.
+                                Some(if part.slab { (r1, zz, true) } else { (s0, zz, false) })
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let source = match plane {
+                        Some((m, c, t, _)) => Some((m, c, t)),
                         None => volume_source(part.grid),
                     };
                     let mut d = self.slice_draw(&piece, (far, far_hi), source, [layer, 0], opacity);
+                    if let Some(((m, c, t, _), zz, primary_l0)) = blend {
+                        let [a, b, max_code, _] = c.shader_params();
+                        let r = rows_f32(m);
+                        d.uniform.blend = [
+                            r[0],
+                            r[1],
+                            r[2],
+                            [a, b, max_code, 1.0],
+                            [zz[0] as f32, zz[1] as f32, 1.0, if primary_l0 { 1.0 } else { 0.0 }],
+                        ];
+                        d.blend_texture = Some(t);
+                    }
                     d.grid = part.grid;
                     self.topo_mesh(&mut d, &piece, Some(axis), state.display.relief_shading);
                     out.push((d, if first { outline.clone() } else { Vec::new() }));
@@ -1295,8 +1361,10 @@ impl Renderer {
                 lat_ab: [0.0; 4],
                 lat_fixed: [0.0; 4],
                 topo: [[0.0; 4]; 4],
+                blend: [[0.0; 4]; 5],
             },
             texture,
+            blend_texture: None,
             cells: 1,
             grid: 0,
         }
@@ -1417,6 +1485,7 @@ impl Renderer {
         for (d, outline) in &draws {
             let buf = uniform("svs slice", bytemuck::bytes_of(&d.uniform));
             let view = d.texture.as_ref().map(|t| t.create_view(&Default::default()));
+            let blend_view = d.blend_texture.as_ref().map(|t| t.create_view(&Default::default()));
             slice_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("svs slice"),
                 layout: &self.slice_layout,
@@ -1438,6 +1507,12 @@ impl Renderer {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(
                             self.topo.as_ref().map_or(&self.dummy_r32, |t| &t.profile),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(
+                            blend_view.as_ref().unwrap_or(&self.dummy_view),
                         ),
                     },
                 ],

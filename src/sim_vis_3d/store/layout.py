@@ -75,7 +75,9 @@ def window_max(
 
 
 def pyramid_factors(
-    shape: Sequence[int], max_values: int = fmt.PYRAMID_MAX_VALUES
+    shape: Sequence[int],
+    max_values: int = fmt.PYRAMID_MAX_VALUES,
+    min_levels: int = 1,
 ) -> list[tuple[int, int, int]]:
     """Cumulative per-axis factors of every pyramid level (DESIGN.md §27.1).
 
@@ -85,6 +87,9 @@ def pyramid_factors(
         Level-0 extents (ni, nj, nk).
     max_values : int, optional
         The coarsest level is the first with at most this many nodes.
+    min_levels : int, optional
+        At least this many levels, while some axis can still halve (a grid
+        below the top whose volume starts at level N gets N + 1, DESIGN.md §33.3).
 
     Returns
     -------
@@ -95,7 +100,7 @@ def pyramid_factors(
     """
     factors = [(1, 1, 1)]
     extent = [int(n) for n in shape]
-    while math.prod(extent) > max_values:
+    while math.prod(extent) > max_values or len(factors) < min_levels:
         step = [2 if -(-n // 2) >= fmt.PYRAMID_MIN_EXTENT else 1 for n in extent]
         if step == [1, 1, 1]:
             break
@@ -176,8 +181,67 @@ def source_factor(h_m: float, finest_spacing_m: float) -> int:
     return factor
 
 
+def halve_centred(values: NDArray, step: Sequence[int]) -> NDArray[np.float32]:
+    """Keep every second node of each axis with step 2, low-passed on the kept node.
+
+    Node m of the output is ``x[2m-1]/4 + x[2m]/2 + x[2m+1]/4`` (indices clamped to
+    the axis), so it sits exactly on source node 2m (DESIGN.md §33.2), unlike `halve`,
+    whose mean sits half-way between two nodes.
+
+    Parameters
+    ----------
+    values : NDArray
+        ``(..., ni, nj, nk)`` physical values.
+    step : Sequence[int]
+        1 or 2 for each of the last three axes.
+
+    Returns
+    -------
+    NDArray[np.float32]
+        ``ceil(n / 2)`` nodes along each halved axis.
+    """
+    out = np.asarray(values, dtype=np.float32)
+    for offset, s in enumerate(step):
+        if s == 1:
+            continue
+        axis = out.ndim - 3 + offset
+        n = out.shape[axis]
+        centre = np.arange(0, n, 2)
+        lower = np.take(out, np.maximum(centre - 1, 0), axis=axis)
+        upper = np.take(out, np.minimum(centre + 1, n - 1), axis=axis)
+        middle = np.take(out, centre, axis=axis)
+        out = (lower + upper) * np.float32(0.25) + middle * np.float32(0.5)
+    return out
+
+
+def subsample(values: NDArray, factor: int, *, k: bool = True) -> NDArray:
+    """Every `factor`-th node of the last three axes (node positions, not fields).
+
+    Parameters
+    ----------
+    values : NDArray
+        ``(..., ni, nj, nk)``.
+    factor : int
+        Power-of-two factor of every axis.
+    k : bool, optional
+        False keeps the k axis.
+
+    Returns
+    -------
+    NDArray
+        ``(..., ceil(ni / f), ceil(nj / f), ceil(nk / f))``: the nodes `decimate`
+        centres its values on.
+    """
+    return values[..., ::factor, ::factor, :: factor if k else 1]
+
+
 def decimate(values: NDArray, factor: int, *, k: bool = True) -> NDArray[np.float32]:
-    """Block mean by a power-of-two `factor`: `halve` repeated, edge-replicated.
+    """Decimate by a power-of-two `factor`: `halve_centred` repeated.
+
+    Stored node m is source node ``m * factor`` (low-passed by the repeated
+    ``[1, 2, 1] / 4`` filter, a triangle of half-width `factor`), so a decimated
+    grid keeps the source origin and its nodes lie on source nodes
+    (DESIGN.md §33.2; it was a block mean, offset by ``(f - 1) h / 2``).
 
     Parameters
     ----------
@@ -195,7 +259,7 @@ def decimate(values: NDArray, factor: int, *, k: bool = True) -> NDArray[np.floa
     """
     out = np.asarray(values, dtype=np.float32)
     while factor > 1:
-        out = halve(out, (2, 2, 2 if k else 1))
+        out = halve_centred(out, (2, 2, 2 if k else 1))
         factor //= 2
     return out
 
@@ -299,6 +363,7 @@ class Layout:
         *,
         pyramid_max_values: int = fmt.PYRAMID_MAX_VALUES,
         volume_finest_level: int = 0,
+        force_levels: bool = False,
     ) -> Layout:
         """Resolve a preset for a grid.
 
@@ -316,6 +381,11 @@ class Layout:
         volume_finest_level : int, optional
             Finest stored volume level; clamped to the coarsest level that
             exists (a single-level grid stores its volume at level 0).
+        force_levels : bool, optional
+            Add levels (halving only the axes that can) until
+            `volume_finest_level` exists, instead of clamping it: a grid below
+            the top is never stored finer than the volume above it (DESIGN.md
+            §33.3).
 
         Returns
         -------
@@ -324,7 +394,13 @@ class Layout:
         """
         preset = Preset(preset)
         ni, nj, nk = (int(n) for n in shape)
-        factors = tuple(pyramid_factors((ni, nj, nk), pyramid_max_values))
+        factors = tuple(
+            pyramid_factors(
+                (ni, nj, nk),
+                pyramid_max_values,
+                volume_finest_level + 1 if force_levels else 1,
+            )
+        )
         if volume_finest_level < 0:
             raise ValueError(
                 f"volume_finest_level must be >= 0, not {volume_finest_level}."

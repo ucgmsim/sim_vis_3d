@@ -96,4 +96,29 @@ impl GpuContext {
         .map_err(|e| GpuError::Device(e.to_string()))?;
         Ok(Self::from_parts(instance, adapter, device, queue))
     }
+
+    /// WP-MG3: the process's one headless device with the default options, created on
+    /// first use and never destroyed (every call returns a clone of it).
+    ///
+    /// Creating and destroying several Vulkan devices concurrently in one process
+    /// deadlocks on the NVIDIA driver: `vkDestroyDevice` holds the Vulkan loader's global
+    /// mutex while joining a driver thread, a thread exiting meanwhile blocks in the
+    /// driver's thread-local destructor on a priority-inheritance mutex, and every other
+    /// device's calls through the loader (e.g. `vkSetDebugUtilsObjectNameEXT` on each
+    /// `create_texture`) wait on the loader mutex for ever (watchdog backtraces of the
+    /// `svs-render` render tests, `.scratch/mg3/hang/`). One shared device per process
+    /// removes device destruction from the process's life entirely; `Device` and `Queue`
+    /// are `Send + Sync` and each user creates its own resources. A failed creation is
+    /// not cached.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shared_headless() -> Result<Self, GpuError> {
+        static SHARED: std::sync::Mutex<Option<GpuContext>> = std::sync::Mutex::new(None);
+        let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(gpu) = slot.as_ref() {
+            return Ok(gpu.clone());
+        }
+        let gpu = Self::headless(&GpuOptions::default())?;
+        *slot = Some(gpu.clone());
+        Ok(gpu)
+    }
 }

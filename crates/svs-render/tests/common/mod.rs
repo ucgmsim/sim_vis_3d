@@ -7,6 +7,8 @@
 
 #![allow(dead_code)]
 
+pub mod watchdog;
+
 use glam::DVec3;
 use std::sync::Arc;
 use svs_core::colour::{self, Lut, Luts, lut_index};
@@ -15,15 +17,16 @@ use svs_core::{
     SegmentSummary, StoreFingerprint,
 };
 use svs_render::{
-    GpuContext, GpuOptions, RenderTarget, Renderer, ResidentStatic, ResidentView, ResidentVolume,
-    StaticScene, ViewInputs,
+    GpuContext, RenderTarget, Renderer, ResidentStatic, ResidentView, ResidentVolume, StaticScene,
+    ViewInputs,
 };
 use svs_session::{Layers, Orientation, Slice, SliceLayer, ViewState};
 use svs_store::{SceneStore, StaticField, SyntheticStore, TexBuf, TexFrame};
 
 /// The device, checked against `SVS_EXPECT_ADAPTER` when set.
 pub fn gpu() -> GpuContext {
-    let gpu = GpuContext::headless(&GpuOptions::default()).expect("headless device");
+    watchdog::start();
+    let gpu = GpuContext::shared_headless().expect("headless device");
     if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
         assert!(gpu.info.adapter.contains(&want), "adapter {:?} lacks {want:?}", gpu.info.adapter);
     }

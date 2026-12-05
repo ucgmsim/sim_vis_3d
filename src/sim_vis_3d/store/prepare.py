@@ -257,8 +257,11 @@ class _Task:
     """Decimation factor from the ``.ssi``'s nodes to level 0."""
     grid: int = 0
     """Position of the grid in `SsiFile.grids`."""
-    k_start: int = 0
-    """First source layer read (1 drops the interface layer of a lower grid)."""
+    k_drop: int = 0
+    """Stored layers dropped at the top after decimation (1 drops the interface
+    layer of a lower grid; every source layer is read, DESIGN.md §33.2)."""
+    grid_rows: int = 0
+    """i extent of the source grid (the decimation halo stops there)."""
     surface: bool = True
     """Whether the block carries the free surface (the top grid)."""
     level0_nk: int = 0
@@ -290,13 +293,18 @@ class _CodeResult:
     cpu: float
 
 
-def _read_block(task: _Task) -> list[NDArray[np.float32]]:
-    """The three components (or the one magnitude) of a block, ``(nf, rows, nj, nk)``."""
+def _read_block(task: _Task) -> tuple[list[NDArray[np.float32]], int]:
+    """The three components (or the one magnitude) of a block and its halo.
+
+    Returns ``(nf, rows', nj, nk)`` arrays over every source layer, with up to
+    `task.factor` extra rows on each side (the decimation filter's support,
+    DESIGN.md §33.2), and the number of extra rows before the block's first row.
+    """
     (t0, t1), (i0, i1) = task.frames, task.rows
+    start, stop = block_halo(task.rows, task.factor, task.grid_rows or i1)
     with SsiFile(task.ssi, chunk_cache_mb=0) as ssi:
-        return ssi.read_data(
-            slice(t0, t1), slice(i0, i1), k=slice(task.k_start, None), grid=task.grid
-        )
+        comps = ssi.read_data(slice(t0, t1), slice(start, stop), grid=task.grid)
+    return comps, i0 - start
 
 
 def _magnitude(comps: list[NDArray[np.float32]]) -> NDArray[np.float32]:
@@ -311,43 +319,60 @@ def _magnitude(comps: list[NDArray[np.float32]]) -> NDArray[np.float32]:
 
 
 def decimated(
-    mag: NDArray[np.float32], factor: int
+    mag: NDArray[np.float32],
+    factor: int,
+    k_drop: int = 0,
+    rows: tuple[int, int] | None = None,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    """Level-0 volume and free surface of source magnitudes (DESIGN.md §29).
+    """Level-0 volume and free surface of source magnitudes (DESIGN.md §29, §33.2).
 
     Parameters
     ----------
     mag : NDArray[np.float32]
-        ``(nf, rows, nj, nk)`` magnitudes on the ``.ssi``'s nodes.
+        ``(nf, rows, nj, nk)`` magnitudes on the ``.ssi``'s nodes, every layer.
     factor : int
         Decimation factor (1 for none).
+    k_drop : int, optional
+        Stored layers dropped at the top after decimation (a lower grid's
+        interface layer).
+    rows : tuple of int, optional
+        ``(lead, n)``: `mag` has `lead` halo rows before the block's first row
+        (0 or `factor`) and the block has `n` rows; the halo is used by the
+        filter and cut from the result.
 
     Returns
     -------
     tuple[NDArray[np.float32], NDArray[np.float32]]
-        The volume block-meaned in i, j and k, and the source surface
-        ``(nf, rows_0, nj_0, 1)`` block-meaned in i and j only.
+        The volume decimated in i, j and k (`layout.decimate`), and the source
+        surface ``(nf, rows_0, nj_0, 1)`` decimated in i and j only.
     """
-    surface = lay.decimate(mag[..., 0:1], factor, k=False)
-    return lay.decimate(mag, factor), surface
+    keep = slice(None)
+    if rows is not None:
+        lead, n = rows
+        keep = slice(lead // factor, lead // factor + -(-n // factor))
+    surface = lay.decimate(mag[..., 0:1], factor, k=False)[..., keep, :, :]
+    return lay.decimate(mag, factor)[..., keep, :, k_drop:], surface
 
 
 def _measure_block(task: _Task) -> _PeakResult:
     """Pre-pass worker: peaks, frame maxima, surface vectors and samples."""
     cpu = time.process_time()
-    comps = _read_block(task)
+    comps, lead = _read_block(task)
     nf = comps[0].shape[0]
+    rows = task.rows[1] - task.rows[0]
+    core = [c[:, lead : lead + rows] for c in comps]
     surface = (
-        np.stack([c[..., 0] for c in comps], axis=1)
-        if task.surface and len(comps) == 3
+        np.stack([c[..., 0] for c in core], axis=1)
+        if task.surface and len(core) == 3
         else None
     )
     samples = None
     if task.sample_local is not None:
         samples = np.stack(
-            [c.reshape(nf, -1)[:, task.sample_local] for c in comps], axis=-1
+            [c.reshape(nf, -1)[:, task.sample_local] for c in core], axis=-1
         )
-    mag, top = decimated(_magnitude(comps), task.factor)
+    del core
+    mag, top = decimated(_magnitude(comps), task.factor, task.k_drop, (lead, rows))
     peak = mag.max(axis=0)
     frame_max = mag.reshape(nf, -1).max(axis=1)
     return _PeakResult(
@@ -440,7 +465,11 @@ def encode_levels(
 
 
 def stored_magnitude(
-    comps: list[NDArray[np.float32]], layout: lay.Layout, factor: int
+    comps: list[NDArray[np.float32]],
+    layout: lay.Layout,
+    factor: int,
+    k_drop: int = 0,
+    rows: tuple[int, int] | None = None,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Level-0 volume and surface of the stored frames of whole windows.
 
@@ -454,6 +483,10 @@ def stored_magnitude(
         The layout (its ``time_stride`` is the window length).
     factor : int
         Decimation factor from the ``.ssi``'s nodes to level 0.
+    k_drop : int, optional
+        As `decimated`.
+    rows : tuple of int, optional
+        As `decimated`.
 
     Returns
     -------
@@ -464,14 +497,22 @@ def stored_magnitude(
     """
     mag = _magnitude(comps)
     mag = lay.window_max(mag, range(0, mag.shape[0], layout.time_stride))
-    return decimated(mag, factor)
+    return decimated(mag, factor, k_drop, rows)
 
 
 def _encode_block(task: _Task) -> _CodeResult:
     """Main-pass worker: the stored bytes of every level of the block's windows."""
     cpu = time.process_time()
     t0 = task.frames[0]
-    mag, top = stored_magnitude(_read_block(task), task.layout, task.factor)
+    comps, lead = _read_block(task)
+    mag, top = stored_magnitude(
+        comps,
+        task.layout,
+        task.factor,
+        task.k_drop,
+        (lead, task.rows[1] - task.rows[0]),
+    )
+    del comps
     volume, surface = encode_levels(
         mag,
         task.layout,
@@ -654,6 +695,27 @@ def _material(
     return out, rigidity
 
 
+def layer_depths(z: NDArray) -> NDArray[np.float64]:
+    """d(k): the mean SW4 z of each layer of ``(ni, nj, nk)`` z, summed in float64.
+
+    (A float32 mean over ~10^5 columns of z near 9 km is off by metres.)
+    """
+    return z.reshape(-1, z.shape[-1]).mean(axis=0, dtype=np.float64)
+
+
+def block_halo(rows: tuple[int, int], factor: int, extent: int) -> tuple[int, int]:
+    """Source rows ``[start, stop)`` a block of `rows` reads for decimation by `factor`.
+
+    The filter of `layout.decimate` reaches `factor` - 1 nodes either side; a
+    whole `factor` rows of halo keeps the block's first row on the decimation
+    phase (blocks start at multiples of `factor`). No halo when `factor` is 1.
+    """
+    i0, i1 = rows
+    if factor <= 1:
+        return i0, i1
+    return i0 - min(factor, i0), min(i1 + factor, extent)
+
+
 def _layer_weight(z: np.ndarray) -> np.ndarray:
     """Per-layer weight w(k) of z = mean_k - (e - mean e) w(k), by least squares.
 
@@ -700,6 +762,18 @@ def grid_volume_finest_level(requested: int, h_m: float, top_h_m: float) -> int:
     return max(0, int(requested) - round(math.log2(h_m / top_h_m)))
 
 
+def stored_extent(
+    nodes: tuple[int, int, int], factor: int, k_drop: int
+) -> tuple[int, int, int]:
+    """Level-0 extents of a source grid of `nodes` (DESIGN.md §33.2).
+
+    Stored node m is source node ``m * factor``; along k the first `k_drop`
+    stored layers are dropped.
+    """
+    ni, nj, nk = (-(-int(n) // factor) for n in nodes)
+    return ni, nj, nk - k_drop
+
+
 @dataclass
 class _GridPlan:
     """How one grid of the ``.ssi`` becomes stored datasets."""
@@ -707,7 +781,9 @@ class _GridPlan:
     source: SsiGrid
     """The ``.ssi`` grid."""
     k_drop: int
-    """Source layers dropped at the top (1 below the top grid, else 0)."""
+    """Stored layers dropped at the top after decimation (1 below the top grid,
+    else 0): the interface layer, and with a factor f the f - 1 source layers
+    below it that it summarises (DESIGN.md §33.2)."""
     factor: int
     """Decimation factor to level 0."""
     layout: lay.Layout
@@ -740,16 +816,14 @@ class _GridPlan:
 
     @property
     def source_shape(self) -> tuple[int, int, int]:
-        """Source nodes used, after the dropped layers."""
+        """Source nodes read (every layer; the drop happens after decimation)."""
         ni, nj, nk = self.source.nodes
-        return ni, nj, nk - self.k_drop
+        return ni, nj, nk
 
     @property
     def stored_shape(self) -> tuple[int, int, int]:
         """Level-0 nodes."""
-        f = self.factor
-        ni, nj, nk = (-(-n // f) for n in self.source_shape)
-        return ni, nj, nk
+        return stored_extent(self.source.nodes, self.factor, self.k_drop)
 
     @property
     def h_m(self) -> float:
@@ -760,7 +834,15 @@ class _GridPlan:
     def origin_m(self) -> tuple[float, float, float]:
         """SW4 (x, y, nominal z) of stored node [0, 0, 0] (m)."""
         x, y, z = self.source.origin_m
-        return x, y, z + self.k_drop * self.source.h_m
+        return x, y, z + self.k_drop * self.factor * self.source.h_m
+
+    def level0(self, values: NDArray) -> NDArray[np.float32]:
+        """A source field ``(..., ni, nj, nk)`` on the stored level-0 nodes."""
+        return lay.decimate(values, self.factor)[..., self.k_drop :]
+
+    def level0_z(self, z: NDArray) -> NDArray:
+        """Source z coordinates at the stored level-0 nodes (subsampled, not filtered)."""
+        return lay.subsample(z, self.factor)[..., self.k_drop :]
 
     def path(self, template: str, **fields: object) -> str:
         """A per-grid dataset path: the root template, or its ``/grids/{n}`` form."""
@@ -808,9 +890,9 @@ def _grid_materials(
             ni, nj, nk = plan.source_shape
             i0, j0 = grid.index_start[0] - 1, grid.index_start[1] - 1
             if patch.z_m is not None:
-                k0 = grid.index_start[2] - 1 + plan.k_drop
+                k0 = grid.index_start[2] - 1
             else:
-                k0 = round((plan.origin_m[2] - patch.zmin_m) / grid.h_m)
+                k0 = round((grid.origin_m[2] - patch.zmin_m) / grid.h_m)
             values = patch.data[i0 : i0 + ni, j0 : j0 + nj, max(k0, 0) : k0 + nk]
             if k0 < 0 or values.shape != (ni, nj, nk):
                 warnings.append(f"{found[0]} does not cover grid {plan.position}.")
@@ -832,8 +914,8 @@ def _write_grid_vs_codes(
             warnings.append("Vs is missing for some grids; the store has no Vs.")
         return
     log_vs = {
-        p.position: lay.decimate(
-            np.log10(np.maximum(materials[p.position]["vs"], MIN_VALUE)), p.factor
+        p.position: p.level0(
+            np.log10(np.maximum(materials[p.position]["vs"], MIN_VALUE))
         )
         for p in plans
     }
@@ -842,7 +924,7 @@ def _write_grid_vs_codes(
     p1, p99 = 10.0 ** np.percentile(every, [1, 99])
     del every
     vp = [
-        float(lay.decimate(materials[p.position]["vp"], p.factor).max())
+        float(p.level0(materials[p.position]["vp"]).max())
         for p in plans
         if "vp" in materials[p.position]
     ]
@@ -1522,18 +1604,19 @@ class _Prepare:
         )
         for source, tolerance in zip(sources, tolerances, strict=True):
             k_drop = 1 if source.position > 0 else 0
-            if source.shape[3] - k_drop < 1:
+            factor = lay.source_factor(source.h_m, options.finest_spacing_m)
+            _, ni, nj, nk = source.shape
+            stored_shape = stored_extent((ni, nj, nk), factor, k_drop)
+            if stored_shape[2] < 1:
                 raise PrepareError(
                     f"Grid {source.position} of {ssi} has no layer below its interface."
                 )
-            factor = lay.source_factor(source.h_m, options.finest_spacing_m)
             requested = options.volume_finest_level
             if source.position > 0:
+                # DESIGN.md §33.3: no finer than the top grid's volume as stored.
                 requested = grid_volume_finest_level(
-                    requested, source.h_m * factor, top_h
+                    self.plans[0].layout.volume_finest_level, source.h_m * factor, top_h
                 )
-            _, ni, nj, nk = source.shape
-            stored_shape = tuple(-(-n // factor) for n in (ni, nj, nk - k_drop))
             try:
                 layout = lay.Layout.create(
                     options.preset,
@@ -1541,6 +1624,7 @@ class _Prepare:
                     self.source_dt,
                     pyramid_max_values=options.pyramid_max_values,
                     volume_finest_level=requested,
+                    force_levels=source.position > 0,
                 )
             except ValueError as error:
                 raise PrepareError(str(error)) from error
@@ -1554,7 +1638,7 @@ class _Prepare:
                 which = f"Grid {source.position} spacing" if self.multi else "Spacing"
                 self.warnings.append(
                     f"{which} {source.h_m} m is finer than {options.finest_spacing_m} m:"
-                    f" level 0 is the block mean by {factor} ({source.h_m * factor} m)."
+                    f" level 0 is decimated by {factor} ({source.h_m * factor} m)."
                 )
             self.plans.append(
                 _GridPlan(
@@ -1645,8 +1729,8 @@ class _Prepare:
             else self.lower_z.get(plan.position)
         )
         if plan.source.curvilinear and z_source is not None:
-            z = lay.decimate(z_source[..., plan.k_drop :], plan.factor)
-            layers = z.reshape(-1, z.shape[-1]).mean(axis=0).astype(np.float64)
+            z = plan.level0_z(z_source)
+            layers = layer_depths(z)
         else:
             layers = plan.origin_m[2] + np.arange(nk) * plan.h_m
         deeper = np.flatnonzero(layers > depth)
@@ -1747,7 +1831,8 @@ class _Prepare:
                         sample_local=None if split is None else split[1],
                         factor=plan.factor,
                         grid=plan.position,
-                        k_start=plan.k_drop,
+                        k_drop=plan.k_drop,
+                        grid_rows=plan.source.nodes[0],
                         surface=top,
                         level0_nk=plan.slab_nk,
                     )
@@ -2064,19 +2149,17 @@ class _Prepare:
 
         # Curvilinear grid.
         if self.z_coordinates is not None:
-            z = self.z_coordinates
-            top = lay.decimate(z[..., 0:1], self.factor, k=False)[..., 0]
-            z = lay.decimate(z, self.factor)
+            z = self.plans[0].level0_z(self.z_coordinates)
             _static(
                 file,
                 fmt.GRID_SURFACE_ELEVATION_M,
-                (-top).astype("<f4"),
+                (-z[..., 0]).astype("<f4"),
                 fmt.UNITS_METRES,
             )
             _static(
                 file,
                 fmt.GRID_LAYER_DEPTH_M,
-                z.reshape(-1, z.shape[-1]).mean(axis=0).astype("<f4"),
+                layer_depths(z).astype("<f4"),
                 fmt.UNITS_METRES,
             )
             _static(
@@ -2125,7 +2208,7 @@ class _Prepare:
             attrs[fmt.ATTR_LAYOUT] = plan.layout.to_json()
             i0, j0, k0 = source.index_start
             attrs[fmt.ATTR_SOURCE_INDEX_START] = np.asarray(
-                [i0, j0, k0 + plan.k_drop], np.int64
+                [i0, j0, k0 + plan.k_drop * plan.factor], np.int64
             )
             attrs[fmt.ATTR_SOURCE_K_DROPPED] = int(plan.k_drop)
             attrs[fmt.ATTR_DEPTH_TOP_M] = float(plan.depth_top_m)
@@ -2149,9 +2232,9 @@ class _Prepare:
                 else self.lower_z[plan.position]
             )
             assert z_source is not None
-            z_source = z_source[..., plan.k_drop :]
-            surface = -lay.decimate(z_source[..., 0:1], plan.factor, k=False)[..., 0]
-            z = lay.decimate(z_source, plan.factor)
+            z = plan.level0_z(z_source)
+            z_source = z_source[..., plan.k_drop * plan.factor :]
+            surface = -z[..., 0]
             weight = _layer_weight(z)
             _, _, error = _layer_fit(z, surface, weight)
             if plan.position == 0:
@@ -2168,7 +2251,7 @@ class _Prepare:
             _static(
                 file,
                 fmt.GRIDS_LAYER_DEPTH_M.format(grid=plan.position),
-                z.reshape(-1, z.shape[-1]).mean(axis=0).astype("<f4"),
+                layer_depths(z).astype("<f4"),
                 fmt.UNITS_METRES,
             )
             _static(
@@ -2285,12 +2368,10 @@ class _Prepare:
         with ViewStore(self.temp) as store:
             for plan in self.plans:
                 with SsiFile(self.ssi, chunk_cache_mb=0) as ssi:
-                    comps = ssi.read_data(
-                        slice(start, stop),
-                        k=slice(plan.k_drop, None),
-                        grid=plan.position,
-                    )
-                mag, top = stored_magnitude(comps, plan.layout, plan.factor)
+                    comps = ssi.read_data(slice(start, stop), grid=plan.position)
+                mag, top = stored_magnitude(
+                    comps, plan.layout, plan.factor, plan.k_drop
+                )
                 expected_volume, expected_surface = encode_levels(
                     mag,
                     plan.layout,

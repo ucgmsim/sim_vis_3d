@@ -201,9 +201,12 @@ fn pixel(cam: &svs_core::Camera, size: [u32; 2], p: DVec3) -> [f64; 2] {
     [(x + 1.0) / 2.0 * f64::from(size[0]), (1.0 - y) / 2.0 * f64::from(size[1])]
 }
 
-/// Background pixels inside the west face (true-depth rows `[z_top, z_bottom]` km), seen
-/// face-on from the west with an orthographic camera.
-fn gaps_in_west_face(store: SyntheticStore, layer: SliceLayer) -> (usize, usize) {
+/// The west face seen face-on from the west with an orthographic camera: the pixels, the
+/// camera, the size, the checked rect `[c0, c1, r0, r1]` and the face's x.
+fn west_face(
+    store: SyntheticStore,
+    layer: SliceLayer,
+) -> (Vec<u8>, svs_core::Camera, [u32; 2], [usize; 4], f64) {
     let counting = Counting::new(store);
     let e = engine(counting, Some(gpu()), options(2, [400, 400]));
     let g = e.scene().grid;
@@ -256,6 +259,13 @@ fn gaps_in_west_face(store: SyntheticStore, layer: SliceLayer) -> (usize, usize)
     let (c0, c1) = (a[0].min(b[0]).ceil() as usize + 3, a[0].max(b[0]).floor() as usize - 3);
     let (r0, r1) = (a[1].min(b[1]).ceil() as usize + 3, a[1].max(b[1]).floor() as usize - 3);
     assert!(c1 > c0 + 100 && r1 > r0 + 100, "face rect {a:?} {b:?}");
+    (rgba, rec.camera.clone(), size, [c0, c1, r0, r1], x0)
+}
+
+/// Background pixels inside the west face (true-depth rows `[z_top, z_bottom]` km).
+fn gaps_in_west_face(store: SyntheticStore, layer: SliceLayer) -> (usize, usize) {
+    let (rgba, camera, size, [c0, c1, r0, r1], x0) = west_face(store, layer);
+    let y0 = 0.0;
     let bg = svs_render::BACKGROUND_RGB;
     let mut gaps = 0;
     for r in r0..=r1 {
@@ -268,7 +278,7 @@ fn gaps_in_west_face(store: SyntheticStore, layer: SliceLayer) -> (usize, usize)
     }
     // The boundaries' rows are inside the checked rect.
     for z in [-2.3, -3.8] {
-        let p = pixel(&rec.camera, size, DVec3::new(x0, y0, z));
+        let p = pixel(&camera, size, DVec3::new(x0, y0, z));
         assert!(p[1] > r0 as f64 + 2.0 && p[1] < r1 as f64 - 2.0, "boundary row {p:?}");
     }
     (gaps, (r1 - r0 + 1) * (c1 - c0 + 1))
@@ -287,4 +297,36 @@ fn pieces_leave_no_gap_at_the_slab_and_grid_interfaces_with_relief() {
     let (gaps, n) =
         gaps_in_west_face(SyntheticStore::stacked().with_hill(100.0, 600.0), SliceLayer::Vs);
     assert_eq!(gaps, 0, "{gaps} background pixels of {n}");
+}
+
+/// WP-MG3: no colour step where the level-0 slab meets the level-1 rest. Both pieces draw
+/// level 1 with the slab's lateral detail faded out over one coarse cell, so no single
+/// pixel row across the boundary changes colour more than rows a little away from it (a
+/// step concentrates the whole difference in one row; the fade spreads it over ~9 rows
+/// here).
+#[test]
+fn slab_boundary_shows_no_colour_step() {
+    let (rgba, camera, size, [c0, c1, r0, r1], x0) =
+        west_face(SyntheticStore::stacked(), SliceLayer::Wave);
+    let rb = pixel(&camera, size, DVec3::new(x0, 0.0, -2.3))[1].round() as usize;
+    assert!(rb > r0 + 40 && rb + 40 < r1);
+    // Mean colour change between rows r and r + 1 over the face's columns.
+    let jump = |r: usize| {
+        let mut sum = 0.0;
+        for c in c0..=c1 {
+            let a = &rgba[(r * size[0] as usize + c) * 4..][..3];
+            let b = &rgba[((r + 1) * size[0] as usize + c) * 4..][..3];
+            sum += (0..3).map(|k| (f64::from(a[k]) - f64::from(b[k])).abs()).sum::<f64>();
+        }
+        sum / (c1 - c0 + 1) as f64
+    };
+    // The largest change at the boundary against the largest a few rows away (lavapipe's
+    // coarser filtering bands every few rows, so a mean would be too strict there).
+    let at = (rb - 3..=rb + 3).map(jump).fold(0.0, f64::max);
+    let away: Vec<f64> = (rb - 20..rb - 3).chain(rb + 4..=rb + 24).map(jump).collect();
+    let max_away = away.iter().copied().fold(0.0, f64::max);
+    assert!(
+        at <= 1.5 * max_away + 0.5,
+        "boundary row change {at:.2} vs {max_away:.2} away: {away:?}"
+    );
 }

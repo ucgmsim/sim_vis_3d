@@ -29,6 +29,7 @@ pollster.workspace = true
 # features off) and PNG writing for the sample images.
 svs-store.workspace = true
 image.workspace = true
+libc = "0.2"
 
 [lints]
 workspace = true
