@@ -1,52 +1,52 @@
 //! `svs render`: one picture from a km/seconds view state, no window.
 //!
 //! The state is built in this order: `--state` (a path, inline JSON starting with `{`, or
-//! `-` for stdin; loaded with [`svs_session::spec::load`]), then `--view`, then `--time`,
+//! `-` for stdin; loaded with [`crate::state::load`]), then `--view`, then `--time`,
 //! then each `--set dotted.path=JSON`, then [`ViewState::clamp`]. Clamp notes go to
 //! stderr; `--print-state` writes the clamped canonical state to stdout. The engine starts
 //! headless without a driver thread and without ticking, while the store opens beside the
 //! GPU device; the screenshot waits for its data and has every overlay the state's layers
 //! turn on (the time label never says "loading"). Exit 1 on a bad state, store, GPU or timeout error.
 
+use crate::engine::{Engine, EngineOptions};
+use crate::state::ViewPreset;
+use crate::state::{self, ViewState};
 use clap::Args;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
-use svs_engine::{Engine, EngineOptions};
-use svs_session::ViewPreset;
-use svs_session::spec::{self, ViewState};
 
 /// `svs render` arguments.
 #[derive(Debug, Args)]
 pub(crate) struct RenderArgs {
     /// Store (`*.svs.h5`).
-    pub store: PathBuf,
+    pub(crate) store: PathBuf,
     /// View state: a JSON file, inline JSON (starting with `{`), or `-` for stdin.
     #[arg(long)]
-    pub state: Option<String>,
+    pub(crate) state: Option<String>,
     /// Time (s), snapped to the nearest frame.
     #[arg(long)]
-    pub time: Option<f64>,
+    pub(crate) time: Option<f64>,
     /// Named camera: default, map, x, y or z.
     #[arg(long, value_parser = parse_view)]
-    pub view: Option<ViewPreset>,
+    pub(crate) view: Option<ViewPreset>,
     /// `dotted.path=JSON`, applied in order after `--state`, `--view` and `--time`
     /// (e.g. `display.vmax=0.3`, `'slices=[{"depth_km":1}]'`).
     #[arg(long = "set", value_name = "PATH=JSON")]
-    pub set: Vec<String>,
+    pub(crate) set: Vec<String>,
     /// Image size, `WxH`.
     #[arg(long, default_value = "1600x1000", value_parser = crate::parse_size)]
-    pub size: [u32; 2],
+    pub(crate) size: [u32; 2],
     /// Give up after this many seconds waiting for the data.
     #[arg(long, default_value_t = 60.0)]
-    pub timeout_s: f64,
+    pub(crate) timeout_s: f64,
     /// Write the clamped canonical state to stdout.
     #[arg(long)]
-    pub print_state: bool,
+    pub(crate) print_state: bool,
     /// Output PNG (may be left out with `--print-state`, which then renders nothing).
     #[arg(short = 'o', long = "output", required_unless_present = "print_state")]
-    pub output: Option<PathBuf>,
+    pub(crate) output: Option<PathBuf>,
 }
 
 fn parse_view(s: &str) -> Result<ViewPreset, String> {
@@ -76,11 +76,11 @@ pub(crate) fn read_state_arg(arg: Option<&str>) -> Result<serde_json::Value, Str
 
 /// The state from the arguments, in the documented order, with the notes.
 fn build_state(
-    scene: &svs_core::SceneInfo,
+    scene: &svs_store::SceneInfo,
     args: &RenderArgs,
     json: serde_json::Value,
 ) -> Result<(ViewState, Vec<String>), String> {
-    let (mut s, mut notes) = spec::load(scene, json).map_err(|e| format!("--state: {e}"))?;
+    let (mut s, mut notes) = state::load(scene, json).map_err(|e| format!("--state: {e}"))?;
     if let Some(v) = args.view {
         s.set_view(scene, v);
     }
@@ -94,7 +94,7 @@ fn build_state(
                 kv.split_once('=').ok_or_else(|| format!("--set {kv:?}: expected PATH=JSON"))?;
             let val: serde_json::Value =
                 serde_json::from_str(val).map_err(|e| format!("--set {kv:?}: {e}"))?;
-            spec::set_path(&mut v, path, val).map_err(|e| format!("--set {e}"))?;
+            state::set_path(&mut v, path, val).map_err(|e| format!("--set {e}"))?;
         }
         s = serde_json::from_value(v).map_err(|e| format!("--set: {e}"))?;
     }
@@ -112,7 +112,7 @@ pub(crate) fn run(args: RenderArgs) -> ExitCode {
     let path = args.store.clone();
     let opening = std::thread::spawn(move || crate::open_store(&path));
     let gpu = match args.output {
-        Some(_) => match svs_render::GpuContext::shared_headless() {
+        Some(_) => match crate::render::gpu::GpuContext::shared_headless() {
             Ok(g) => Some(g),
             Err(e) => return fail(format!("no GPU adapter: {e}")),
         },

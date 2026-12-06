@@ -1,6 +1,6 @@
 [package]
 name = "svs-store"
-description = "SceneStore trait and the HDF5 scene-store reader (DESIGN.md §4)."
+description = "The scene store: schema constants, the HDF5 reader and the scene model (DESIGN.md §4)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-svs-core.workspace = true
-svs-schema.workspace = true
+glam.workspace = true
+serde.workspace = true
 half.workspace = true
 thiserror.workspace = true
 # libhdf5 for metadata and small static datasets; coded chunks are read raw through mmap
@@ -20,6 +20,9 @@ rayon.workspace = true
 zstd.workspace = true
 # Parallel inflate of the gzip relief grid at open.
 flate2 = "1"
+
+[build-dependencies]
+serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

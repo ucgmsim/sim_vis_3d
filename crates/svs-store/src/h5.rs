@@ -5,11 +5,16 @@
 //! [`crate::raw`] reads, zstd-decodes and assembles only the chunks a request intersects,
 //! on rayon.
 //!
-//! Every dataset path comes from `svs_schema::paths` (or is derived from its templates),
-//! every attribute name from `svs_schema::attrs`.
+//! Every dataset path comes from `crate::schema::paths` (or is derived from its templates),
+//! every attribute name from `crate::schema::attrs`.
 
 use crate::codec::Codec;
 use crate::raw::{ChunkId, Coded, Counters, IoStats};
+use crate::schema::{attrs, keys, layout, paths};
+use crate::{
+    Axis, DisplayDefaults, DisplayKind, Isochrones, LevelInfo, Lut, LutName, Luts, NodeGrid,
+    RuptureData, RuptureSegment, Sw4Georef,
+};
 use crate::{
     Companding, CostEstimate, Result, SceneStore, StaticField, StoreError, StoreMeta, TexBuf,
     TexFrame,
@@ -17,11 +22,6 @@ use crate::{
 use hdf5::types::{IntSize, TypeDescriptor, VarLenAscii, VarLenUnicode};
 use std::collections::BTreeMap;
 use std::path::Path;
-use svs_core::{
-    Axis, DisplayDefaults, DisplayKind, Isochrones, LevelInfo, Lut, LutName, Luts, NodeGrid,
-    RuptureData, RuptureSegment, Sw4Georef,
-};
-use svs_schema::{attrs, keys, layout, paths};
 
 /// The parent group of a path template (`/rupture/slip_time_s` → `/rupture`).
 fn parent(template: &str) -> &str {
@@ -277,7 +277,7 @@ fn load_coded(
 struct GridData {
     /// `n` of `/grids/{n}`.
     group: u32,
-    info: svs_core::GridInfo,
+    info: crate::GridInfo,
     /// `vol{L}/mag`, level order; `None` below `volume_finest_level` except a slab's
     /// level 0 (k extent `level0_nk`).
     vol: Vec<Option<Coded>>,
@@ -325,7 +325,7 @@ fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Res
     let GridSpec { group, grid, n_levels, finest, level0_nk, curvilinear, .. } = spec;
     let mut gd = GridData {
         group,
-        info: svs_core::GridInfo::new(grid, Vec::new(), finest as u8, level0_nk, None, false),
+        info: crate::GridInfo::new(grid, Vec::new(), finest as u8, level0_nk, None, false),
         vol: Vec::new(),
         // Placeholder replaced below (Coded has no Default).
         peak: load_coded(file, &paths::grids_peak(group), false, 1, file_len)?,
@@ -392,7 +392,7 @@ fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Res
     {
         return Err(invalid(format!("grid {group}: {} layer depths for nk = {nk}", d.len())));
     }
-    let mut info = svs_core::GridInfo::new(
+    let mut info = crate::GridInfo::new(
         grid,
         levels,
         finest as u8,
@@ -430,9 +430,9 @@ pub struct Hdf5Store {
     surface_peak: Coded,
     rupture: Option<RuptureData>,
     /// The relief (curvilinear stores with `/grid` datasets).
-    topography: Option<std::sync::Arc<svs_core::Topography>>,
+    topography: Option<std::sync::Arc<crate::Topography>>,
     /// The `/context` group.
-    context: Option<std::sync::Arc<svs_core::Context>>,
+    context: Option<std::sync::Arc<crate::Context>>,
     counters: Counters,
     /// Phases of the open.
     open_timings: OpenTimings,
@@ -442,12 +442,12 @@ pub struct Hdf5Store {
 /// `/grid/layer_weight` `(nk,)` of a curvilinear store, as a [`Topography`] (elevation
 /// pyramid built here, at open). `None` for flat stores.
 ///
-/// [`Topography`]: svs_core::Topography
+/// [`Topography`]: crate::Topography
 fn read_topography(
     file: &hdf5::File,
     meta: &StoreMeta,
     map: &[u8],
-) -> Result<Option<std::sync::Arc<svs_core::Topography>>> {
+) -> Result<Option<std::sync::Arc<crate::Topography>>> {
     let (elevation_path, depth_path, weight_path) = (
         paths::grid_surface_elevation_m(),
         paths::grid_layer_depth_m(),
@@ -465,7 +465,7 @@ fn read_topography(
     }
     let depth = read_1d::<f32>(file, depth_p)?;
     let weight = read_1d::<f32>(file, weight_p)?;
-    svs_core::Topography::new(meta.grid, elevation, depth, weight)
+    crate::Topography::new(meta.grid, elevation, depth, weight)
         .map(|t| Some(std::sync::Arc::new(t)))
         .map_err(invalid)
 }
@@ -473,8 +473,8 @@ fn read_topography(
 /// The `/context` group (`sim_vis_3d.store.format` `CONTEXT*`): places and the
 /// line kinds present; `None` when the group is absent. Malformed offsets, names or
 /// lengths are [`StoreError::Context`].
-fn read_context(file: &hdf5::File) -> Result<Option<std::sync::Arc<svs_core::Context>>> {
-    use svs_core::context::{self as cx, LineKind};
+fn read_context(file: &hdf5::File) -> Result<Option<std::sync::Arc<crate::Context>>> {
+    use crate::context::{self as cx, LineKind};
     // The group paths are the parents of the schema's place dataset paths.
     let xy_path = paths::place_xy_km();
     let places_group = xy_path.rsplit_once('/').map_or("", |p| p.0);
@@ -483,7 +483,7 @@ fn read_context(file: &hdf5::File) -> Result<Option<std::sync::Arc<svs_core::Con
         return Ok(None);
     }
     let group = file.group(group_path).map_err(h5e(group_path))?;
-    let mut ctx = svs_core::Context {
+    let mut ctx = crate::Context {
         sources_json: attr_str(&group, group_path, attrs::CONTEXT_SOURCES)?,
         attribution: attr_str(&group, group_path, attrs::CONTEXT_ATTRIBUTION)?,
         ..Default::default()
@@ -522,7 +522,7 @@ fn read_context(file: &hdf5::File) -> Result<Option<std::sync::Arc<svs_core::Con
 }
 
 impl Hdf5Store {
-    /// Opens a store: checks `format_version` against `svs_schema::FORMAT_VERSIONS`, reads
+    /// Opens a store: checks `format_version` against `crate::schema::FORMAT_VERSIONS`, reads
     /// the metadata, LUTs, material attributes and rupture, loads and bounds-checks every
     /// coded dataset's chunk table, memory-maps the file and calibrates the decode cost.
     pub fn open(path: &Path) -> Result<Self> {
@@ -535,7 +535,7 @@ impl Hdf5Store {
         let owner = shown.as_str();
 
         let found = attr_i64(&file, owner, attrs::FORMAT_VERSION)?;
-        let accepted = svs_schema::FORMAT_VERSIONS;
+        let accepted = crate::schema::FORMAT_VERSIONS;
         let found = u32::try_from(found).unwrap_or(u32::MAX);
         if !accepted.contains(&found) {
             return Err(StoreError::UnsupportedVersion { found, accepted });
@@ -1294,11 +1294,11 @@ impl SceneStore for Hdf5Store {
         self.rupture.as_ref()
     }
 
-    fn topography(&self) -> Option<std::sync::Arc<svs_core::Topography>> {
+    fn topography(&self) -> Option<std::sync::Arc<crate::Topography>> {
         self.topography.clone()
     }
 
-    fn context(&self) -> Option<std::sync::Arc<svs_core::Context>> {
+    fn context(&self) -> Option<std::sync::Arc<crate::Context>> {
         self.context.clone()
     }
 

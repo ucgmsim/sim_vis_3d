@@ -12,8 +12,8 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use svs_core::{Axis, stack};
-use svs_schema::paths;
+use svs_store::schema::paths;
+use svs_store::{Axis, stack};
 use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError, TexBuf, TexFrame};
 
 fn sidecar(name: &str) -> Value {
@@ -155,7 +155,7 @@ fn check_context(store: &Hdf5Store, e: &Value) {
         }
     }
     let lines = e["lines"].as_object().unwrap();
-    for kind in svs_core::LineKind::ALL {
+    for kind in svs_store::LineKind::ALL {
         let got = ctx.lines_of(kind);
         let want = lines.get(kind.name()).and_then(Value::as_array).cloned().unwrap_or_default();
         assert_eq!(got.len(), want.len(), "{}", kind.name());
@@ -289,7 +289,7 @@ fn single_meta() {
     assert_eq!(m.georef.azimuth_deg, 30.0);
     assert!(!m.curvilinear);
     assert!(store.topography().is_none());
-    assert!(m.stats.contains_key(&svs_schema::keys::stats("mag", "p99.9")));
+    assert!(m.stats.contains_key(&svs_store::schema::keys::stats("mag", "p99.9")));
     assert!(m.vs_range_m_s.is_some() && m.vp_max_m_s.is_some());
     assert!(!m.display.vmax.is_empty());
     assert_eq!((m.time_stride, m.time_aggregate.as_str()), (1, "none"));

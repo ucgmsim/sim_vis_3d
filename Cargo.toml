@@ -6,13 +6,7 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/svs-schema",
-    "crates/svs-core",
-    "crates/svs-session",
     "crates/svs-store",
-    "crates/svs-render",
-    "crates/svs-engine",
-    "crates/svs-gui",
     "crates/svs",
 ]
 
@@ -25,13 +19,7 @@ publish = false
 
 [workspace.dependencies]
 # Our crates.
-svs-schema = { path = "crates/svs-schema" }
-svs-core = { path = "crates/svs-core" }
-svs-session = { path = "crates/svs-session" }
 svs-store = { path = "crates/svs-store" }
-svs-render = { path = "crates/svs-render" }
-svs-engine = { path = "crates/svs-engine" }
-svs-gui = { path = "crates/svs-gui" }
 
 # Graphics and UI: exact pins, upgraded together.
 wgpu = "=30.0.2"

@@ -2,7 +2,7 @@
 
 `svs view STORE` opens a window; `svs render STORE -o OUT.png` draws one picture with no
 window (see below). Controls below are taken from
-`crates/svs-gui/src/lib.rs` and `panels.rs`; the window itself has not yet been tried on a
+`crates/svs/src/gui/mod.rs` and `panels.rs`; the window itself has not yet been tried on a
 real desktop session, so treat this as the intended behaviour.
 
 ```

@@ -104,8 +104,8 @@ These use the default code step 3; add `--code-step 1` for lossless codes.
 
 - `src/sim_vis_3d/`: converter (`cli.py`; `store/format.py` is the format contract);
   `schema/svs-format.json` is generated from it; `testdata/stores/` holds the fixture stores.
-- `crates/`: `svs` (CLI), `svs-store` (reader), `svs-engine` (residency, levels of detail),
-  `svs-render`, `svs-gui`, `svs-session`, `svs-core`, `svs-schema`.
+- `crates/`: `svs-store` (schema constants, reader, scene model) and `svs` (the viewer:
+  state, plan, engine, render, gui, and the CLI).
 - `data/context/`: towns, stations, coast, lakes, rivers, roads, NZCVM basin outlines.
 - `sw4_case/`: the SW4 test cases with READMEs; `scripts/`: `ci.sh`, fixture and scale-store
   generators, GUI smoke test; `flake.nix`: shells `default` (host NVIDIA), `lavapipe`, `ci`.

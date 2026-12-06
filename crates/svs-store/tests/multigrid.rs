@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use serde_json::Value;
 use std::path::Path;
-use svs_core::{Axis, stack};
+use svs_store::{Axis, stack};
 use svs_store::{Hdf5Store, SceneStore, StaticField, StoreError};
 
 #[test]

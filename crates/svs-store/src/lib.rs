@@ -1,19 +1,42 @@
-//! Scene-store access (DESIGN.md §4): the [`SceneStore`]
-//! trait, GPU-ready buffers ([`TexBuf`], [`TexFrame`], defined in svs-core and re-exported
-//! here) and the HDF5 reader [`Hdf5Store`].
+//! The scene store (DESIGN.md §4): the store-format constants generated from the schema
+//! ([`schema`]), the [`SceneStore`] trait and the HDF5 reader [`Hdf5Store`], and the plain
+//! scene model the reader produces:
 //!
-//! Every path and attribute name comes from `svs_schema` (no `"/..."` literals here; a
+//! - [`geometry`]: frames, node grids, plane poses and indices (§3);
+//! - [`lut`]: the stored colour tables;
+//! - [`rupture`]: the rupture products of a store, as plain arrays (§4.5);
+//! - [`scene`]: [`SceneInfo`], what the viewer knows about the open store;
+//! - [`companding`]: the 8-bit log companding of the stored wavefield;
+//! - [`texture`]: [`TexBuf`] and [`TexFrame`], GPU-ready buffers;
+//! - [`stack`], [`topo`], [`context`]: grid stacks, relief and map context.
+//!
+//! Every path and attribute name comes from [`schema`] (no `"/..."` literals here; a
 //! test enforces it).
 
-use svs_core::colour::Luts;
-use svs_core::{
-    Axis, LevelInfo, MomentPair, NodeGrid, RuptureData, RuptureSummary, SceneInfo, SegmentSummary,
-    Sw4Georef,
-};
+pub mod schema;
 
-pub use svs_core::companding::Companding;
-pub use svs_core::context::{Context, ContextError};
-pub use svs_core::texture::{TexBuf, TexFrame};
+pub mod companding;
+pub mod context;
+pub mod geometry;
+pub mod lut;
+pub mod rupture;
+pub mod scene;
+pub mod stack;
+pub mod texture;
+pub mod topo;
+
+pub use companding::Companding;
+pub use context::{Context, ContextError, ContextLine, ContextSummary, LineKind, Place, PlaceKind};
+pub use geometry::{Axis, NodeGrid, PlanePose, Sw4Georef, pyramid_factors};
+pub use lut::{Lut, Luts};
+pub use rupture::{Isochrones, RuptureData, RuptureSegment};
+pub use scene::{
+    DisplayDefaults, LevelInfo, MomentPair, RuptureSummary, SceneInfo, SegmentSummary,
+};
+pub use schema::{DisplayKind, LutName};
+pub use stack::{GridInfo, Part};
+pub use texture::{TexBuf, TexFrame};
+pub use topo::Topography;
 
 pub mod codec;
 mod h5;
@@ -21,7 +44,19 @@ mod raw;
 pub use h5::{Hdf5Store, OpenTimings};
 pub use raw::{ChunkId, IoStats};
 
-pub use svs_core::rupture;
+/// Errors of the pure conversions (non-finite input, out-of-domain values).
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum CoreError {
+    /// A position or value was NaN or infinite (§3: "non-finite input is an error").
+    #[error("non-finite input: {0}")]
+    NonFinite(&'static str),
+    /// A value outside its domain (vmax <= 0, ...).
+    #[error("{0}")]
+    Domain(String),
+    /// An index outside its range (a plane index outside the level grid).
+    #[error("out of range: {0}")]
+    OutOfRange(String),
+}
 
 /// Errors of store access.
 #[derive(Debug, thiserror::Error)]
@@ -35,7 +70,7 @@ pub enum StoreError {
         #[source]
         source: std::io::Error,
     },
-    /// `format_version` not in `svs_schema::FORMAT_VERSIONS`.
+    /// `format_version` not in `crate::schema::FORMAT_VERSIONS`.
     #[error("unsupported store format_version {found} (this reader accepts {accepted:?})")]
     UnsupportedVersion {
         /// Version in the file.
@@ -60,7 +95,7 @@ pub enum StoreError {
     Hdf5(String),
     /// A malformed `/context` group (offsets, UTF-8 names, lengths).
     #[error("invalid context: {0}")]
-    Context(#[from] svs_core::context::ContextError),
+    Context(#[from] crate::context::ContextError),
 }
 
 /// Result of store access.
@@ -80,9 +115,9 @@ pub trait SceneStore: Send + Sync {
     fn rupture(&self) -> Option<&RuptureData>;
     /// The relief of a curvilinear store (elevation pyramid, layer depth and
     /// weight), built at open; `None` for flat stores.
-    fn topography(&self) -> Option<std::sync::Arc<svs_core::Topography>>;
+    fn topography(&self) -> Option<std::sync::Arc<crate::Topography>>;
     /// The geographic context (`/context`), read at open; `None` without one.
-    fn context(&self) -> Option<std::sync::Arc<svs_core::Context>>;
+    fn context(&self) -> Option<std::sync::Arc<crate::Context>>;
     /// Whole volume frame of one level of grid `grid`, `[i][j][k]` order.
     fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> Result<TexFrame>;
     /// One axis plane of a level of grid `grid` (slab of thickness 1; `index` is a
@@ -195,7 +230,7 @@ pub struct StoreMeta {
     /// Statistics attributes (`mag` measures).
     pub stats: std::collections::BTreeMap<String, f64>,
     /// `/display` attributes.
-    pub display: svs_core::DisplayDefaults,
+    pub display: crate::DisplayDefaults,
     /// `/display/lut/*`.
     pub luts: Luts,
     /// Vs [p1, p99] (m/s) of the Vs codes, if material is present.
@@ -210,7 +245,7 @@ pub struct StoreMeta {
     /// window maximum).
     pub time_aggregate: String,
     /// Every `/grids/{n}`, top first; at least one.
-    pub grids: Vec<svs_core::GridInfo>,
+    pub grids: Vec<crate::GridInfo>,
 }
 
 /// The session's view of a store (built once by the engine).
@@ -242,14 +277,13 @@ pub fn scene_info(store: &dyn SceneStore) -> SceneInfo {
             ],
         }
     });
-    // A multi-grid store is drawn in the stacked scene space (svs_core::stack): the
+    // A multi-grid store is drawn in the stacked scene space (crate::stack): the
     // scene grid spans every grid's layers and the relief maps scene layers to depth.
     let (grid, topography) = if m.grids.len() > 1 {
         let top = store.topography();
-        let t = svs_core::stack::stack_topography(&m.grids, top.as_deref())
-            .map(std::sync::Arc::new)
-            .ok();
-        (svs_core::stack::scene_grid(&m.grids), t)
+        let t =
+            crate::stack::stack_topography(&m.grids, top.as_deref()).map(std::sync::Arc::new).ok();
+        (crate::stack::scene_grid(&m.grids), t)
     } else {
         (m.grid, store.topography())
     };

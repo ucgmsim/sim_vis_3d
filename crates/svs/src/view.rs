@@ -1,4 +1,4 @@
-//! `svs view`: an eframe window hosting `svs_gui::Gui` over an in-process engine.
+//! `svs view`: an eframe window hosting `crate::gui::Gui` over an in-process engine.
 //!
 //! Behaviour:
 //! - Device: eframe creates it (wgpu backend, Vulkan forced unless `WGPU_BACKEND`, the
@@ -13,6 +13,8 @@
 //!   signal handler sets a flag and writes a byte to a pipe; a thread blocked on the pipe
 //!   wakes the (possibly idle) window, whose next frame asks it to close.
 
+use crate::engine::{Engine, EngineOptions};
+use crate::state::ViewState;
 use crate::{open_store, parse_size};
 use clap::Args;
 use eframe::egui;
@@ -21,21 +23,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use svs_engine::{Engine, EngineOptions};
-use svs_session::ViewState;
 
 /// `svs view` arguments.
 #[derive(Debug, Args)]
 pub(crate) struct ViewArgs {
     /// Store (`*.svs.h5`).
-    pub store: PathBuf,
+    pub(crate) store: PathBuf,
     /// Initial window size (logical points), `WxH`.
     #[arg(long, default_value = "1600x1000", value_parser = parse_size)]
-    pub size: [u32; 2],
+    pub(crate) size: [u32; 2],
     /// Initial view: a km/seconds state file or inline JSON (starting with `{`), as for
     /// `svs render`.
     #[arg(long)]
-    pub state: Option<String>,
+    pub(crate) state: Option<String>,
 }
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
@@ -43,43 +43,8 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// The engine's colour target as an egui texture.
-struct EngineHost {
-    render: egui_wgpu::RenderState,
-    texture: Option<(egui::TextureId, wgpu::Texture)>,
-}
-
-impl svs_gui::ViewHost for EngineHost {
-    fn view_texture(&mut self, engine: &Engine) -> Option<egui::TextureId> {
-        let (tex, _, _) = engine.frame_texture()?;
-        let view = tex.create_view(&Default::default());
-        let mut r = self.render.renderer.write();
-        match &mut self.texture {
-            Some((id, current)) => {
-                if *current != tex {
-                    r.update_egui_texture_from_wgpu_texture(
-                        &self.render.device,
-                        &view,
-                        wgpu::FilterMode::Linear,
-                        *id,
-                    );
-                    *current = tex;
-                }
-                Some(*id)
-            }
-            None => {
-                let id =
-                    r.register_native_texture(&self.render.device, &view, wgpu::FilterMode::Linear);
-                self.texture = Some((id, tex));
-                Some(id)
-            }
-        }
-    }
-}
-
 struct ViewApp {
-    gui: svs_gui::Gui,
-    host: EngineHost,
+    gui: crate::gui::Gui,
 }
 
 impl eframe::App for ViewApp {
@@ -88,7 +53,7 @@ impl eframe::App for ViewApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Ticks the engine and requests the repaints it needs.
-        self.gui.ui(ui, &mut self.host);
+        self.gui.ui(ui);
     }
 
     fn on_exit(&mut self) {
@@ -187,8 +152,8 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
             let scene = svs_store::scene_info(&*store);
             let initial_view = match state_json {
                 Some(json) => {
-                    let (mut s, mut notes) = svs_session::spec::load(&scene, json)
-                        .map_err(|e| format!("--state: {e}"))?;
+                    let (mut s, mut notes) =
+                        crate::state::load(&scene, json).map_err(|e| format!("--state: {e}"))?;
                     notes.extend(s.clamp(&scene));
                     for n in &notes {
                         eprintln!("svs view: note: {n}");
@@ -197,21 +162,19 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
                 }
                 None => ViewState::initial(&scene),
             };
-            let gpu = svs_render::GpuContext::from_parts(
-                rs.instance.clone(),
-                rs.adapter.clone(),
+            let gpu = crate::render::gpu::GpuContext::from_parts(
+                &rs.adapter,
                 rs.device.clone(),
                 rs.queue.clone(),
             );
             let engine = Engine::start(store, Some(gpu), EngineOptions::default())?;
-            let opts = svs_gui::GuiOptions {
+            let opts = crate::gui::GuiOptions {
                 title: title.clone(),
                 luts: engine.luts().clone(),
-                extras: svs_render::overlay::OverlayExtras::of(&scene, &time_aggregate),
+                extras: crate::render::overlay::OverlayExtras::of(&scene, &time_aggregate),
             };
-            let gui = svs_gui::Gui::new(engine, initial_view, opts);
-            let host = EngineHost { render: rs, texture: None };
-            Ok(Box::new(ViewApp { gui, host }))
+            let gui = crate::gui::Gui::new(engine, initial_view, opts).with_render_state(rs);
+            Ok(Box::new(ViewApp { gui }))
         }),
     );
     match result {

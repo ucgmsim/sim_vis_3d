@@ -7,24 +7,34 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# A library (for the integration tests and examples/load_bench.rs) and the binary.
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "svs"
 path = "src/main.rs"
 
 [dependencies]
-libc = "0.2"
-svs-core.workspace = true
-svs-session.workspace = true
 svs-store.workspace = true
-svs-render.workspace = true
-svs-engine.workspace = true
-svs-gui.workspace = true
-eframe.workspace = true
+wgpu.workspace = true
+# The screenshot worker rasterises egui overlays offscreen and needs the default fonts.
+egui = { workspace = true, features = ["default_fonts"] }
 egui-wgpu.workspace = true
-clap.workspace = true
+egui_plot.workspace = true
+eframe.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+half.workspace = true
+thiserror.workspace = true
+pollster.workspace = true
+log = "0.4"
+serde.workspace = true
 serde_json.workspace = true
+clap.workspace = true
 image.workspace = true
+# Signal handling in `svs view` and the test watchdog (thread dumps by signal).
+libc = "0.2"
 
 [lints]
 workspace = true
-

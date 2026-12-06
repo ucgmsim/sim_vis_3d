@@ -14,8 +14,10 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use svs_engine::{Budgets, Engine, EngineOptions, Source};
-use svs_session::{Axis, CutSide, Playback, ViewState};
+use svs::engine::{Budgets, Engine, EngineOptions};
+use svs::plan::Source;
+use svs::state::{CutSide, Playback, ViewState};
+use svs_store::Axis;
 use svs_store::{Hdf5Store, SceneStore};
 
 const SIZE: [u32; 2] = [1920, 1080];
@@ -36,21 +38,24 @@ impl Session {
         let (s, p) = (&mut self.state, &mut self.playback);
         self.engine.tick(s, p, SIZE, Instant::now());
     }
-    fn stats(&self) -> svs_engine::Stats {
+    fn stats(&self) -> svs::engine::Stats {
         self.engine.stats()
     }
-    fn scene(&self) -> &svs_core::SceneInfo {
+    fn scene(&self) -> &svs_store::SceneInfo {
         self.engine.scene()
     }
 }
 
 /// Edits the state (as the GUI does, then clamped).
-fn edit(e: &mut Session, f: impl FnOnce(&svs_core::SceneInfo, &mut ViewState)) {
+fn edit(e: &mut Session, f: impl FnOnce(&svs_store::SceneInfo, &mut ViewState)) {
     edit_play(e, |sc, s, _| f(sc, s));
 }
 
 /// Edits the playback (and state).
-fn edit_play(e: &mut Session, f: impl FnOnce(&svs_core::SceneInfo, &mut ViewState, &mut Playback)) {
+fn edit_play(
+    e: &mut Session,
+    f: impl FnOnce(&svs_store::SceneInfo, &mut ViewState, &mut Playback),
+) {
     f(e.engine.scene(), &mut e.state, &mut e.playback);
     e.state.clamp(e.engine.scene());
     e.playback.clamp();
@@ -183,7 +188,7 @@ fn main() {
         let s = Arc::new(Hdf5Store::open(std::path::Path::new(&p)).expect("store"));
         (s, ms(t))
     });
-    let gpu = svs_render::GpuContext::shared_headless().expect("device");
+    let gpu = svs::render::gpu::GpuContext::shared_headless().expect("device");
     let gpu_ms = ms(t);
     let (store, open_ms) = opening.join().expect("open thread");
     let open_and_gpu_ms = ms(t);
@@ -270,7 +275,7 @@ fn main() {
 
     // Zoom in from the whole domain to a 3 km close-up: first shown (coarse) and
     // the selected levels shown (complete).
-    edit(&mut e, |sc, s| s.set_view(sc, svs_session::ViewPreset::Default));
+    edit(&mut e, |sc, s| s.set_view(sc, svs::state::ViewPreset::Default));
     until_complete(&mut e, None);
     edit(&mut e, |_, s| {
         s.camera.target_km = [c.x, c.y, 0.0];
@@ -283,7 +288,7 @@ fn main() {
     // east across the centre): every frame presented on the way (coarse first, strips on
     // the coarse volume around a resident crop) has exactly the background pixels of the
     // step's complete frame, i.e. no blank strips.
-    let bg = svs_render::BACKGROUND_RGB;
+    let bg = svs::render::BACKGROUND_RGB;
     let blank = |e: &Session| {
         e.engine
             .read_frame_rgba()

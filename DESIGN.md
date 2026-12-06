@@ -40,7 +40,7 @@ and the store must replay on a laptop.
 | `src/sim_vis_3d/rupture.py` | rupture products from a `rupture_generator` fields file |
 | `src/sim_vis_3d/context.py` | towns, stations, coast, lakes, rivers, roads, basins in world km |
 | `src/sim_vis_3d/geometry.py`, `colour.py` | world frame and georeference, the stored colour tables |
-| `crates/` | `svs` (CLI), `svs-store` (reader), `svs-engine` (residency, level of detail, playback), `svs-render` (wgpu), `svs-gui` (egui), `svs-session` (state and reducer), `svs-core` (geometry, camera, colour), `svs-schema` (constants from the schema JSON) |
+| `crates/` | `svs-store` (the schema constants, the HDF5 reader and the scene model: geometry, relief, context, rupture), `svs` (the viewer, lib + bin: `state`, `camera`, `colour`, `plan`, `engine`, `render`, `gui`, and the `view` and `render` commands) |
 | `schema/`, `testdata/stores/` | generated contract, the two fixture stores |
 | `data/context/` | bundled context tables (built by `scripts/build_context_data.py`) |
 | `sw4_case/` | the three SW4 test cases (local, rch, rch-allgrids with its parent stack) |
@@ -194,12 +194,13 @@ being drawn. Vulkan is forced on Linux.
 - `svs-store`: the `SceneStore` trait (grid-indexed reads of frames, planes, lateral crops,
   statics, the surface, rupture, relief, context, decode cost), `Hdf5Store` (mmap, chunk
   tables read lazily and bounds-checked on first use, parallel zstd and predictor undo).
-  Its tests and those of the crates above it read the two fixture stores in
-  `testdata/stores`.
-- `svs-engine`: residency, levels of detail, decode-ahead, playback and screenshots.
-- `svs-render`: plane quads textured with R8 codes, decoded by the inverse companding in the
-  shader, then the normaliser and LUT; relief, rupture, overlays, CPU ray marching for hover.
-- `svs-session`: `ViewState`, commands, the reducer, status, the km/seconds state of `svs render` and `--state` (`spec`).
+  It also holds the schema constants (`svs_store::schema`) and the plain scene model.
+  Its tests and those of `svs` read the two fixture stores in `testdata/stores`.
+- `svs` (one crate, modules):
+  - `engine`, `plan`, `pool`: residency, levels of detail, decode-ahead, playback and screenshots.
+  - `render`: plane quads textured with R8 codes, decoded by the inverse companding in the
+    shader, then the normaliser and LUT; relief, rupture, overlays, CPU ray marching for hover.
+  - `state`: `ViewState`, the km/seconds state of `svs render` and `--state`, and its clamp; `gui`: the egui window.
 
 ### 6.2 What is drawn
 
@@ -226,7 +227,7 @@ reports the levels shown, decode and render times and memory against budgets.
 There is no agent API: an open window cannot be driven from another terminal. Scripts and
 agents take pictures with `svs render STORE --state FILE|JSON|- -o OUT.png` (`--view`,
 `--time`, `--set path=JSON` overrides, `--print-state` for the clamped state). The state is
-in km and seconds (`svs_session::spec`, docs/viewer.md "State reference"); `svs view
+in km and seconds (`svs::state`, docs/viewer.md "State reference"); `svs view
 --state` takes the same state. Each call opens the store and renders one frame (about
 0.25 s).
 

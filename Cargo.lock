@@ -2567,103 +2567,23 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "svs"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "clap",
  "eframe",
- "egui-wgpu",
- "image",
- "libc",
- "serde_json",
- "svs-core",
- "svs-engine",
- "svs-gui",
- "svs-render",
- "svs-session",
- "svs-store",
-]
-
-[[package]]
-name = "svs-core"
-version = "0.1.0"
-dependencies = [
- "glam",
- "half",
- "serde",
- "serde_json",
- "svs-schema",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "svs-engine"
-version = "0.1.0"
-dependencies = [
  "egui",
  "egui-wgpu",
- "glam",
- "half",
- "libc",
- "log",
- "svs-core",
- "svs-render",
- "svs-schema",
- "svs-session",
- "svs-store",
- "thiserror 2.0.21",
- "wgpu",
-]
-
-[[package]]
-name = "svs-gui"
-version = "0.1.0"
-dependencies = [
- "egui",
  "egui_plot",
  "glam",
- "serde_json",
- "svs-core",
- "svs-engine",
- "svs-render",
- "svs-session",
- "svs-store",
-]
-
-[[package]]
-name = "svs-render"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "egui",
- "glam",
  "half",
  "image",
  "libc",
+ "log",
  "pollster",
- "svs-core",
- "svs-engine",
- "svs-schema",
- "svs-session",
+ "serde",
+ "serde_json",
  "svs-store",
  "thiserror 2.0.21",
  "wgpu",
-]
-
-[[package]]
-name = "svs-schema"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "svs-session"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "svs-core",
- "svs-schema",
- "svs-store",
 ]
 
 [[package]]
@@ -2671,13 +2591,13 @@ name = "svs-store"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "glam",
  "half",
  "hdf5-metno",
  "memmap2",
  "rayon",
+ "serde",
  "serde_json",
- "svs-core",
- "svs-schema",
  "thiserror 2.0.21",
  "zstd",
 ]
