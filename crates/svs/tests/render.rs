@@ -86,37 +86,6 @@ fn filtered_s(
     norm.apply(decode_filtered(c, trilinear(v, dims, f)))
 }
 
-/// Whether `got` is a LUT colour between (±1 index) the colours of the texels of code data
-/// `v` around fractional node index `f` (edge-clamped).
-fn within_neighbours(
-    lut: &svs_store::Lut,
-    norm: &svs::colour::Normaliser,
-    c: &Companding,
-    v: &[f64],
-    dims: [usize; 3],
-    f: [f64; 3],
-    got: [u8; 3],
-) -> bool {
-    let corners = |a: usize| {
-        let lo = f[a].floor().clamp(0.0, (dims[a] - 1) as f64) as usize;
-        [lo, (lo + 1).min(dims[a] - 1)]
-    };
-    let (ci, cj, ck) = (corners(0), corners(1), corners(2));
-    let mut idx = Vec::new();
-    for i in ci {
-        for j in cj {
-            for k in ck {
-                // Code 0 is the floor colour, LUT entry 0.
-                idx.push(lut_index(node_s(norm, c, v[at(dims, [i, j, k])] as u8)));
-            }
-        }
-    }
-    let Some(idx) = idx.into_iter().collect::<Option<Vec<u8>>>() else { return false };
-    let (lo, hi) =
-        (usize::from(*idx.iter().min().unwrap()), usize::from(*idx.iter().max().unwrap()));
-    lut_indices_of(lut, got).iter().any(|&i| i + 1 >= lo && i <= hi + 1)
-}
-
 /// Whether level-0 fractional node (i, j) lies on the edge of the block's top face (the
 /// node box), where the top-left rasterisation rule fills the pixel centre or not.
 fn on_face_edge(g: &svs_store::NodeGrid, f: [f64; 2]) -> bool {
@@ -156,19 +125,18 @@ fn probe_layer(
 /// Depth slices at k = 0 and 7 (inside the store's level-0 slab), drawn by the engine from a
 /// view state on `fake_single` for every kind and scale: at each level-0 node centre the
 /// pixel is the LUT entry of the normalised decode of the code the store holds there (the
-/// peak is drawn from the level-1 peak field: filtered there, ±1 LUT index).
+/// peak's from the level-0 slab peak, `peak/mag_level0`).
 #[test]
 fn depth_slice_probes_every_kind_and_scale() {
     let store = Counting::single();
     let scene = (**store.inner.scene()).clone();
     let frame = 20;
     let data = store.inner.read_grid_frame(0, 0, frame).unwrap();
-    let peak_data = store.inner.read_grid_static(0, StaticField::PeakMag, 1).unwrap();
+    let peak_data = store.inner.read_grid_static(0, StaticField::PeakMag, 0).unwrap();
     let g = scene.grid;
     let dims = data.dims;
     let (q, comp) = data.buf.codes().unwrap();
     let (qp, comp_p) = peak_data.buf.codes().unwrap();
-    let qp: Vec<f64> = qp.iter().map(|&q| f64::from(q)).collect();
     let size = [36 * 8 + 16, 40 * 8 + 16];
     let cam = map_camera(&scene, KPP, size);
     let mut e = engine(&store, Some(gpu()), 2, size, svs::engine::Overrides::default());
@@ -204,30 +172,12 @@ fn depth_slice_probes_every_kind_and_scale() {
                     let n = [i, j, k];
                     let got = img.at_px(node_pixel(&cam, size, g.node_world_km(n)));
                     if kind == K::PeakMag {
-                        // Level-1 node n sits at level-0 coordinate 2n + 1/2 in i and j.
-                        let f = [(i as f64 - 0.5) / 2.0, (j as f64 - 0.5) / 2.0, k as f64];
-                        let s = filtered_s(&norm, &comp_p, &qp, peak_data.dims, f);
-                        let what = || format!("{scale:?} node {n:?}: s {s} got {got:?}");
-                        // Filter precision differs by adapter (8-bit weights on llvmpipe), so
-                        // beyond ±1 LUT index the law is only that a filtered value lies within
-                        // the range of the texels around it (±1 index).
-                        let p = match classify(lut, s, got) {
-                            Probe::Wrong
-                                if within_neighbours(
-                                    lut,
-                                    &norm,
-                                    &comp_p,
-                                    &qp,
-                                    peak_data.dims,
-                                    f,
-                                    got,
-                                ) =>
-                            {
-                                Probe::OffByOne
-                            }
-                            p => p,
-                        };
-                        peak.add(p, what);
+                        // Inside the slab the peak is drawn from the level-0 slab peak.
+                        let code = qp[at(peak_data.dims, n)];
+                        let s = node_s(&norm, &comp_p, code);
+                        peak.add(classify(lut, s, got), || {
+                            format!("{scale:?} node {n:?}: peak code {code} s {s} got {got:?}")
+                        });
                         continue;
                     }
                     let code = q[at(dims, n)];
@@ -245,7 +195,7 @@ fn depth_slice_probes_every_kind_and_scale() {
     }
     eprintln!("{floor_probes} probes of code 0");
     tally.check("depth-slice probes (L0 codes)", 0);
-    peak.check("depth-slice probes (L1 peak, filtered)", peak.total());
+    peak.check("depth-slice probes (L0 slab peak)", 0);
 }
 
 /// A depth cut samples the grid that owns its depth: on `fake_multigrid`, 0.99 km shows
@@ -1042,6 +992,7 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
 fn west_face(
     fx: &Fixture,
     layer: SliceLayer,
+    kind: DisplayKind,
     centre_km: f64,
     height_km: f64,
 ) -> (Image, impl Fn(f64) -> f64, [usize; 4]) {
@@ -1051,6 +1002,7 @@ fn west_face(
     let bottom_km = -fx.scene.grids.last().unwrap().depth_bottom_m / 1000.0;
     let mut state = bare_state(&fx.scene, &[]);
     state.display.face_layer = layer;
+    state.display.kind = kind;
     let size = [400u32, 400];
     let target = DVec3::new(x0, 0.5 * (y0 + y1), -centre_km);
     let cam = ortho_camera(target, -90.0, 0.0, height_km / f64::from(size[1]), size);
@@ -1080,7 +1032,7 @@ fn multigrid_pieces_leave_no_gap_at_the_slab_and_grid_interfaces() {
     let fx = Fixture::multigrid();
     let bg = svs::render::BACKGROUND_RGB;
     for layer in [SliceLayer::Vs, SliceLayer::Wave] {
-        let (img, row, [c0, c1, r0, r1]) = west_face(&fx, layer, 2.9, 6.6);
+        let (img, row, [c0, c1, r0, r1]) = west_face(&fx, layer, DisplayKind::Mag, 2.9, 6.6);
         // The boundaries' rows (slab, then the two interfaces) are inside the checked rect.
         for z in [-slab_depth_km(&fx), -1.0, -2.6] {
             assert!(row(z) > r0 as f64 + 2.0 && row(z) < r1 as f64 - 2.0, "boundary row {z}");
@@ -1096,7 +1048,8 @@ fn multigrid_pieces_leave_no_gap_at_the_slab_and_grid_interfaces() {
     }
 }
 
-/// No colour step where the level-0 slab meets the level-1 rest. Both pieces draw
+/// No colour step where the level-0 slab meets the level-1 rest, for the wavefield and
+/// the peak map (its level-0 slab peak against the level-1 peak). Both pieces draw
 /// level 1 with the slab's lateral detail faded out over one coarse cell, so no single
 /// pixel row across the boundary changes colour more than rows a little away from it (a
 /// step concentrates the whole difference in one row; the fade spreads it over many rows
@@ -1104,8 +1057,14 @@ fn multigrid_pieces_leave_no_gap_at_the_slab_and_grid_interfaces() {
 #[test]
 fn multigrid_slab_boundary_shows_no_colour_step() {
     let fx = Fixture::multigrid();
-    let (img, row, [c0, c1, r0, r1]) = west_face(&fx, SliceLayer::Wave, 0.7, 3.0);
-    let rb = row(-slab_depth_km(&fx)).round() as usize;
+    for kind in [DisplayKind::Mag, DisplayKind::PeakMag] {
+        slab_boundary_step(&fx, kind);
+    }
+}
+
+fn slab_boundary_step(fx: &Fixture, kind: DisplayKind) {
+    let (img, row, [c0, c1, r0, r1]) = west_face(fx, SliceLayer::Wave, kind, 0.7, 3.0);
+    let rb = row(-slab_depth_km(fx)).round() as usize;
     assert!(rb > r0 + 40 && rb + 40 < r1);
     // Mean colour change between rows r and r + 1 over the face's columns.
     let jump = |r: usize| {
@@ -1123,6 +1082,6 @@ fn multigrid_slab_boundary_shows_no_colour_step() {
     let max_away = away.iter().copied().fold(0.0, f64::max);
     assert!(
         at <= 1.5 * max_away + 0.5,
-        "boundary row change {at:.2} vs {max_away:.2} away: {away:?}"
+        "{kind:?}: boundary row change {at:.2} vs {max_away:.2} away: {away:?}"
     );
 }

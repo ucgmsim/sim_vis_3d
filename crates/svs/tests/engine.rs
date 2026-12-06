@@ -288,6 +288,37 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
     assert!(n > 200, "the box is drawn ({n} px)");
 }
 
+/// The peak map follows the wavefield's level rule at the fetch seam: a close-up of a
+/// depth cut inside grid 0's slab reads the level-0 slab peak (after the coarse peak); with
+/// the cut below the slab nothing at level 0 is read.
+#[test]
+fn peak_map_reads_the_level0_slab_peak_only_inside_the_slab() {
+    let peak = Source::Static(svs_store::StaticField::PeakMag);
+    for (k_lo, inside) in [(2u32, true), (5, false)] {
+        let store = Counting::of(multigrid_store());
+        let scene = store.inner.scene().clone();
+        assert_eq!((k_lo as usize) < scene.grids[0].level0_nk, inside);
+        let mut e = engine(&store, None, 2, [4000, 3000], no_overrides());
+        e.edit(|sc, s| {
+            s.display.kind = svs_store::DisplayKind::PeakMag;
+            drop(s.set_cut_index(sc, Axis::Z, CutSide::Lo, k_lo));
+        });
+        e.tick_until_ready();
+        let keys: Vec<_> = store.calls().into_iter().map(|c| c.0).collect();
+        let pos = |level: u8| {
+            keys.iter().position(|k| k.grid == 0 && k.source == peak && k.level == level)
+        };
+        let coarse = pos(scene.grids[0].levels.len() as u8 - 1);
+        assert!(coarse.is_some(), "the coarse peak: {keys:?}");
+        if inside {
+            assert!(pos(0).is_some(), "the level-0 slab peak: {keys:?}");
+        } else {
+            let l0: Vec<_> = keys.iter().filter(|k| k.grid == 0 && k.level == 0).collect();
+            assert!(l0.is_empty(), "grid 0 level 0 below its slab: {l0:?}");
+        }
+    }
+}
+
 /// What reaches the store, on both fixtures: level 0 only for the surface and the planes of
 /// grid 0's slab (never a level-0 volume or static where a slab exists), no key twice (the
 /// pieces of one crop share its request); on the stack, no lower grid that is cut away or

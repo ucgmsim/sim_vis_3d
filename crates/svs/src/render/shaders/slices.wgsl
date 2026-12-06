@@ -183,6 +183,10 @@ fn normalise(v: f32, n: vec4<f32>) -> f32 {
 fn wave_colour(p: vec3<f32>) -> vec4<f32> {
     let floor_colour = vec4<f32>(lut_rgb(disp.mode.w, 0.0), 0.0);
     var v: f32;
+    // The primary sampled at the slab's last layer z_L (blend only).
+    var v_at_l: f32 = 0.0;
+    let blending = sl.blend_z.z > 0.0 && p.z < sl.blend_z.x;
+    let pl = vec3<f32>(p.x, p.y, sl.blend_z.x);
     if disp.mode.x == 1u {
         if disp.flags.x == 0u {
             return vec4<f32>(MASKED, -1.0);
@@ -192,6 +196,9 @@ fn wave_colour(p: vec3<f32>) -> vec4<f32> {
             return floor_colour;
         }
         v = decode(textureSampleLevel(peak_tex, samp, t, 0.0).r, disp.peak_q);
+        if blending {
+            v_at_l = decode(textureSampleLevel(peak_tex, samp, affine(disp.peak_r0, disp.peak_r1, disp.peak_r2, pl), 0.0).r, disp.peak_q);
+        }
     } else {
         if sl.flags.z == 0u {
             return vec4<f32>(MASKED, -1.0);
@@ -201,27 +208,30 @@ fn wave_colour(p: vec3<f32>) -> vec4<f32> {
             return floor_colour;
         }
         v = decode(textureSampleLevel(tex_w, samp, t, 0.0).r, sl.q);
-        if sl.blend_z.z > 0.0 && p.z < sl.blend_z.x {
-            // WP-MG3 slab bottom: log v = log v1 + w (log v0 - log v1(z_L)), v0 the slab's
-            // level 0 (clamped below its last layer z_L by the sampler), v1 level 1, w
-            // from 1 at z_L to 0 one coarse cell lower. Primary is v0 when blend_z.w = 1.
-            let w = clamp((p.z - sl.blend_z.y) / (sl.blend_z.x - sl.blend_z.y), 0.0, 1.0);
-            let pl = vec3<f32>(p.x, p.y, sl.blend_z.x);
-            let tb = affine(sl.blend_r0, sl.blend_r1, sl.blend_r2, p);
-            let vs = decode(textureSampleLevel(tex_b, samp, tb, 0.0).r, sl.blend_q);
-            var v0 = v;
-            var v1 = vs;
-            var v1l: f32;
-            if sl.blend_z.w > 0.5 {
-                v1l = decode(textureSampleLevel(tex_b, samp, affine(sl.blend_r0, sl.blend_r1, sl.blend_r2, pl), 0.0).r, sl.blend_q);
-            } else {
-                v0 = vs;
-                v1 = v;
-                v1l = decode(textureSampleLevel(tex_w, samp, affine(sl.src_r0, sl.src_r1, sl.src_r2, pl), 0.0).r, sl.q);
-            }
-            if v0 > 0.0 && v1 > 0.0 && v1l > 0.0 {
-                v = exp(log(v1) + w * (log(v0) - log(v1l)));
-            }
+        if blending {
+            v_at_l = decode(textureSampleLevel(tex_w, samp, affine(sl.src_r0, sl.src_r1, sl.src_r2, pl), 0.0).r, sl.q);
+        }
+    }
+    if blending {
+        // WP-MG3 slab bottom: log v = log v1 + w (log v0 - log v1(z_L)), v0 the slab's
+        // level 0 (clamped below its last layer z_L by the sampler), v1 level 1, w from 1
+        // at z_L to 0 one coarse cell lower. The primary (wave plane, or peak static) is v0
+        // when blend_z.w = 1; the partner is tex_b.
+        let w = clamp((p.z - sl.blend_z.y) / (sl.blend_z.x - sl.blend_z.y), 0.0, 1.0);
+        let tb = affine(sl.blend_r0, sl.blend_r1, sl.blend_r2, p);
+        let vs = decode(textureSampleLevel(tex_b, samp, tb, 0.0).r, sl.blend_q);
+        var v0 = v;
+        var v1 = vs;
+        var v1l: f32;
+        if sl.blend_z.w > 0.5 {
+            v1l = decode(textureSampleLevel(tex_b, samp, affine(sl.blend_r0, sl.blend_r1, sl.blend_r2, pl), 0.0).r, sl.blend_q);
+        } else {
+            v0 = vs;
+            v1 = v;
+            v1l = v_at_l;
+        }
+        if v0 > 0.0 && v1 > 0.0 && v1l > 0.0 {
+            v = exp(log(v1) + w * (log(v0) - log(v1l)));
         }
     }
     if non_finite(v) {

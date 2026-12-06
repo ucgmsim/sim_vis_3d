@@ -185,7 +185,7 @@ def test_simplify_keeps_ends_rings_and_tolerance(
 ) -> None:
     """Douglas-Peucker keeps the ends (rings closed) and a subset of the
     vertices in order; each dropped vertex lies within the tolerance of the
-    line through the kept vertices around it."""
+    drawn segment between the kept vertices around it."""
     xy = np.array(points)
     if ring:
         xy = np.vstack([xy, xy[:1]])
@@ -200,23 +200,10 @@ def test_simplify_keeps_ends_rings_and_tolerance(
     assert kept[-1] == len(xy) - 1
     for i, j in itertools.pairwise(kept):
         a, b = xy[i], xy[j]
-        seg, rel = b - a, xy[i + 1 : j] - a
-        length = float(np.hypot(*seg))
-        if length == 0.0:
-            dist = np.hypot(rel[:, 0], rel[:, 1])
-        else:
-            dist = np.abs(seg[0] * rel[:, 1] - seg[1] * rel[:, 0]) / length
+        dist = _distance_to_polyline(xy[i + 1 : j], np.array([a, b]))
         assert np.all(dist <= tolerance * (1 + 1e-9) + 1e-12)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="simplify measures distance to the infinite line through the kept "
-    "vertices, not to the drawn segment: a vertex that backtracks along the "
-    "line is dropped although it lies 2 from the simplified outline (tolerance 1). "
-    "Its docstring says 'from the simplified line'. Found by "
-    "test_simplify_keeps_ends_rings_and_tolerance; source left unchanged.",
-)
 def test_simplify_keeps_a_backtracking_vertex() -> None:
     """A dropped vertex lies within the tolerance of the drawn simplified line."""
     line = np.array([[0.0, 1.0], [0.0, 3.0], [0.0, 0.0]])

@@ -1001,12 +1001,20 @@ impl Renderer {
             (u.src, u.q) = (rows_f32(*m), decode(*c));
         }
         let mut blend_texture = None;
+        // The partner is a wave texture, or (peak map) a peak static of the key's grid.
+        let partner = |k: &DataKey| match textures(k) {
+            Some(GpuTex::Static { texture, level, decode }) => {
+                let lg = self.flat_level_grid(k.grid, *level);
+                let m = upload::level_affine(&lg, upload::texture_dims(texture));
+                Some((rows_f32(upload::layout_affine(texture, m)), *decode, texture.clone()))
+            }
+            _ => source(k).map(|(m, c, t)| (rows_f32(m), decode(c), t)),
+        };
         if let Some((k, zz, primary_l0)) = &p.blend
-            && let Some((m, c, t)) = source(k)
+            && let Some((r, q, t)) = partner(k)
         {
-            let r = rows_f32(m);
             let l0 = if *primary_l0 { 1.0 } else { 0.0 };
-            u.blend = [r[0], r[1], r[2], decode(c), [zz[0] as f32, zz[1] as f32, 1.0, l0]];
+            u.blend = [r[0], r[1], r[2], q, [zz[0] as f32, zz[1] as f32, 1.0, l0]];
             blend_texture = Some(t);
         }
         let mut cells = 1;

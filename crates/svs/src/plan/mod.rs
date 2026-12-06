@@ -528,6 +528,16 @@ fn slab_z(scene: &SceneInfo, g: &GridInfo, level: u8) -> [f64; 2] {
     [z(kl), z(kl + f64::from(fk.max(1)))]
 }
 
+/// The level-0 slab peak a piece draws by the wavefield's rule (`peak/mag_level0`,
+/// partial in k like the slab's level-0 volume): a piece in its grid's slab at level 0 when
+/// the grid's volume starts coarser (`None` otherwise: the grid's coarsest peak).
+fn slab_peak(scene: &SceneInfo, p: &Piece) -> Option<DataKey> {
+    let g = &scene.grids[usize::from(p.part.grid)];
+    let source = Source::Static(StaticField::PeakMag);
+    (p.part.slab && p.level == 0 && g.volume_finest_level > 0 && g.level0_nk > 0)
+        .then_some(DataKey { grid: p.part.grid, source, level: 0, frame: 0 })
+}
+
 impl Plan {
     /// Requests, crops, volumes and statics from the pieces' geometry, parts and levels.
     fn finish(&mut self, scene: &SceneInfo, crops: Option<&mut CropMemory>) {
@@ -586,6 +596,15 @@ impl Plan {
                 if v.grid == 0 || s != StaticField::SurfaceVs {
                     let source = Source::Static(s);
                     self.statics.push(DataKey { grid: v.grid, source, level: v.level, frame: 0 });
+                }
+            }
+        }
+        // The peak follows the wavefield's level rule: a grid whose slab has a piece at
+        // level 0 also requests its level-0 slab peak (after the coarse one, the fallback).
+        if self.kind == DisplayKind::PeakMag {
+            for k in self.pieces.iter().filter_map(|p| slab_peak(scene, p)) {
+                if !self.statics.contains(&k) {
+                    self.statics.push(k);
                 }
             }
         }
@@ -738,7 +757,7 @@ impl Plan {
                 own.and_then(|k| crop_box(scene, &k)),
                 blend.and_then(|b| crop_box(scene, &b.0)),
             );
-            let statics = match p.statics {
+            let mut statics = match p.statics {
                 Statics::SurfaceVs => match stat(0, StaticField::SurfaceVs).filter(|k| resident(k))
                 {
                     Some(vs) => GroupStatics { vs: Some(vs), ..group(0) },
@@ -746,6 +765,28 @@ impl Plan {
                 },
                 Statics::Grid(g) => group(g),
             };
+            if self.kind == DisplayKind::PeakMag {
+                // A slab piece at level 0 draws the level-0 slab peak once resident (the
+                // coarse peak meanwhile); across the slab bottom the two blend as the wave
+                // planes do, the blend partner then being a peak static.
+                if let Some(k) = slab_peak(scene, p).filter(|k| resident(k)) {
+                    statics.peak = Some(k);
+                }
+                blend = None;
+                if p.axis != Axis::Z && !p.surface && g.has_slab() {
+                    let s0 = (self.pieces.iter())
+                        .filter(|q| q.owner == p.owner && q.part.grid == p.part.grid)
+                        .find_map(|q| slab_peak(scene, q))
+                        .filter(|k| resident(k));
+                    let r1 = stat(p.part.grid, StaticField::PeakMag).filter(|k| resident(k));
+                    if let (Some(s0), Some(r1)) = (s0, r1)
+                        && r1.level > 0
+                    {
+                        let zz = slab_z(scene, g, r1.level);
+                        blend = Some(if p.part.slab { (r1, zz, true) } else { (s0, zz, false) });
+                    }
+                }
+            }
             for (n, (quad, fine)) in split_quad(&p.quad, crop).into_iter().enumerate() {
                 pieces.push(DrawPiece {
                     axis: p.axis,
@@ -754,7 +795,8 @@ impl Plan {
                     surface: p.surface,
                     statics,
                     tex: if fine { primary } else { fb },
-                    blend: if fine { blend } else { None },
+                    // A peak blend partner is a whole static, valid on every strip.
+                    blend: if fine || self.kind == DisplayKind::PeakMag { blend } else { None },
                     outline: if n == 0 { p.outline } else { None },
                 });
             }

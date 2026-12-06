@@ -437,10 +437,7 @@ def test_sigterm_leaves_no_output(fake_case: fake_sw4.FakeCase, tmp_path: Path) 
         code = process.wait(timeout=60)
     finally:
         process.kill()
-    if code == 0:
-        # ~4% of runs: the signal lands in a GC callback and is lost (see
-        # test_sigterm_during_garbage_collection_is_not_lost); prepare completes.
-        pytest.xfail("SIGTERM lost in a GC callback; prepare finished the store")
+    assert code != 0
     assert list(out.parent.iterdir()) == []
 
 
@@ -468,13 +465,6 @@ pp.prepare(*map(Path, sys.argv[1:4]), options=pp.PrepareOptions(workers=1))
 """Sends SIGTERM to itself from a garbage-collector callback during `prepare`."""
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: prepare's SIGTERM handler raises PrepareInterruptedError, which"
-    " Python swallows ('Exception ignored') when the signal is handled inside a"
-    " weakref/GC callback; prepare then completes, writes the store and exits 0."
-    " Seen in ~4% of SIGTERMs to a real `sim-vis-3d prepare`.",
-)
 def test_sigterm_during_garbage_collection_is_not_lost(
     fake_case: fake_sw4.FakeCase, tmp_path: Path
 ) -> None:

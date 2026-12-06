@@ -235,12 +235,11 @@ def simplify(xy: NDArray[np.float64], tolerance: float) -> NDArray[np.float64]:
             continue
         a, b = xy[i], xy[j]
         seg = b - a
-        length = float(np.hypot(*seg))
+        length2 = float(seg @ seg)
         pts = xy[i + 1 : j] - a
-        if length == 0.0:
-            dist = np.hypot(pts[:, 0], pts[:, 1])
-        else:
-            dist = np.abs(seg[0] * pts[:, 1] - seg[1] * pts[:, 0]) / length
+        # Distance to the drawn segment: the projection clamped to its ends.
+        t = np.clip(pts @ seg / length2, 0.0, 1.0) if length2 > 0 else 0.0
+        dist = np.hypot(*(pts - np.multiply.outer(t, seg)).T)
         k = int(np.argmax(dist))
         if dist[k] > tolerance:
             m = i + 1 + k

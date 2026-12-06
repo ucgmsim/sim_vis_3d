@@ -413,15 +413,29 @@ def _map_blocks(
 ) -> Iterator[_Result]:
     """Run tasks with at most `ahead` unconsumed, yielding results as they finish."""
     if executor is None:
-        yield from map(_run, tasks)
+        for task in tasks:
+            _check_interrupted()
+            yield _run(task)
         return
     pending: set[cf.Future[_Result]] = set()
+
+    def first_done() -> Iterator[_Result]:
+        nonlocal pending
+        while True:  # wait in slices so a SIGTERM is seen while workers run
+            _check_interrupted()
+            done, pending = cf.wait(pending, 0.2, cf.FIRST_COMPLETED)
+            if done:
+                break
+        for future in done:
+            _check_interrupted()
+            yield future.result()
+
     for task in tasks:
         if len(pending) >= ahead:
-            done, pending = cf.wait(pending, return_when=cf.FIRST_COMPLETED)
-            yield from (future.result() for future in done)
+            yield from first_done()
         pending.add(executor.submit(_run, task))
-    yield from (future.result() for future in cf.as_completed(pending))
+    while pending:
+        yield from first_done()
 
 
 class _MemorySampler:
@@ -459,21 +473,42 @@ class _MemorySampler:
         self.sample()
 
 
+_INTERRUPTED = threading.Event()
+"""Set by the SIGTERM handler; `_check_interrupted` turns it into an error."""
+
+
+def _check_interrupted() -> None:
+    """Raise `PrepareInterruptedError` if a SIGTERM has been received."""
+    if _INTERRUPTED.is_set():
+        raise PrepareInterruptedError("Received SIGTERM; no store written.")
+
+
 @contextlib.contextmanager
 def _terminate_cleanly() -> Generator[None]:
-    """Turn SIGTERM into `PrepareInterruptedError` while in the main thread."""
+    """Record SIGTERM for `_check_interrupted` while in the main thread.
+
+    The handler only sets a flag: an exception raised from a signal handler is
+    lost when the signal is handled inside a GC or weakref callback. A second
+    SIGTERM raises directly and restores the default action, so a third kills.
+    """
     if threading.current_thread() is not threading.main_thread():
         yield
         return
 
     def handler(signum: int, frame: object) -> None:
+        if not _INTERRUPTED.is_set():
+            _INTERRUPTED.set()
+            return
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         raise PrepareInterruptedError(f"Received signal {signum}; no store written.")
 
+    _INTERRUPTED.clear()
     previous = signal.signal(signal.SIGTERM, handler)
     try:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+        _INTERRUPTED.clear()
 
 
 # ==========================================================================
@@ -1306,13 +1341,19 @@ class _Prepare:
                 if executor is not None:
                     executor.shutdown(wait=True)
                     executor = None
+                _check_interrupted()
                 self._static_products(file, material_dir, rupture_fields)
         finally:
             if executor is not None:
-                executor.shutdown(wait=True, cancel_futures=True)
+                # Interrupted: start no more blocks, and remove the temp file
+                # before the exit waits for the blocks in flight. (Terminating
+                # workers mid-write can deadlock the pool's result reader.)
+                executor.shutdown(not _INTERRUPTED.is_set(), cancel_futures=True)
+        _check_interrupted()
         self._verify()
         with open(self.temp, "rb+") as handle:
             os.fsync(handle.fileno())
+        _check_interrupted()
         os.replace(self.temp, self.out)
         _fsync_dir(self.out.parent)
         self.stage("verify_rename")
