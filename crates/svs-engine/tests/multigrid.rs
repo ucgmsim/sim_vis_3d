@@ -82,7 +82,7 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
     }
 }
 
-fn cut(e: &svs_engine::Engine, side: CutSide, km: f64) {
+fn cut(e: &common::Session, side: CutSide, km: f64) {
     edit(e, |sc, s| s.set_cut(sc, Axis::Z, side, km));
 }
 

@@ -47,8 +47,7 @@ memmap2 = "0.9"
 zstd = { version = "0.13", default-features = false }
 rayon = "1.12"
 
-# Engine snapshots (tokio::sync::watch) and the CLI.
-tokio = "1.54"
+# The CLI.
 clap = { version = "4.6", features = ["derive"] }
 
 # Data and serialisation.

@@ -5,12 +5,13 @@
 //!   adapter's limits requested as the engine does) and the engine is started on that
 //!   device from the creation context (`GpuContext::from_parts`, the fallback): the
 //!   window then shows the engine's colour target as a native egui texture, with no copy.
-//! - The engine ticks on its own driver thread (16 ms), so playback continues while the
-//!   window is hidden. Each frame polls `Engine::stats` and `Engine::state`: a change
-//!   repaints at once, otherwise the next poll is [`POLL`] later (no busy loop).
+//! - The GUI owns the engine and ticks it once per egui frame on the GUI thread; it asks
+//!   for continuous repaints only while something is changing (playing, decoding, an
+//!   incomplete frame), so an idle window uses no CPU.
 //! - `--state` takes the km/seconds view state `svs render` takes (a file or inline JSON).
-//! - Closing the window, SIGINT or SIGTERM stops the engine before the process exits (the
-//!   signal handler only sets a flag; the next frame asks the window to close).
+//! - Closing the window, SIGINT or SIGTERM stops the engine before the process exits. The
+//!   signal handler sets a flag and writes a byte to a pipe; a thread blocked on the pipe
+//!   wakes the (possibly idle) window, whose next frame asks it to close.
 
 use crate::{open_store, parse_size};
 use clap::Args;
@@ -18,10 +19,8 @@ use eframe::egui;
 use egui_wgpu::wgpu;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use svs_engine::Stats;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use svs_engine::{Engine, EngineOptions};
 use svs_session::ViewState;
 
@@ -44,20 +43,15 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// How long an idle window waits before polling the engine again.
-const POLL: Duration = Duration::from_millis(33);
-
 /// The engine's colour target as an egui texture.
 struct EngineHost {
-    engine: Arc<Engine>,
     render: egui_wgpu::RenderState,
     texture: Option<(egui::TextureId, wgpu::Texture)>,
 }
 
 impl svs_gui::ViewHost for EngineHost {
-    fn view_texture(&mut self, size_px: [u32; 2]) -> Option<egui::TextureId> {
-        self.engine.set_viewport(size_px);
-        let (tex, _, _) = self.engine.frame_texture()?;
+    fn view_texture(&mut self, engine: &Engine) -> Option<egui::TextureId> {
+        let (tex, _, _) = engine.frame_texture()?;
         let view = tex.create_view(&Default::default());
         let mut r = self.render.renderer.write();
         match &mut self.texture {
@@ -86,8 +80,6 @@ impl svs_gui::ViewHost for EngineHost {
 struct ViewApp {
     gui: svs_gui::Gui,
     host: EngineHost,
-    /// What the last frame saw, to repaint when the engine moves on.
-    seen: Option<(Stats, ViewState)>,
 }
 
 impl eframe::App for ViewApp {
@@ -95,31 +87,54 @@ impl eframe::App for ViewApp {
         if STOP.load(Ordering::Relaxed) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        // Ticks the engine and requests the repaints it needs.
         self.gui.ui(ui, &mut self.host);
-        // The driver thread advances playback and residency on its own: repaint when its
-        // status or state changed since the last frame, otherwise poll again later.
-        let now = (self.host.engine.stats(), self.host.engine.state());
-        let changed = self.seen.as_ref().is_none_or(|seen| *seen != now);
-        self.seen = Some(now);
-        if changed {
-            ui.ctx().request_repaint();
-        } else {
-            ui.ctx().request_repaint_after(POLL);
-        }
+    }
+
+    fn on_exit(&mut self) {
+        self.gui.engine().shutdown();
     }
 }
 
 /// Set by SIGINT or SIGTERM: the window closes on its next frame.
 static STOP: AtomicBool = AtomicBool::new(false);
+/// The write end of the wake-up pipe (−1 before it exists).
+static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
+    let fd = WAKE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        // SAFETY: write(2) on a pipe is async-signal-safe; the byte is only a wake-up.
+        unsafe { libc::write(fd, [1u8].as_ptr().cast(), 1) };
+    }
+}
+
+/// Wakes the window when the signal handler writes to `fd` (the read end).
+fn wake_on_signal(fd: libc::c_int, ctx: egui::Context) {
+    let spawned = std::thread::Builder::new().name("svs-signal".into()).spawn(move || {
+        let mut b = [0u8; 1];
+        // SAFETY: reads into a local buffer of the length given.
+        while unsafe { libc::read(fd, b.as_mut_ptr().cast(), 1) } < 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {}
+        ctx.request_repaint();
+    });
+    if let Err(e) = spawned {
+        eprintln!("svs view: note: no signal wake-up thread: {e}");
+    }
 }
 
 /// Runs the window until closed.
 pub(crate) fn run(args: ViewArgs) -> ExitCode {
+    let mut fds = [-1 as libc::c_int; 2];
+    // SAFETY: pipe(2) fills the two descriptors.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
+        WAKE_FD.store(fds[1], Ordering::Relaxed);
+    }
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    // SAFETY: the handler only stores to atomics and writes to a pipe, both
+    // async-signal-safe.
     unsafe {
         libc::signal(libc::SIGINT, handler);
         libc::signal(libc::SIGTERM, handler);
@@ -159,28 +174,28 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
         ..Default::default()
     };
 
-    let running: Arc<Mutex<Option<Arc<Engine>>>> = Arc::default();
-    let slot = running.clone();
-    let size = args.size;
     let result = eframe::run_native(
         &title.clone(),
         options,
         Box::new(move |cc| {
+            if fds[0] >= 0 {
+                wake_on_signal(fds[0], cc.egui_ctx.clone());
+            }
             let rs = cc.wgpu_render_state.clone().ok_or("eframe gave no wgpu render state")?;
             let store = opening.join().map_err(|_| "the store-opening thread panicked")??;
             let time_aggregate = store.meta().time_aggregate.clone();
+            let scene = svs_store::scene_info(&*store);
             let initial_view = match state_json {
                 Some(json) => {
-                    let scene = svs_store::scene_info(&*store);
                     let (mut s, mut notes) = svs_session::spec::load(&scene, json)
                         .map_err(|e| format!("--state: {e}"))?;
                     notes.extend(s.clamp(&scene));
                     for n in &notes {
                         eprintln!("svs view: note: {n}");
                     }
-                    Some(s)
+                    s
                 }
-                None => None,
+                None => ViewState::initial(&scene),
             };
             let gpu = svs_render::GpuContext::from_parts(
                 rs.instance.clone(),
@@ -188,30 +203,17 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
                 rs.device.clone(),
                 rs.queue.clone(),
             );
-            let engine_opts = EngineOptions {
-                viewport: size,
-                initial_view,
-                auto_tick: Some(Duration::from_millis(16)),
-                ..EngineOptions::default()
+            let engine = Engine::start(store, Some(gpu), EngineOptions::default())?;
+            let opts = svs_gui::GuiOptions {
+                title: title.clone(),
+                luts: engine.luts().clone(),
+                extras: svs_render::overlay::OverlayExtras::of(&scene, &time_aggregate),
             };
-            let engine = Engine::start(store, Some(gpu), engine_opts)?;
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.clone());
-            let gui = svs_gui::Gui::new(
-                engine.clone(),
-                svs_gui::GuiOptions {
-                    title: title.clone(),
-                    luts: engine.luts().clone(),
-                    extras: svs_render::overlay::OverlayExtras::of(engine.scene(), &time_aggregate),
-                },
-            );
-            let host = EngineHost { engine, render: rs, texture: None };
-            Ok(Box::new(ViewApp { gui, host, seen: None }))
+            let gui = svs_gui::Gui::new(engine, initial_view, opts);
+            let host = EngineHost { render: rs, texture: None };
+            Ok(Box::new(ViewApp { gui, host }))
         }),
     );
-    // Window closed (or failed to open): stop the engine.
-    if let Some(engine) = running.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        engine.shutdown();
-    }
     match result {
         Ok(()) => {
             eprintln!("svs view: window closed");

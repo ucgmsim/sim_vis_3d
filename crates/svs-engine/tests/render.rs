@@ -219,8 +219,9 @@ fn top_face_draws_the_stored_surface_vs() {
     // volume's Vs is the coarsest level's, the surface's is level 0.
     let mut volume_only = rec.clone();
     volume_only.textures.remove(&surface_vs);
-    let r = e.renderer().unwrap();
-    let gpu = e.gpu().unwrap();
+    let eng = e.engine.borrow();
+    let r = eng.renderer().unwrap();
+    let gpu = eng.gpu().unwrap();
     let scene = e.scene();
     let target = RenderTarget::new(gpu, [400, 300]);
     r.draw(gpu, &target, &rec.view(), &rec.draw_list(scene), &rec.textures);
@@ -228,6 +229,8 @@ fn top_face_draws_the_stored_surface_vs() {
     let list = volume_only.draw_list(scene);
     r.draw(gpu, &target, &volume_only.view(), &list, &volume_only.textures);
     let coarse = target.read_rgba(gpu);
+    drop(target);
+    drop(eng);
     assert_eq!(direct, with, "the screenshot is the direct render");
     assert_ne!(direct, coarse, "surface Vs must change the top face");
 

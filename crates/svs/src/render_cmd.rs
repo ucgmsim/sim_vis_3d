@@ -139,18 +139,12 @@ pub(crate) fn run(args: RenderArgs) -> ExitCode {
     }
     let Some(out) = args.output else { return ExitCode::SUCCESS };
     let [w, h] = args.size;
-    let options = EngineOptions {
-        viewport: args.size,
-        initial_view: Some(state),
-        auto_tick: None,
-        ..EngineOptions::default()
-    };
-    let engine = match Engine::start(store, gpu, options) {
+    let mut engine = match Engine::start(store, gpu, EngineOptions::default()) {
         Ok(e) => e,
         Err(e) => return fail(e),
     };
     let timeout = Duration::from_secs_f64(args.timeout_s.max(0.0));
-    let shot = engine.screenshot_rgba(w, h, timeout);
+    let shot = engine.screenshot_rgba(&state, w, h, timeout);
     engine.shutdown();
     let rgba = match shot {
         Ok(rgba) => rgba,

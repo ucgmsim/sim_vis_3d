@@ -3,17 +3,17 @@
 
 mod common;
 
+use common::Session;
 use common::{Counting, Kind, edit, engine, gpu, options, tick_until, tick_until_ready};
 use glam::{DVec3, DVec4};
 use std::time::{Duration, Instant};
 use svs_core::Camera;
-use svs_engine::Engine;
 
 const VIEW: [u32; 2] = [400, 300];
 const CHUNK: usize = 4;
 
 /// A top-down close-up of the domain centre, offset by `dx_km` east.
-fn close_up(e: &Engine, dx_km: f64) {
+fn close_up(e: &Session, dx_km: f64) {
     let g = e.scene().grid;
     let c = g.node_world_km(g.shape.map(|n| n / 2));
     edit(e, |_, s| {
@@ -27,7 +27,7 @@ fn close_up(e: &Engine, dx_km: f64) {
 
 /// The level-0 node box `[[i_lo, i_hi], [j_lo, j_hi]]` (fractional) of the ground (z = 0)
 /// seen by the camera: the viewport's corner rays met with z = 0.
-fn seen_nodes(e: &Engine, camera: &Camera) -> [[f64; 2]; 2] {
+fn seen_nodes(e: &Session, camera: &Camera) -> [[f64; 2]; 2] {
     let inv = camera.matrices(VIEW).view_proj.inverse();
     let g = e.scene().grid;
     let mut b = [[f64::MAX, f64::MIN], [f64::MAX, f64::MIN]];

@@ -173,7 +173,7 @@ fn decode_ahead_fills_the_ring_in_the_play_direction_within_the_cap() {
     // The same instant on every tick: one advance (the first is due at once), then the
     // period never elapses and the ring fills behind it.
     let now = Instant::now();
-    let check = |e: &svs_engine::Engine, want: &[u32]| {
+    let check = |e: &common::Session, want: &[u32]| {
         let t0 = Instant::now();
         loop {
             e.tick(now);

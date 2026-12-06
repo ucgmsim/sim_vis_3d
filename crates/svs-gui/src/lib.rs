@@ -1,9 +1,12 @@
 //! The window's UI: side panel, 3D-view
-//! interaction, the moment-rate plot and the time bar. Talks to the session through the
-//! [`Engine`]; keeps only ephemeral UI state (hover, drag, selection), never a
-//! second copy of `ViewState`. Every user action is an edit of the state, applied once per
-//! frame in one [`Engine::update`] (so a playback step in between is not lost), which
-//! clamps the state; the last note goes to the status line.
+//! interaction, the moment-rate plot and the time bar. Owns the [`Engine`], the
+//! `ViewState` and the `Playback`; every user action is an edit of the state, applied at
+//! the end of the frame and clamped; the last note goes to the status line.
+//!
+//! Each frame starts with one [`Engine::tick`] (plan, decode requests, upload, draw
+//! offscreen; playback steps by the clock). Repaints: continuous while playing, while
+//! decodes are pending or the frame shown is incomplete, briefly after an edit;
+//! otherwise the window idles until input arrives.
 //!
 //! Testable without a window: [`Gui::ui`] runs inside any `egui::Context::run_ui`, so a
 //! test feeds synthetic pointer and key events and checks the session (see
@@ -31,6 +34,7 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::DVec3;
 use interact::{Face, Hit, Target};
 use std::sync::Arc;
+use std::time::Instant;
 use svs_core::{Axis, Camera, Luts, SceneInfo};
 use svs_engine::Engine;
 use svs_engine::Stats;
@@ -44,12 +48,11 @@ pub(crate) type Edit = Box<dyn FnOnce(&SceneInfo, &mut ViewState, &mut Playback)
 
 /// What the host (eframe app in `svs view`, or a test) provides for the 3D view.
 ///
-/// The host renders the scene (the engine ticks at the requested size) and returns an
-/// egui texture id for its colour target, registered as a native texture.
+/// The GUI ticks the engine at the 3D view's size; the host returns an egui texture id
+/// for the engine's colour target, registered as a native texture.
 pub trait ViewHost {
-    /// The 3D view is `size_px` physical pixels: render at that size (the engine's
-    /// viewport) and return the texture of the last rendered frame, if any.
-    fn view_texture(&mut self, size_px: [u32; 2]) -> Option<egui::TextureId>;
+    /// The texture of the engine's last rendered frame, if any.
+    fn view_texture(&mut self, engine: &Engine) -> Option<egui::TextureId>;
 }
 
 /// A host with no 3D image (tests of the logic; a session without a GPU).
@@ -57,7 +60,7 @@ pub trait ViewHost {
 pub struct NoView;
 
 impl ViewHost for NoView {
-    fn view_texture(&mut self, _size_px: [u32; 2]) -> Option<egui::TextureId> {
+    fn view_texture(&mut self, _engine: &Engine) -> Option<egui::TextureId> {
         None
     }
 }
@@ -90,7 +93,12 @@ struct Drag {
 
 /// The GUI state and drawing.
 pub struct Gui {
-    session: Arc<Engine>,
+    engine: Engine,
+    scene: Arc<SceneInfo>,
+    state: ViewState,
+    playback: Playback,
+    /// Milliseconds the last tick took (plan, upload, draw).
+    tick_ms: f64,
     opts: GuiOptions,
     out: Vec<Edit>,
     /// The drag's edit this frame (each frame replaces it: drags set absolute values).
@@ -115,10 +123,17 @@ pub struct Gui {
 }
 
 impl Gui {
-    /// A GUI over a session.
-    pub fn new(session: Arc<Engine>, opts: GuiOptions) -> Self {
+    /// A GUI over an engine, starting from `state` (clamped; notes go to the status
+    /// line).
+    pub fn new(engine: Engine, mut state: ViewState, opts: GuiOptions) -> Self {
+        let scene = engine.shared_scene();
+        let message = state.clamp(&scene).pop();
         Gui {
-            session,
+            engine,
+            scene,
+            state,
+            playback: Playback::default(),
+            tick_ms: 0.0,
             opts,
             out: Vec::new(),
             drag_edit: None,
@@ -128,9 +143,9 @@ impl Gui {
             place_note: None,
             readout: None,
             selection: None,
-            message: None,
+            message,
             view_rect: Rect::NOTHING,
-            view_px: [1, 1],
+            view_px: [0, 0],
             pixels_per_point: 1.0,
             face_opacity: 0.6,
             fps: panels::FpsMeter::default(),
@@ -139,9 +154,36 @@ impl Gui {
         }
     }
 
-    /// The session.
-    pub fn session(&self) -> &Arc<Engine> {
-        &self.session
+    /// The engine.
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    /// The engine, to tick or screenshot from outside a frame.
+    pub fn engine_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+
+    /// The view state.
+    pub fn state(&self) -> &ViewState {
+        &self.state
+    }
+
+    /// The playback.
+    pub fn playback(&self) -> &Playback {
+        &self.playback
+    }
+
+    /// Edits the state and playback from outside the GUI (a test, a loaded view), then
+    /// clamps them. Returns `f`'s result and the clamp notes.
+    pub fn update<R>(
+        &mut self,
+        f: impl FnOnce(&SceneInfo, &mut ViewState, &mut Playback) -> R,
+    ) -> (R, Vec<String>) {
+        let r = f(&self.scene, &mut self.state, &mut self.playback);
+        let mut notes = self.state.clamp(&self.scene);
+        notes.extend(self.playback.clamp());
+        (r, notes)
     }
 
     /// The 3D view's rectangle in the last frame (points).
@@ -207,7 +249,7 @@ impl Gui {
     }
 
     fn scene(&self) -> &SceneInfo {
-        self.session.scene()
+        &self.scene
     }
 
     /// Queues an edit of the state for this frame's update.
@@ -228,9 +270,16 @@ impl Gui {
 
     /// Draws one frame (egui 0.38: `App::ui(ui)`), turning input into edits of the state.
     pub fn ui(&mut self, ui: &mut egui::Ui, host: &mut dyn ViewHost) {
-        let state = self.session.state();
-        let playback = self.session.playback();
-        let stats = self.session.stats();
+        // Tick at the 3D view's size of the last frame (unknown before the first).
+        let ticked = self.view_px[0] > 0 && self.view_px[1] > 0;
+        if ticked {
+            let t0 = Instant::now();
+            self.engine.tick(&mut self.state, &mut self.playback, self.view_px, t0);
+            self.tick_ms = t0.elapsed().as_secs_f64() * 1e3;
+        }
+        let state = self.state.clone();
+        let playback = self.playback;
+        let stats = self.engine.stats();
         self.fps.observe(stats.frame.presented);
         self.keyboard(ui.ctx(), &state);
 
@@ -244,19 +293,21 @@ impl Gui {
             .default_size(120.0)
             .show(ui, |ui| self.plot(ui, &state));
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, host, &state, &stats));
-        self.flush();
+        let edited = self.flush();
+        if !ticked || edited || self.engine.wants_tick(&self.playback, Instant::now()) {
+            ui.ctx().request_repaint();
+        }
     }
 
-    /// Applies this frame's edits in one update; the last note goes to the status line.
-    fn flush(&mut self) {
+    /// Applies this frame's edits and clamps; the last note goes to the status line.
+    /// Returns whether there were any.
+    fn flush(&mut self) -> bool {
         let mut edits = std::mem::take(&mut self.out);
         edits.extend(self.drag_edit.take());
         if edits.is_empty() {
-            return;
+            return false;
         }
-        let session = self.session.clone();
-        let scene = session.scene();
-        let ((mut notes, n_slices), clamp_notes) = session.update(|s, p| {
+        let ((mut notes, n_slices), clamp_notes) = self.update(|scene, s, p| {
             let notes: Vec<String> = edits.into_iter().filter_map(|e| e(scene, s, p)).collect();
             (notes, s.slices.len())
         });
@@ -268,6 +319,7 @@ impl Gui {
         if std::mem::take(&mut self.select_added) {
             self.selection = n_slices.checked_sub(1);
         }
+        true
     }
 
     // -----------------------------------------------------------------------------------
@@ -396,7 +448,7 @@ impl Gui {
         // Until the first frame is presented the view says what it is doing instead
         // of staying blank.
         let presented = stats.frame.presented > 0;
-        match host.view_texture(size_px).filter(|_| presented) {
+        match host.view_texture(&self.engine).filter(|_| presented) {
             Some(tex) => {
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                 painter.image(tex, rect, uv, Color32::WHITE);
@@ -437,8 +489,8 @@ impl Gui {
     }
 
     fn interact(&mut self, ctx: &egui::Context, resp: &egui::Response, state: &ViewState) {
-        let session = self.session.clone();
-        let scene = session.scene();
+        let scene_arc = self.scene.clone();
+        let scene = &*scene_arc;
         let (hover_pos, press_origin, pointer, shift) = ctx.input(|i| {
             (
                 i.pointer.hover_pos(),
@@ -562,7 +614,7 @@ impl Gui {
                         // The cut is an index-space position.
                         let km = interact::user_position_of(
                             axis,
-                            interact::flat_point(self.session.scene(), *grab + n * s),
+                            interact::flat_point(&self.scene, *grab + n * s),
                         );
                         let (cut_axis, side) = face.cut();
                         self.drag_edit =
@@ -580,7 +632,7 @@ impl Gui {
                         let a = axis;
                         let km = interact::user_position_of(
                             *a,
-                            interact::flat_point(self.session.scene(), *grab + *normal * s),
+                            interact::flat_point(&self.scene, *grab + *normal * s),
                         );
                         let n = *n;
                         self.drag_edit = Some(Box::new(move |sc, s, _| s.move_slice(sc, n, km)));

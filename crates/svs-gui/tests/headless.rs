@@ -9,7 +9,7 @@ use std::time::Instant;
 use svs_core::{Axis, Camera, SceneInfo};
 use svs_engine::{Engine, EngineOptions};
 use svs_gui::interact::{self, Face, Target};
-use svs_gui::{Gui, GuiOptions, ViewHost};
+use svs_gui::{Gui, GuiOptions, NoView};
 use svs_session::{CutSide, ViewState};
 use svs_store::{Hdf5Store, SceneStore};
 
@@ -21,23 +21,10 @@ fn fixture(name: &str) -> Arc<Hdf5Store> {
 
 const SCREEN: Vec2 = Vec2::new(1280.0, 860.0);
 
-struct TestHost {
-    engine: Arc<Engine>,
-}
-
-impl ViewHost for TestHost {
-    fn view_texture(&mut self, size_px: [u32; 2]) -> Option<egui::TextureId> {
-        self.engine.set_viewport(size_px);
-        self.engine.tick(Instant::now());
-        None
-    }
-}
-
 struct Harness {
     ctx: egui::Context,
     gui: Gui,
-    host: TestHost,
-    engine: Arc<Engine>,
+    host: NoView,
     t: f64,
     pointer: Pos2,
     mods: Modifiers,
@@ -51,18 +38,17 @@ impl Harness {
     fn with_store(store: Arc<Hdf5Store>) -> Self {
         let gpu = svs_render::GpuContext::for_tests();
         let luts = store.meta().luts.clone();
-        let opts =
-            EngineOptions { auto_tick: None, viewport: [800, 600], ..EngineOptions::default() };
-        let engine = Engine::start(store, Some(gpu), opts).expect("engine starts");
+        let engine = Engine::start(store, Some(gpu), EngineOptions::default()).expect("engine");
+        let state = ViewState::initial(engine.scene());
         let gui = Gui::new(
-            engine.clone(),
+            engine,
+            state,
             GuiOptions { title: "synthetic".into(), luts, extras: Default::default() },
         );
         let mut h = Harness {
             ctx: egui::Context::default(),
             gui,
-            host: TestHost { engine: engine.clone() },
-            engine,
+            host: NoView,
             t: 0.0,
             pointer: Pos2::new(5.0, 5.0),
             mods: Modifiers::NONE,
@@ -87,15 +73,15 @@ impl Harness {
     }
 
     fn state(&self) -> ViewState {
-        self.engine.state()
+        self.gui.state().clone()
     }
 
     /// Edits the state from outside the GUI (as a test or a loaded view would).
-    fn edit(&self, f: impl FnOnce(&SceneInfo, &mut ViewState)) {
-        self.engine.update(|s, _| f(self.engine.scene(), s));
+    fn edit(&mut self, f: impl FnOnce(&SceneInfo, &mut ViewState)) {
+        self.gui.update(|sc, s, _| f(sc, s));
     }
 
-    fn set_camera(&self, c: Camera) {
+    fn set_camera(&mut self, c: Camera) {
         self.edit(|_, s| s.camera = c);
     }
 
@@ -152,7 +138,7 @@ impl Harness {
     }
 
     fn time_frame(&self) -> u32 {
-        self.state().frame(self.engine.scene())
+        self.state().frame(self.gui.engine().scene())
     }
 
     fn screen(&self, p: DVec3) -> Pos2 {
@@ -162,7 +148,7 @@ impl Harness {
 
 /// A camera at `distance` looking at the domain centre from direction `to_eye`.
 fn look_from(h: &Harness, to_eye: DVec3, distance: f64) -> Camera {
-    let g = &h.engine.scene().grid;
+    let g = &h.gui.engine().scene().grid;
     let a = g.node_world_km([0, 0, 0]);
     let b = g.node_world_km(g.shape.map(|n| n - 1));
     let c = (a + b) / 2.0;
@@ -187,20 +173,23 @@ fn others(n: DVec3) -> (DVec3, DVec3) {
 }
 
 fn full_cuts(h: &Harness) -> [[u32; 2]; 3] {
-    h.engine.scene().grid.shape.map(|n| [0, n as u32 - 1])
+    h.gui.engine().scene().grid.shape.map(|n| [0, n as u32 - 1])
 }
 
 fn h_km(h: &Harness, face: Face) -> f64 {
-    h.engine.scene().grid.h_m[face.axis().index()] / 1000.0
+    h.gui.engine().scene().grid.h_m[face.axis().index()] / 1000.0
 }
 
 fn face_centre(h: &Harness, face: Face) -> DVec3 {
     let s = h.state();
-    let f =
-        interact::visible_faces(&h.engine.scene().grid, s.cut_indices(h.engine.scene()), &s.camera)
-            .into_iter()
-            .find(|f| f.face == face)
-            .unwrap_or_else(|| panic!("{face:?} not visible"));
+    let f = interact::visible_faces(
+        &h.gui.engine().scene().grid,
+        s.cut_indices(h.gui.engine().scene()),
+        &s.camera,
+    )
+    .into_iter()
+    .find(|f| f.face == face)
+    .unwrap_or_else(|| panic!("{face:?} not visible"));
     f.corners.iter().copied().sum::<DVec3>() / 4.0
 }
 
@@ -208,12 +197,12 @@ fn face_centre(h: &Harness, face: Face) -> DVec3 {
 fn drag_face(h: &mut Harness, face: Face, d: f64) -> (f64, f64, f64) {
     let n = face.outward_normal();
     let c = face_centre(h, face);
-    let before = interact::face_position_km(h.engine.scene(), &h.state(), face);
+    let before = interact::face_position_km(h.gui.engine().scene(), &h.state(), face);
     let want = interact::user_position_of(face.axis(), c - n * d);
     let (a, b) = (h.screen(c), h.screen(c - n * d));
     assert!((b - a).length() > 12.0, "{face:?}: drag only {} pt", (b - a).length());
     h.drag(PointerButton::Primary, a, b, 5);
-    let after = interact::face_position_km(h.engine.scene(), &h.state(), face);
+    let after = interact::face_position_km(h.gui.engine().scene(), &h.state(), face);
     (before, after, want)
 }
 
@@ -248,7 +237,7 @@ fn dragging_each_face_moves_its_cut_by_the_dragged_distance() {
         let (axis, side) = face.cut();
         let s = h.state();
         let full = full_cuts(&h);
-        let cuts = s.cut_indices(h.engine.scene());
+        let cuts = s.cut_indices(h.gui.engine().scene());
         for (ax, (got, full)) in cuts.iter().zip(full).enumerate() {
             for (sd, (g, f)) in got.iter().zip(full).enumerate() {
                 let ours = ax == axis.index() && sd == usize::from(side == CutSide::Hi);
@@ -270,7 +259,7 @@ fn drags_move_only_the_dragged_cut() {
     h.drag(PointerButton::Primary, a, b, 8);
     let s1 = h.state();
     // Only the north face's cut moved (inwards); camera, slices and time are untouched.
-    let sc = h.engine.scene();
+    let sc = h.gui.engine().scene();
     let (c0, c1) = (s0.cut_indices(sc), s1.cut_indices(sc));
     assert!(c1[0][1] < c0[0][1], "{c1:?}");
     let mut cuts = c1;
@@ -338,7 +327,7 @@ fn orbit_pan_and_zoom_move_the_camera() {
 #[test]
 fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
     let mut h = Harness::new();
-    let nt = h.engine.scene().nt() as u32;
+    let nt = h.gui.engine().scene().nt() as u32;
     h.key(Key::ArrowRight);
     assert_eq!(h.time_frame(), 1);
     h.mods = Modifiers::SHIFT;
@@ -352,23 +341,27 @@ fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
     h.key(Key::Home);
     assert_eq!(h.time_frame(), 0);
     h.key(Key::Space);
-    assert!(h.engine.playback().playing);
+    assert!(h.gui.playback().playing);
     h.key(Key::Space);
-    assert!(!h.engine.playback().playing);
+    assert!(!h.gui.playback().playing);
 
     // Map view: map north up (yaw = 180° − azimuth), straight down.
     h.key(Key::M);
     let c = h.state().camera;
-    let az = h.engine.scene().georef.azimuth_deg;
+    let az = h.gui.engine().scene().georef.azimuth_deg;
     assert!((c.yaw_deg - (180.0 - az)).abs() < 1e-9 && (c.pitch_deg - 90.0).abs() < 1e-9, "{c:?}");
     let (_, up, _) = c.basis();
-    let (sa, ca) = h.engine.scene().georef.sin_cos_az();
+    let (sa, ca) = h.gui.engine().scene().georef.sin_cos_az();
     assert!((up - DVec3::new(-sa, ca, 0.0)).length() < 1e-9, "screen up {up} is not map north");
     // Orthographic, and the compass reads north up, east right.
     assert!(matches!(c.projection, svs_core::Projection::Orthographic { .. }), "{c:?}");
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-    let [n, e] =
-        svs_render::overlay::compass_layout(rect, h.engine.scene(), &c, egui::vec2(40.0, 14.0));
+    let [n, e] = svs_render::overlay::compass_layout(
+        rect,
+        h.gui.engine().scene(),
+        &c,
+        egui::vec2(40.0, 14.0),
+    );
     assert!(n.vec.y < -30.0 && n.vec.x.abs() < 1e-3, "compass N {:?}", n.vec);
     assert!(e.vec.x > 30.0 && e.vec.y.abs() < 1e-3, "compass E {:?}", e.vec);
     for (k, yaw, pitch) in
@@ -392,7 +385,7 @@ fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
     assert_eq!(h.state().cuts, svs_session::Cuts::default());
 
     // Clicking and dragging on the moment-rate plot scrubs.
-    let ts = h.engine.scene().frame_times_s.clone();
+    let ts = h.gui.engine().scene().frame_times_s.clone();
     let want = 37usize;
     let p = h.gui.plot_pos_of_time(ts[want]).expect("plot drawn");
     h.click(p);
@@ -434,15 +427,20 @@ fn slices_double_click_and_delete() {
     h.frame(vec![]);
     let s = h.state();
     assert_eq!(s.slices.len(), 1);
-    assert_eq!(s.slices[0].axis_index(h.engine.scene()), Some((Axis::X, 25)), "{:?}", s.slices[0]);
+    assert_eq!(
+        s.slices[0].axis_index(h.gui.engine().scene()),
+        Some((Axis::X, 25)),
+        "{:?}",
+        s.slices[0]
+    );
     assert_eq!(h.gui.selection(), Some(0));
     // The slice lies on the face: it wins the hover, and dragging it outwards moves it north.
     h.move_to(h.screen(c));
     assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Slice(0)));
     let to = c + DVec3::Y * 1.0;
     h.drag(PointerButton::Primary, h.screen(c), h.screen(to), 4);
-    let (_, index) = h.state().slices[0].axis_index(h.engine.scene()).unwrap();
-    let pos = h.engine.scene().grid.user_position_km(Axis::X, index as usize);
+    let (_, index) = h.state().slices[0].axis_index(h.gui.engine().scene()).unwrap();
+    let pos = h.gui.engine().scene().grid.user_position_km(Axis::X, index as usize);
     assert!((pos - to.y).abs() <= 0.1 + 1e-9, "slice at {pos} km, want {}", to.y);
     h.key(Key::Delete);
     assert!(h.state().slices.is_empty());
@@ -458,7 +456,7 @@ fn gui_follows_state_edits_from_outside() {
         s.set_cut(sc, Axis::X, CutSide::Hi, 11.0);
     });
     h.frame(vec![]);
-    let at = interact::face_position_km(h.engine.scene(), &h.state(), Face::IHi);
+    let at = interact::face_position_km(h.gui.engine().scene(), &h.state(), Face::IHi);
     assert!((at - 11.0).abs() < 0.11);
     let c = face_centre(&h, Face::IHi);
     h.move_to(h.screen(c));
@@ -502,8 +500,8 @@ fn ve_two_face_drag_follows_the_pointer() {
 #[test]
 fn dragging_and_hovering_faces_on_the_hill() {
     let mut h = Harness::with_store(fixture("fake_multigrid"));
-    let topo = h.engine.scene().topography.clone().expect("hill");
-    let g = h.engine.scene().grid;
+    let topo = h.gui.engine().scene().topography.clone().expect("hill");
+    let g = h.gui.engine().scene().grid;
     for face in [Face::Top, Face::IHi, Face::ILo, Face::JHi, Face::JLo] {
         let n = face.outward_normal();
         let (a, b) = others(n);
@@ -530,15 +528,15 @@ fn dragging_and_hovering_faces_on_the_hill() {
         }
         assert!(off_flat > 0.05, "{face:?}: outline only {off_flat} km off the flat rectangle");
         let d = 1.0;
-        let before = interact::face_position_km(h.engine.scene(), &h.state(), face);
+        let before = interact::face_position_km(h.gui.engine().scene(), &h.state(), face);
         let want = interact::user_position_of(
             face.axis(),
-            interact::flat_point(h.engine.scene(), c - n * d),
+            interact::flat_point(h.gui.engine().scene(), c - n * d),
         );
         let (p, q) = (h.screen(c), h.screen(c - n * d));
         assert!((q - p).length() > 12.0, "{face:?}: drag only {} pt", (q - p).length());
         h.drag(PointerButton::Primary, p, q, 5);
-        let after = interact::face_position_km(h.engine.scene(), &h.state(), face);
+        let after = interact::face_position_km(h.gui.engine().scene(), &h.state(), face);
         let half = h_km(&h, face) / 2.0 + 1e-9;
         assert!((after - want).abs() <= half, "{face:?}: {before} -> {after}, want {want}");
         assert!((after - before).abs() > 0.5, "{face:?}: did not move ({before} -> {after})");
@@ -564,11 +562,12 @@ fn dragging_and_hovering_faces_on_the_hill() {
 fn view_shows_a_loading_state_before_the_first_frame() {
     let store = fixture("fake_single");
     let luts = store.meta().luts.clone();
-    let opts = EngineOptions { auto_tick: None, viewport: [800, 600], ..EngineOptions::default() };
     // No device: nothing is ever presented.
-    let engine = Engine::start(store, None, opts).expect("engine starts");
+    let engine = Engine::start(store, None, EngineOptions::default()).expect("engine starts");
+    let state = ViewState::initial(engine.scene());
     let mut gui = Gui::new(
-        engine.clone(),
+        engine,
+        state,
         GuiOptions { title: "synthetic".into(), luts, extras: Default::default() },
     );
     let ctx = egui::Context::default();
@@ -588,7 +587,7 @@ fn view_shows_a_loading_state_before_the_first_frame() {
         })
         .collect();
     assert!(texts.iter().any(|t| t.starts_with("Loading synthetic")), "{texts:?}");
-    assert_eq!(engine.stats().frame.presented, 0);
+    assert_eq!(gui.engine().stats().frame.presented, 0);
 }
 
 /// "Copy view state" then `svs render`'s path (`spec::load`, a fresh engine from that
@@ -606,13 +605,13 @@ fn copied_view_state_renders_the_guis_frame() {
     let t0 = Instant::now();
     loop {
         h.frame(vec![]);
-        if h.engine.stats().ready {
+        if h.gui.engine().stats().ready {
             break;
         }
         assert!(t0.elapsed().as_secs() < 20, "GUI frame not ready");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let (gui_px, size) = h.engine.read_frame_rgba().expect("GUI frame");
+    let (gui_px, size) = h.gui.engine().read_frame_rgba().expect("GUI frame");
     assert_eq!(size, h.gui.view_px());
     let json: serde_json::Value =
         serde_json::from_str(&svs_gui::view_state_json(&h.state())).unwrap();
@@ -622,17 +621,12 @@ fn copied_view_state_renders_the_guis_frame() {
     let (state, notes) = svs_session::spec::load(&scene, json).expect("loads");
     assert!(notes.is_empty(), "the copied state is canonical: {notes:?}");
     assert_eq!(state, h.state());
-    let opts = EngineOptions {
-        auto_tick: None,
-        viewport: size,
-        initial_view: Some(state),
-        ..EngineOptions::default()
-    };
-    let e = Engine::start(store, Some(svs_render::GpuContext::for_tests()), opts).unwrap();
+    let gpu = Some(svs_render::GpuContext::for_tests());
+    let mut e = Engine::start(store, gpu, EngineOptions::default()).unwrap();
     // The scene only: the overlays are the same `overlay::paint_with` in both, painted by
     // egui over the frame in the window and over the screenshot by `svs render`.
     let timeout = std::time::Duration::from_secs(30);
-    let px = e.screenshot_rgba_with(size[0], size[1], false, timeout).unwrap();
+    let px = e.screenshot_rgba_with(&state, size[0], size[1], false, timeout).unwrap();
     e.shutdown();
     let differ = px.iter().zip(&gui_px).filter(|(a, b)| a != b).count();
     assert_eq!(differ, 0, "{differ} bytes differ at {size:?}");

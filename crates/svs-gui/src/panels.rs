@@ -63,8 +63,8 @@ impl Gui {
     }
 
     pub(crate) fn side_panel(&mut self, ui: &mut egui::Ui, state: &ViewState, stats: &Stats) {
-        let session = self.session.clone();
-        let scene = session.scene();
+        let scene_arc = self.scene.clone();
+        let scene = &*scene_arc;
 
         egui::CollapsingHeader::new("Layers").default_open(true).show(ui, |ui| {
             let fl = state.display.face_layer;
@@ -290,8 +290,8 @@ impl Gui {
             ui.label(self.scene().resolution_note());
             ui.label(format!("levels: {}", levels.join(", ")));
             ui.label(format!(
-                "decode {:.1} ms · upload {:.1} ms · render {:.1} ms",
-                fs.decode_ms, fs.upload_ms, fs.render_ms
+                "decode {:.1} ms · upload {:.1} ms · render {:.1} ms · tick {:.1} ms",
+                fs.decode_ms, fs.upload_ms, fs.render_ms, self.tick_ms
             ));
             ui.label(format!(
                 "{:.1} frames/s · shown frame {} {}",
@@ -305,7 +305,7 @@ impl Gui {
                 stats.vram_bytes as f64 / 1e6,
                 stats.pending_decodes
             ));
-            if let Some(g) = self.session.gpu() {
+            if let Some(g) = self.engine.gpu() {
                 ui.weak(format!("{} ({})", g.info.adapter, g.info.backend));
             }
         });
@@ -326,8 +326,8 @@ impl Gui {
     }
 
     pub(crate) fn time_bar(&mut self, ui: &mut egui::Ui, state: &ViewState, t: &Playback) {
-        let scene = self.session.clone();
-        let scene = scene.scene();
+        let scene_arc = self.scene.clone();
+        let scene = &*scene_arc;
         let nt = scene.nt().max(1) as u32;
         let frame0 = state.frame(scene);
         ui.horizontal(|ui| {
@@ -387,7 +387,7 @@ impl Gui {
 
     pub(crate) fn plot(&mut self, ui: &mut egui::Ui, state: &ViewState) {
         if self.plot_cache.is_none() {
-            self.plot_cache = self.session.store().rupture().map(|r| PlotCache {
+            self.plot_cache = self.engine.store().rupture().map(|r| PlotCache {
                 points: r.moment_time_s.iter().zip(&r.moment_rate).map(|(t, r)| [*t, *r]).collect(),
                 m0_nm: r.m0_sw4_nm,
             });
@@ -416,7 +416,7 @@ impl Gui {
             && let Some(pos) = r.interact_pointer_pos()
         {
             let t = resp.transform.value_from_position(pos).x;
-            let scene = self.session.scene();
+            let scene = &*self.scene;
             let frame = svs_session::frame_of_time(scene, t).map_or(0, |s| s.index);
             if frame != state.frame(scene) {
                 self.drag_edit = Some(Box::new(move |sc, s, _| {

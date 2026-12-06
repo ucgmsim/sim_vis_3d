@@ -6,11 +6,12 @@
 #[path = "../../../svs-render/tests/common/watchdog.rs"]
 pub(crate) mod watchdog;
 
+use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use svs_core::{Axis, RuptureData};
-use svs_engine::{Budgets, Engine, EngineOptions};
+use svs_engine::{Budgets, DataKey, DrawRecord, Engine, EngineOptions, Plan, PoolCounters, Stats};
 use svs_render::GpuContext;
 use svs_session::{Playback, SceneInfo, ViewState};
 use svs_store::{Crop, Hdf5Store, SceneStore, StaticField, StoreMeta, TexFrame};
@@ -222,23 +223,91 @@ impl SceneStore for Counting {
     }
 }
 
-/// Options for tests: the caller ticks, `threads` workers, `viewport`.
-pub(crate) fn options(threads: usize, viewport: [u32; 2]) -> EngineOptions {
-    EngineOptions {
-        budgets: Budgets { decode_threads: threads },
-        initial_view: None,
-        ring_bytes: svs_engine::DEFAULT_RING_BYTES,
-        viewport,
-        auto_tick: None,
+/// Options for tests: `threads` workers, ticking at `viewport`.
+#[derive(Debug, Clone)]
+pub(crate) struct Opts {
+    pub threads: usize,
+    pub ring_bytes: u64,
+    pub viewport: [u32; 2],
+}
+
+pub(crate) fn options(threads: usize, viewport: [u32; 2]) -> Opts {
+    Opts { threads, ring_bytes: svs_engine::DEFAULT_RING_BYTES, viewport }
+}
+
+/// An engine with the state and playback its caller owns (as the GUI holds them), behind
+/// `RefCell`s so the tests can share it by reference.
+pub(crate) struct Session {
+    pub engine: RefCell<Engine>,
+    state: RefCell<(ViewState, Playback)>,
+    scene: Arc<SceneInfo>,
+    viewport: [u32; 2],
+}
+
+impl Session {
+    pub(crate) fn tick(&self, now: Instant) {
+        let (s, p) = &mut *self.state.borrow_mut();
+        self.engine.borrow_mut().tick(s, p, self.viewport, now);
+    }
+    pub(crate) fn scene(&self) -> &SceneInfo {
+        &self.scene
+    }
+    pub(crate) fn state(&self) -> ViewState {
+        self.state.borrow().0.clone()
+    }
+    pub(crate) fn stats(&self) -> Stats {
+        self.engine.borrow().stats()
+    }
+    pub(crate) fn current_plan(&self) -> Option<Plan> {
+        self.engine.borrow().current_plan().cloned()
+    }
+    pub(crate) fn last_screenshot_draw(&self) -> Option<DrawRecord> {
+        self.engine.borrow().last_screenshot_draw().cloned()
+    }
+    pub(crate) fn pool_counters(&self) -> (PoolCounters, u64) {
+        self.engine.borrow().pool_counters()
+    }
+    pub(crate) fn read_frame_rgba(&self) -> Option<(Vec<u8>, [u32; 2])> {
+        self.engine.borrow().read_frame_rgba()
+    }
+    pub(crate) fn resident_bytes(&self) -> u64 {
+        self.engine.borrow().resident_bytes()
+    }
+    pub(crate) fn resident_keys(&self) -> Vec<DataKey> {
+        self.engine.borrow().resident_keys()
+    }
+    pub(crate) fn screenshot_rgba(&self, w: u32, h: u32, t: Duration) -> Result<Vec<u8>, String> {
+        self.screenshot_rgba_with(w, h, true, t)
+    }
+    pub(crate) fn screenshot_rgba_with(
+        &self,
+        w: u32,
+        h: u32,
+        overlays: bool,
+        t: Duration,
+    ) -> Result<Vec<u8>, String> {
+        let s = self.state();
+        self.engine.borrow_mut().screenshot_rgba_with(&s, w, h, overlays, t)
+    }
+    pub(crate) fn shutdown(&self) {
+        self.engine.borrow().shutdown();
     }
 }
 
-pub(crate) fn engine(
-    store: Arc<Counting>,
-    gpu: Option<GpuContext>,
-    opts: EngineOptions,
-) -> Arc<Engine> {
-    Engine::start(store, gpu, opts).expect("engine starts")
+pub(crate) fn engine(store: Arc<Counting>, gpu: Option<GpuContext>, opts: Opts) -> Session {
+    let options = EngineOptions {
+        budgets: Budgets { decode_threads: opts.threads },
+        ring_bytes: opts.ring_bytes,
+    };
+    let e = Engine::start(store, gpu, options).expect("engine starts");
+    let scene = e.shared_scene();
+    let state = ViewState::initial(&scene);
+    Session {
+        engine: RefCell::new(e),
+        state: RefCell::new((state, Playback::default())),
+        scene,
+        viewport: opts.viewport,
+    }
 }
 
 /// The device, checked against `SVS_EXPECT_ADAPTER` when set.
@@ -247,20 +316,24 @@ pub(crate) fn gpu() -> GpuContext {
     GpuContext::for_tests()
 }
 
-pub(crate) fn edit<R>(e: &Engine, f: impl FnOnce(&SceneInfo, &mut ViewState) -> R) -> R {
-    e.update(|s, _| f(e.scene(), s)).0
+pub(crate) fn edit<R>(e: &Session, f: impl FnOnce(&SceneInfo, &mut ViewState) -> R) -> R {
+    edit_playback(e, |sc, s, _| f(sc, s))
 }
 
-/// [`edit`] with the playback too.
+/// [`edit`] with the playback too (then clamped, as the GUI does).
 pub(crate) fn edit_playback<R>(
-    e: &Engine,
+    e: &Session,
     f: impl FnOnce(&SceneInfo, &mut ViewState, &mut Playback) -> R,
 ) -> R {
-    e.update(|s, p| f(e.scene(), s, p)).0
+    let (s, p) = &mut *e.state.borrow_mut();
+    let r = f(&e.scene, s, p);
+    s.clamp(&e.scene);
+    p.clamp();
+    r
 }
 
 /// Ticks (at real time) until `done` or 20 s.
-pub(crate) fn tick_until(e: &Engine, mut done: impl FnMut(&Engine) -> bool) {
+pub(crate) fn tick_until(e: &Session, mut done: impl FnMut(&Session) -> bool) {
     let t0 = Instant::now();
     while !done(e) {
         assert!(t0.elapsed() < Duration::from_secs(20), "timed out; stats {:?}", e.stats());
@@ -270,7 +343,7 @@ pub(crate) fn tick_until(e: &Engine, mut done: impl FnMut(&Engine) -> bool) {
 }
 
 /// Ticks until the current state is presented complete (and not playing).
-pub(crate) fn tick_until_ready(e: &Engine) {
+pub(crate) fn tick_until_ready(e: &Session) {
     // The status is published by a tick: tick once so it is not that of an earlier state.
     e.tick(Instant::now());
     tick_until(e, |e| e.stats().ready);

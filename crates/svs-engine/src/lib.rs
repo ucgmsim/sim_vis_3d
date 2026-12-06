@@ -1,14 +1,13 @@
 //! The session host: one [`Engine`] per
-//! process owns the view state (`Mutex<ViewState>`, edited through [`Engine::update`]),
-//! turns it into store requests (block faces and free slices at their levels),
-//! decodes them on a worker pool off the render thread with decode-ahead, uploads
-//! what is resident and renders offscreen ([`Engine::tick`]), and renders screenshots with
-//! overlays ([`Engine::screenshot_rgba`]). The GUI reaches the session through it.
+//! process, a plain owned value. The caller owns the view state and playback and passes
+//! them to [`Engine::tick`] once per frame: it turns them into store requests (block faces
+//! and free slices at their levels), decodes them on a worker pool with decode-ahead,
+//! uploads what is resident and renders offscreen. [`Engine::screenshot_rgba`] renders a
+//! state with overlays, without ticking. The GUI owns the engine.
 //!
 //! Threads: the decode workers are the only callers of the store. The thread that calls
-//! [`Engine::tick`] (the "render thread"; a driver thread when
-//! [`EngineOptions::auto_tick`] is set) plans, uploads, renders and steps playback; it
-//! never calls the store and never waits for a decode.
+//! [`Engine::tick`] (the GUI thread in `svs view`) plans, uploads, renders and steps
+//! playback; it never calls the store and never waits for a decode.
 //!
 //! Behaviour:
 //! - Requests are keyed by data identity ([`DataKey`]: source, level, frame), so a face and
@@ -53,8 +52,7 @@ pub use svs_store::scene_info;
 
 use pool::{Decoded, Done, Pool};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use svs_core::SceneInfo;
 use svs_core::colour::Luts;
@@ -64,8 +62,6 @@ use svs_store::SceneStore;
 
 /// Default decode-ahead ring cap: 1 GiB.
 pub const DEFAULT_RING_BYTES: u64 = 1 << 30;
-/// Default offscreen viewport of [`Engine::tick`] (physical px).
-pub(crate) const DEFAULT_VIEWPORT: [u32; 2] = [1920, 1080];
 /// Most frames decoded ahead while playing (the ring cap may allow fewer).
 pub(crate) const MAX_AHEAD: usize = 64;
 /// A change of camera, slices, cuts or layers within this long counts as dragging
@@ -107,28 +103,15 @@ impl Budgets {
 pub struct EngineOptions {
     /// Budgets.
     pub budgets: Budgets,
-    /// Initial view (clamped on start); `None` = `ViewState::initial`.
-    pub initial_view: Option<ViewState>,
     /// Decode-ahead ring cap (bytes of decoded data held for future frames and the
-    /// current one),.
+    /// current one).
     pub ring_bytes: u64,
-    /// Offscreen viewport of [`Engine::tick`] (physical px); levels are selected for it.
-    pub viewport: [u32; 2],
-    /// Spawn a driver thread calling [`Engine::tick`] at this period (`None`: the caller
-    /// ticks, as the GUI and the tests do).
-    pub auto_tick: Option<Duration>,
 }
 
 impl Default for EngineOptions {
-    /// Detected budgets, initial view, 1 GiB ring, 1920×1080, ticking every 16 ms.
+    /// Detected budgets, 1 GiB ring.
     fn default() -> Self {
-        EngineOptions {
-            budgets: Budgets::detect(),
-            initial_view: None,
-            ring_bytes: DEFAULT_RING_BYTES,
-            viewport: DEFAULT_VIEWPORT,
-            auto_tick: Some(Duration::from_millis(16)),
-        }
+        EngineOptions { budgets: Budgets::detect(), ring_bytes: DEFAULT_RING_BYTES }
     }
 }
 
@@ -185,6 +168,7 @@ struct Core {
     failed: HashSet<DataKey>,
     gpu_tex: HashMap<DataKey, GpuTex>,
     target: Option<RenderTarget>,
+    /// The viewport of the last tick.
     viewport: [u32; 2],
     tick_wanted: Vec<DataKey>,
     pinned: Vec<DataKey>,
@@ -198,37 +182,33 @@ struct Core {
     data_limited: bool,
     /// The current state is presented complete, and not playing (set by each tick).
     ready: bool,
+    /// A key of the current frame is neither resident nor failed (set by each tick).
+    waiting: bool,
     discarded: u64,
     last_record: Option<DrawRecord>,
     plan: Option<Plan>,
     /// The crop each request last read (hysteresis) over the store's chunk extents.
     crops: CropMemory,
+    overlay: Option<overlay_pass::OverlayPass>,
 }
 
+/// What does not change after [`Engine::start`].
 struct Inner {
     store: Arc<dyn SceneStore>,
-    scene: SceneInfo,
+    scene: Arc<SceneInfo>,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
     luts: Luts,
     overlay_extras: svs_render::overlay::OverlayExtras,
     options: EngineOptions,
     pool: Pool,
-    session: Mutex<(ViewState, Playback)>,
-    core: Mutex<Core>,
-    overlay: Mutex<Option<overlay_pass::OverlayPass>>,
-    shutdown: AtomicBool,
-    driver: Mutex<Option<std::thread::JoinHandle<()>>>,
-    start_timings: Mutex<StartTimings>,
 }
 
-/// The session host.
+/// The session host: a plain owned value; every method that changes it takes `&mut self`.
 pub struct Engine {
-    inner: Arc<Inner>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    inner: Inner,
+    core: Core,
+    start_timings: StartTimings,
 }
 
 fn next_frame(frame: u32, direction: i8, nt: usize, looping: bool) -> Option<u32> {
@@ -243,8 +223,7 @@ fn next_frame(frame: u32, direction: i8, nt: usize, looping: bool) -> Option<u32
 }
 
 /// One playback step: the next frame in the play direction, wrapping when looping;
-/// without looping playback stops at the end. An advance after a pause (the driver racing
-/// the user) does nothing, so a pause is never followed by one more frame.
+/// without looping playback stops at the end. An advance while paused does nothing.
 fn advance(scene: &SceneInfo, s: &mut ViewState, p: &mut Playback) {
     if !p.playing || scene.nt() == 0 {
         return;
@@ -256,10 +235,6 @@ fn advance(scene: &SceneInfo, s: &mut ViewState, p: &mut Playback) {
 }
 
 impl Inner {
-    fn state(&self) -> (ViewState, Playback) {
-        lock(&self.session).clone()
-    }
-
     fn frame_period(&self, state: &ViewState, pb: &Playback) -> f64 {
         let t = &self.scene.frame_times_s;
         let f = state.frame(&self.scene) as usize;
@@ -400,10 +375,15 @@ impl Inner {
         (upload_ms, render_ms, record)
     }
 
-    fn tick(&self, now: Instant) -> Option<FrameStats> {
-        let mut core = lock(&self.core);
-        let core = &mut *core;
-        let (mut state, mut pb) = self.state();
+    fn tick(
+        &self,
+        core: &mut Core,
+        state: &mut ViewState,
+        pb: &mut Playback,
+        viewport: [u32; 2],
+        now: Instant,
+    ) -> Option<FrameStats> {
+        core.viewport = [viewport[0].max(1), viewport[1].max(1)];
         // A change of camera, slices, cuts or layers since the previous tick is an
         // interaction (time and playback changes are not).
         if let Some(prev) = &core.seen
@@ -420,15 +400,15 @@ impl Inner {
         let playing = pb.playing;
         // Each request reads only the chunks its view needs (before the budget test,
         // which then counts the cropped values).
-        let mut p = plan(&self.scene, &state, core.viewport, Some(&mut core.crops));
-        if (playing || interacting) && self.over_budget(core, &p, &state, &pb) {
+        let mut p = plan(&self.scene, state, core.viewport, Some(&mut core.crops));
+        if (playing || interacting) && self.over_budget(core, &p, state, pb) {
             p = p.coarsened(&self.scene, Some(&mut core.crops));
         }
-        core.tick_wanted = self.wanted_for(&p, &state, &pb);
+        core.tick_wanted = self.wanted_for(&p, state, pb);
         self.request(core);
 
         if playing {
-            let period = self.frame_period(&state, &pb);
+            let period = self.frame_period(state, pb);
             let due =
                 core.last_advance.is_none_or(|t| now.duration_since(t).as_secs_f64() >= period);
             if due {
@@ -437,14 +417,7 @@ impl Inner {
                 let ready =
                     next.is_none_or(|n| p.keys(n).iter().all(|k| core.cache.contains_key(k)));
                 if ready {
-                    // Step the live state (the GUI may have edited it since `state` was
-                    // read): its own frame, direction and looping, and nothing if paused.
-                    (state, pb) = {
-                        let mut s = lock(&self.session);
-                        let (st, p) = &mut *s;
-                        advance(&self.scene, st, p);
-                        s.clone()
-                    };
+                    advance(&self.scene, state, pb);
                     core.last_advance = Some(match core.last_advance {
                         Some(t) if now.duration_since(t).as_secs_f64() < 2.0 * period => {
                             t + Duration::from_secs_f64(period)
@@ -452,7 +425,7 @@ impl Inner {
                         _ => now,
                     });
                     core.data_limited = false;
-                    core.tick_wanted = self.wanted_for(&p, &state, &pb);
+                    core.tick_wanted = self.wanted_for(&p, state, pb);
                     self.request(core);
                 } else {
                     core.data_limited = true;
@@ -462,10 +435,13 @@ impl Inner {
             core.last_advance = None;
             core.data_limited = false;
         }
-        let stats = self.present(core, &state, pb.playing, &p);
+        let stats = self.present(core, state, pb.playing, &p);
+        let frame = state.frame(&self.scene);
+        core.waiting =
+            p.keys(frame).iter().any(|k| !core.cache.contains_key(k) && !core.failed.contains(k));
         core.plan = Some(p);
         core.ready =
-            !pb.playing && core.presented.as_ref().is_some_and(|q| q.complete && q.state == state);
+            !pb.playing && core.presented.as_ref().is_some_and(|q| q.complete && q.state == *state);
         stats
     }
 
@@ -557,6 +533,8 @@ impl Inner {
 
     fn screenshot(
         &self,
+        core: &mut Core,
+        state: &ViewState,
         size: [u32; 2],
         overlays: bool,
         timeout: Duration,
@@ -566,40 +544,35 @@ impl Inner {
         };
         let size = [size[0].max(1), size[1].max(1)];
         let deadline = Instant::now() + timeout;
+        let f = state.frame(&self.scene);
+        let p = plan(&self.scene, state, size, None);
+        let keys = p.keys(f);
         loop {
-            let (state, _) = self.state();
-            let f = state.frame(&self.scene);
-            let mut core = lock(&self.core);
-            let p = plan(&self.scene, &state, size, None);
-            let keys = p.keys(f);
             core.pinned = keys.clone();
-            self.request(&mut core);
+            self.request(core);
             if keys.iter().all(|k| core.cache.contains_key(k)) {
                 let target = RenderTarget::new(gpu, size);
-                let (_, _, record) = self.draw(&mut core, &state, &p, &target);
+                let (_, _, record) = self.draw(core, state, &p, &target);
                 core.pinned.clear();
                 core.last_record = Some(record);
-                drop(core);
                 let l = &state.layers;
                 if overlays
                     && (l.colour_bar || l.compass || l.time_label || l.labels || l.any_context())
                 {
-                    let mut ov = lock(&self.overlay);
-                    ov.get_or_insert_with(|| overlay_pass::OverlayPass::new(gpu)).paint(
+                    core.overlay.get_or_insert_with(|| overlay_pass::OverlayPass::new(gpu)).paint(
                         gpu,
                         &target,
                         &self.scene,
                         &self.luts,
-                        &state,
+                        state,
                         &self.overlay_extras,
                     );
                 }
                 return Ok(target.read_rgba(gpu));
             }
-            drop(core);
             let now = Instant::now();
             if now >= deadline {
-                lock(&self.core).pinned.clear();
+                core.pinned.clear();
                 return Err(format!("screenshot data not resident after {timeout:?}"));
             }
             self.pool.wait_progress((deadline - now).min(Duration::from_millis(50)));
@@ -609,23 +582,18 @@ impl Inner {
 
 impl Engine {
     /// Opens a session over `store`, rendering on `gpu` (`None`: headless without an
-    /// adapter; screenshots are then `503 unavailable`). Starts the decode workers and,
-    /// with [`EngineOptions::auto_tick`], the driver thread.
+    /// adapter; screenshots then fail). Starts the decode workers.
     pub fn start(
         store: Arc<dyn SceneStore>,
         gpu: Option<GpuContext>,
         options: EngineOptions,
-    ) -> Result<Arc<Engine>, EngineError> {
+    ) -> Result<Engine, EngineError> {
         let t_start = Instant::now();
         let scene = scene_info(&*store);
         let scene_ms = t_start.elapsed().as_secs_f64() * 1e3;
         let chunks = crop::Chunks::of(&*store, &scene);
         if scene.levels.is_empty() {
             return Err(svs_store::StoreError::Invalid("the store has no levels".into()).into());
-        }
-        let mut state = options.initial_view.clone().unwrap_or_else(|| ViewState::initial(&scene));
-        for n in state.clamp(&scene) {
-            log::info!("initial view: {n}");
         }
         let luts = store.meta().luts.clone();
         let overlay_extras =
@@ -637,78 +605,52 @@ impl Engine {
             Renderer::new(g, &scene, &statics)
         });
         let renderer_ms = t_renderer.elapsed().as_secs_f64() * 1e3;
-        let inner = Arc::new(Inner {
+        let core = Core {
+            cache: HashMap::new(),
+            failed: HashSet::new(),
+            gpu_tex: HashMap::new(),
+            target: None,
+            viewport: [1, 1],
+            tick_wanted: Vec::new(),
+            pinned: Vec::new(),
+            presented: None,
+            last_advance: None,
+            seen: None,
+            last_interaction: None,
+            seconds_per_value: DEFAULT_SECONDS_PER_VALUE,
+            stats: FrameStats::default(),
+            data_limited: false,
+            ready: false,
+            waiting: false,
+            discarded: 0,
+            last_record: None,
+            plan: None,
+            crops: CropMemory::new(chunks),
+            overlay: None,
+        };
+        let start_timings = StartTimings {
+            scene_ms,
+            renderer_ms,
+            renderer: renderer.as_ref().map(|r| r.build_timings).unwrap_or_default(),
+            total_ms: 0.0,
+        };
+        let inner = Inner {
             pool: Pool::new(store.clone(), options.budgets.decode_threads),
             store,
-            core: Mutex::new(Core {
-                cache: HashMap::new(),
-                failed: HashSet::new(),
-                gpu_tex: HashMap::new(),
-                target: None,
-                viewport: options.viewport,
-                tick_wanted: Vec::new(),
-                pinned: Vec::new(),
-                presented: None,
-                last_advance: None,
-                seen: None,
-                last_interaction: None,
-                seconds_per_value: DEFAULT_SECONDS_PER_VALUE,
-                stats: FrameStats::default(),
-                data_limited: false,
-                ready: false,
-                discarded: 0,
-                last_record: None,
-                plan: None,
-                crops: CropMemory::new(chunks),
-            }),
-            scene,
+            scene: Arc::new(scene),
             gpu,
             renderer,
             luts,
             overlay_extras,
-            session: Mutex::new((state, Playback::default())),
-            overlay: Mutex::new(None),
-            shutdown: AtomicBool::new(false),
-            driver: Mutex::new(None),
-            start_timings: Mutex::new(StartTimings::default()),
             options,
-        });
-        if let Some(period) = inner.options.auto_tick {
-            let weak: Weak<Inner> = Arc::downgrade(&inner);
-            let h = std::thread::Builder::new()
-                .name("svs-render".into())
-                .spawn(move || {
-                    // Fixed rate: the period counts from the last deadline, not from the
-                    // end of the tick; a late tick moves the deadline to now (no bursts).
-                    let mut deadline = Instant::now();
-                    loop {
-                        deadline += period;
-                        match deadline.checked_duration_since(Instant::now()) {
-                            Some(wait) => std::thread::sleep(wait),
-                            None => deadline = Instant::now(),
-                        }
-                        let Some(inner) = weak.upgrade() else { return };
-                        if inner.shutdown.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        inner.tick(Instant::now());
-                    }
-                })
-                .expect("spawn driver thread");
-            *lock(&inner.driver) = Some(h);
-        }
-        *lock(&inner.start_timings) = StartTimings {
-            scene_ms,
-            renderer_ms,
-            renderer: inner.renderer.as_ref().map(|r| r.build_timings).unwrap_or_default(),
-            total_ms: t_start.elapsed().as_secs_f64() * 1e3,
         };
-        Ok(Arc::new(Engine { inner }))
+        let total_ms = t_start.elapsed().as_secs_f64() * 1e3;
+        Ok(Engine { inner, core, start_timings: StartTimings { total_ms, ..start_timings } })
     }
 
     /// Where [`Engine::start`] spent its time.
     pub fn start_timings(&self) -> StartTimings {
-        *lock(&self.inner.start_timings)
+        self.start_timings
     }
 
     /// The store.
@@ -726,26 +668,39 @@ impl Engine {
         self.inner.renderer.as_ref()
     }
 
-    /// One frame of the render thread: absorbs finished decodes, plans the current
-    /// state at the viewport, re-queues requests (stale ones dropped),
-    /// steps playback one frame when the next frame is resident and
-    /// its period has elapsed, and — when the current frame is resident, or its coarsest
-    /// volume is and the time has not changed — uploads and renders it offscreen. Never
-    /// calls the store or waits for a decode. Returns the presented frame's statistics.
-    pub fn tick(&self, now: Instant) -> Option<FrameStats> {
-        self.inner.tick(now)
+    /// One frame: absorbs finished decodes, plans `state` at `viewport` (physical px),
+    /// re-queues requests (stale ones dropped), steps playback (`state`'s frame, or
+    /// `playback.playing` at the end) one frame when the next frame is resident and its
+    /// period has elapsed since the last step, and — when the current frame is resident,
+    /// or its coarsest volume is and the time has not changed — uploads and renders it
+    /// offscreen. Never calls the store or waits for a decode. Returns the presented
+    /// frame's statistics.
+    pub fn tick(
+        &mut self,
+        state: &mut ViewState,
+        playback: &mut Playback,
+        viewport: [u32; 2],
+        now: Instant,
+    ) -> Option<FrameStats> {
+        self.inner.tick(&mut self.core, state, playback, viewport, now)
     }
 
-    /// Sets the viewport [`Self::tick`] selects levels for and renders at.
-    pub fn set_viewport(&self, size: [u32; 2]) {
-        lock(&self.inner.core).viewport = [size[0].max(1), size[1].max(1)];
+    /// Whether the caller should tick again soon although nothing changes: while
+    /// `playback` plays, while decodes are pending or a key of the current frame is not yet
+    /// resident, and for [`INTERACTION_HOLD`] after an interaction (the plan then returns
+    /// to the finer levels). Otherwise ticking again would present nothing new.
+    pub fn wants_tick(&self, playback: &Playback, now: Instant) -> bool {
+        let c = &self.core;
+        playback.playing
+            || c.waiting
+            || self.inner.pool.pending() > 0
+            || c.last_interaction.is_some_and(|t| now.duration_since(t) <= INTERACTION_HOLD)
     }
 
     /// The last frame [`Self::tick`] rendered, read back as RGBA8 (blocks on the device).
     pub fn read_frame_rgba(&self) -> Option<(Vec<u8>, [u32; 2])> {
         let gpu = self.inner.gpu.as_ref()?;
-        let core = lock(&self.inner.core);
-        let t = core.target.as_ref()?;
+        let t = self.core.target.as_ref()?;
         Some((t.read_rgba(gpu), t.size))
     }
 
@@ -754,9 +709,8 @@ impl Engine {
     /// its size, and the number of frames presented so far. The texture is replaced when
     /// the viewport changes.
     pub fn frame_texture(&self) -> Option<(wgpu::Texture, [u32; 2], u64)> {
-        let core = lock(&self.inner.core);
-        let t = core.target.as_ref()?;
-        Some((t.color.clone(), t.size, core.stats.presented))
+        let t = self.core.target.as_ref()?;
+        Some((t.color.clone(), t.size, self.core.stats.presented))
     }
 
     /// The store's LUTs (the GUI paints the same overlays as screenshots).
@@ -765,69 +719,83 @@ impl Engine {
     }
 
     /// The plan [`Self::tick`] used last.
-    pub fn current_plan(&self) -> Option<Plan> {
-        lock(&self.inner.core).plan.clone()
+    pub fn current_plan(&self) -> Option<&Plan> {
+        self.core.plan.as_ref()
     }
 
     /// Keys held decoded in RAM (current frame, decode-ahead ring, pending screenshot).
     pub fn resident_keys(&self) -> Vec<DataKey> {
-        lock(&self.inner.core).cache.keys().copied().collect()
+        self.core.cache.keys().copied().collect()
     }
 
     /// Bytes held decoded in RAM.
     pub fn resident_bytes(&self) -> u64 {
-        lock(&self.inner.core).cache.values().map(|d| d.bytes).sum()
+        self.core.cache.values().map(|d| d.bytes).sum()
     }
 
     /// Worker pool counters; `discarded` results (finished after they became stale) as the
     /// second value.
     pub fn pool_counters(&self) -> (PoolCounters, u64) {
-        (self.inner.pool.counters(), lock(&self.inner.core).discarded)
+        (self.inner.pool.counters(), self.core.discarded)
     }
 
-    /// Renders the current state at `width`×`height` with the overlays its layers turn
-    /// on, once its planes are resident at the levels selected for that size (waits up to
-    /// `timeout`; decodes happen on the workers). RGBA8 rows, top first.
+    /// Renders `state` at `width`×`height` with the overlays its layers turn on, once its
+    /// planes are resident at the levels selected for that size (waits up to `timeout`;
+    /// decodes happen on the workers). No tick: playback and the tick's plan are untouched.
+    /// RGBA8 rows, top first.
     pub fn screenshot_rgba(
-        &self,
+        &mut self,
+        state: &ViewState,
         width: u32,
         height: u32,
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
-        self.inner.screenshot([width, height], true, timeout)
+        self.inner.screenshot(&mut self.core, state, [width, height], true, timeout)
     }
 
     /// [`Self::screenshot_rgba`], with overlays or the scene only.
     pub fn screenshot_rgba_with(
-        &self,
+        &mut self,
+        state: &ViewState,
         width: u32,
         height: u32,
         overlays: bool,
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
-        self.inner.screenshot([width, height], overlays, timeout)
+        self.inner.screenshot(&mut self.core, state, [width, height], overlays, timeout)
     }
 
     /// What the last screenshot drew (state, clips, textures), for redrawing it directly.
-    pub fn last_screenshot_draw(&self) -> Option<DrawRecord> {
-        lock(&self.inner.core).last_record.clone()
+    pub fn last_screenshot_draw(&self) -> Option<&DrawRecord> {
+        self.core.last_record.as_ref()
     }
 
-    /// Stops the driver thread and the decode workers.
+    /// Stops and joins the decode workers (dropping the engine only signals them).
     pub fn shutdown(&self) {
-        self.inner.shutdown.store(true, Ordering::Relaxed);
-        if let Some(h) = lock(&self.inner.driver).take()
-            && h.thread().id() != std::thread::current().id()
-        {
-            let _ = h.join();
-        }
         self.inner.pool.shutdown();
     }
-}
 
-impl Drop for Engine {
-    fn drop(&mut self) {
-        self.inner.shutdown.store(true, Ordering::Relaxed);
+    /// The last presented frame's statistics and what is held.
+    pub fn stats(&self) -> Stats {
+        let core = &self.core;
+        Stats {
+            frame: core.stats.clone(),
+            ram_bytes: core.cache.values().map(|d| d.bytes).sum(),
+            vram_bytes: core.gpu_tex.values().map(GpuTex::bytes).sum(),
+            pending_decodes: self.inner.pool.pending() as u32,
+            data_limited: core.data_limited,
+            ready: core.ready,
+        }
+    }
+
+    /// The open store, as the session sees it.
+    pub fn scene(&self) -> &SceneInfo {
+        &self.inner.scene
+    }
+
+    /// [`Self::scene`], shared (the GUI keeps it while it edits the state).
+    pub fn shared_scene(&self) -> Arc<SceneInfo> {
+        self.inner.scene.clone()
     }
 }
 
@@ -881,51 +849,6 @@ pub struct PlaneLevel {
     pub level: u8,
     /// Level drawn (`None`: sampled from the coarsest volume).
     pub shown: Option<u8>,
-}
-
-/// The session host as the GUI sees it.
-impl Engine {
-    /// Edits the state and playback in place (under their lock, so playback steps are not
-    /// lost), then clamps them. Returns `f`'s result and the clamp notes.
-    pub fn update<R>(
-        &self,
-        f: impl FnOnce(&mut ViewState, &mut Playback) -> R,
-    ) -> (R, Vec<String>) {
-        let mut s = lock(&self.inner.session);
-        let (state, pb) = &mut *s;
-        let r = f(state, pb);
-        let mut notes = state.clamp(&self.inner.scene);
-        notes.extend(pb.clamp());
-        (r, notes)
-    }
-
-    /// A copy of the current state.
-    pub fn state(&self) -> ViewState {
-        lock(&self.inner.session).0.clone()
-    }
-
-    /// The current playback.
-    pub fn playback(&self) -> Playback {
-        lock(&self.inner.session).1
-    }
-
-    /// The last presented frame's statistics and what is held.
-    pub fn stats(&self) -> Stats {
-        let core = lock(&self.inner.core);
-        Stats {
-            frame: core.stats.clone(),
-            ram_bytes: core.cache.values().map(|d| d.bytes).sum(),
-            vram_bytes: core.gpu_tex.values().map(GpuTex::bytes).sum(),
-            pending_decodes: self.inner.pool.pending() as u32,
-            data_limited: core.data_limited,
-            ready: core.ready,
-        }
-    }
-
-    /// The open store, as the session sees it.
-    pub fn scene(&self) -> &SceneInfo {
-        &self.inner.scene
-    }
 }
 
 #[cfg(test)]

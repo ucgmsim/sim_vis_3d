@@ -7,7 +7,7 @@
 //!
 //! Phases: store open (libhdf5 + attributes, chunk tables, rupture, relief, context,
 //! calibration), GPU device, engine start (renderer pipelines, workers), first complete
-//! frame (its decode / upload / render ms from `Engine::stats`). Then: steady playback
+//! frame (its decode / upload / render ms from `Engine::stats`; this thread ticks). Then: steady playback
 //! (speed 8, looping) of the default view and of a close-up, 30 random scrubs, 10 cut
 //! drags of one layer, resident memory (VmRSS, VmHWM) and GPU memory (`nvidia-smi`).
 
@@ -24,22 +24,44 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
 
-/// Edits the engine's state (as the GUI does).
-fn edit(e: &Engine, f: impl FnOnce(&svs_core::SceneInfo, &mut ViewState)) {
-    e.update(|s, _| f(e.scene(), s));
+/// The engine with the state and playback it is ticked with (as the GUI holds them).
+struct Session {
+    engine: Engine,
+    state: ViewState,
+    playback: Playback,
 }
 
-/// Edits the engine's playback (and state).
-fn edit_play(e: &Engine, f: impl FnOnce(&svs_core::SceneInfo, &mut ViewState, &mut Playback)) {
-    e.update(|s, p| f(e.scene(), s, p));
+impl Session {
+    fn tick(&mut self) {
+        let (s, p) = (&mut self.state, &mut self.playback);
+        self.engine.tick(s, p, SIZE, Instant::now());
+    }
+    fn stats(&self) -> svs_engine::Stats {
+        self.engine.stats()
+    }
+    fn scene(&self) -> &svs_core::SceneInfo {
+        self.engine.scene()
+    }
+}
+
+/// Edits the state (as the GUI does, then clamped).
+fn edit(e: &mut Session, f: impl FnOnce(&svs_core::SceneInfo, &mut ViewState)) {
+    edit_play(e, |sc, s, _| f(sc, s));
+}
+
+/// Edits the playback (and state).
+fn edit_play(e: &mut Session, f: impl FnOnce(&svs_core::SceneInfo, &mut ViewState, &mut Playback)) {
+    f(e.engine.scene(), &mut e.state, &mut e.playback);
+    e.state.clamp(e.engine.scene());
+    e.playback.clamp();
 }
 
 /// Ticks until the current state is ready (presented complete) and a complete frame of
 /// `frame` (if given) has been presented; returns ms. Panics after 120 s.
-fn until_complete(e: &Engine, frame: Option<u32>) -> f64 {
+fn until_complete(e: &mut Session, frame: Option<u32>) -> f64 {
     let t0 = Instant::now();
     loop {
-        e.tick(Instant::now());
+        e.tick();
         let st = e.stats();
         let fs = &st.frame;
         if st.ready && fs.complete && frame.is_none_or(|f| fs.frame == f) {
@@ -53,11 +75,11 @@ fn until_complete(e: &Engine, frame: Option<u32>) -> f64 {
 /// Ticks until a frame of the current state (and `frame`, if given) has been presented,
 /// complete or not (coarse first); returns ms. Only this thread ticks, so any frame
 /// presented after the call is of the state edited before it.
-fn until_shown(e: &Engine, frame: Option<u32>) -> f64 {
+fn until_shown(e: &mut Session, frame: Option<u32>) -> f64 {
     let t0 = Instant::now();
     let p0 = e.stats().frame.presented;
     loop {
-        e.tick(Instant::now());
+        e.tick();
         let fs = e.stats().frame.clone();
         if fs.presented > p0 && frame.is_none_or(|f| fs.frame == f) {
             return ms(t0);
@@ -95,7 +117,7 @@ fn percentile(v: &mut [f64], p: f64) -> f64 {
 }
 
 /// Plays for `secs` and summarises the presented frames.
-fn playback(e: &Engine, store: &Hdf5Store, secs: f64) -> Value {
+fn playback(e: &mut Session, store: &Hdf5Store, secs: f64) -> Value {
     edit_play(e, |_, _, p| {
         p.looping = true;
         p.speed = 8.0;
@@ -112,7 +134,7 @@ fn playback(e: &Engine, store: &Hdf5Store, secs: f64) -> Value {
     let mut last_frame = e.stats().frame.frame;
     let mut advanced = 0u64;
     while t0.elapsed().as_secs_f64() < secs {
-        e.tick(Instant::now());
+        e.tick();
         let st = e.stats();
         let fs = &st.frame;
         if fs.presented != last {
@@ -170,19 +192,17 @@ fn main() {
 
     let t = Instant::now();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let options = EngineOptions {
-        budgets: Budgets { decode_threads: threads },
-        viewport: SIZE,
-        auto_tick: None,
-        ..EngineOptions::default()
-    };
+    let options =
+        EngineOptions { budgets: Budgets { decode_threads: threads }, ..EngineOptions::default() };
     let dyn_store: Arc<dyn SceneStore> = store.clone();
-    let e = Engine::start(dyn_store, Some(gpu), options).expect("engine");
+    let engine = Engine::start(dyn_store, Some(gpu), options).expect("engine");
+    let state = ViewState::initial(engine.scene());
+    let mut e = Session { engine, state, playback: Playback::default() };
     let engine_ms = ms(t);
-    let st = e.start_timings();
+    let st = e.engine.start_timings();
 
-    let first_shown_ms = until_shown(&e, None);
-    let first_ms = first_shown_ms + until_complete(&e, None);
+    let first_shown_ms = until_shown(&mut e, None);
+    let first_ms = first_shown_ms + until_complete(&mut e, None);
     let fs = e.stats().frame.clone();
     let first = json!({
         "decode_ms": fs.decode_ms, "upload_ms": fs.upload_ms, "render_ms": fs.render_ms,
@@ -193,7 +213,7 @@ fn main() {
     let rss_first_mb = status_kb("VmRSS:") as f64 / 1024.0;
 
     let nt = e.scene().frame_times_s.len() as u32;
-    let default_play = playback(&e, &store, secs);
+    let default_play = playback(&mut e, &store, secs);
 
     // Scrub: 30 random jumps.
     let mut seed = 0x9e37_79b9_u64;
@@ -202,10 +222,10 @@ fn main() {
         .map(|_| {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let f = ((seed >> 33) % u64::from(nt)) as u32;
-            edit(&e, |sc, s| s.set_frame(sc, f));
-            let shown = until_shown(&e, Some(f));
+            edit(&mut e, |sc, s| s.set_frame(sc, f));
+            let shown = until_shown(&mut e, Some(f));
             scrub_shown.push(shown);
-            shown + until_complete(&e, Some(f))
+            shown + until_complete(&mut e, Some(f))
         })
         .collect();
     let scrub_shown_med = percentile(&mut scrub_shown, 0.5);
@@ -215,33 +235,33 @@ fn main() {
     // Drag: the east-west low cut inwards one layer at a time.
     let mut drag: Vec<f64> = (0..10)
         .map(|_| {
-            edit(&e, |sc, s| {
+            edit(&mut e, |sc, s| {
                 let lo = s.cut_indices(sc)[0][0];
                 s.set_cut_index(sc, Axis::X, CutSide::Lo, lo + 1);
             });
-            until_complete(&e, None)
+            until_complete(&mut e, None)
         })
         .collect();
     let drag_med = percentile(&mut drag, 0.5);
     let drag_max = percentile(&mut drag, 1.0);
-    edit(&e, |_, s| s.reset_cuts());
+    edit(&mut e, |_, s| s.reset_cuts());
 
     // Close-up: 8 km away, looking at the domain centre at the surface.
     let g = e.scene().grid;
     let c = g.node_world_km(g.shape.map(|n| n / 2));
-    edit(&e, |_, s| {
+    edit(&mut e, |_, s| {
         s.camera.target_km = [c.x, c.y, 0.0];
         s.camera.distance_km = 8.0;
     });
-    let close_first_ms = until_complete(&e, None);
-    let close_play = playback(&e, &store, secs);
+    let close_first_ms = until_complete(&mut e, None);
+    let close_play = playback(&mut e, &store, secs);
 
     // Pan while zoomed in (paused): 20 steps of 1 km east, each until complete.
     store.reset_io_stats();
     let mut pan: Vec<f64> = (1..=20)
         .map(|n| {
-            edit(&e, |_, s| s.camera.target_km = [c.x + f64::from(n), c.y, 0.0]);
-            until_complete(&e, None)
+            edit(&mut e, |_, s| s.camera.target_km = [c.x + f64::from(n), c.y, 0.0]);
+            until_complete(&mut e, None)
         })
         .collect();
     let pan_io = store.io_stats();
@@ -250,33 +270,35 @@ fn main() {
 
     // Zoom in from the whole domain to a 3 km close-up: first shown (coarse) and
     // the selected levels shown (complete).
-    edit(&e, |sc, s| s.set_view(sc, svs_session::ViewPreset::Default));
-    until_complete(&e, None);
-    edit(&e, |_, s| {
+    edit(&mut e, |sc, s| s.set_view(sc, svs_session::ViewPreset::Default));
+    until_complete(&mut e, None);
+    edit(&mut e, |_, s| {
         s.camera.target_km = [c.x, c.y, 0.0];
         s.camera.distance_km = 3.0;
     });
-    let zoom_shown_ms = until_shown(&e, None);
-    let zoom_in_ms = zoom_shown_ms + until_complete(&e, None);
+    let zoom_shown_ms = until_shown(&mut e, None);
+    let zoom_in_ms = zoom_shown_ms + until_complete(&mut e, None);
 
     // Crops while panning a 3 km close-up looking straight down (23 steps of 6 km, west to
     // east across the centre): every frame presented on the way (coarse first, strips on
     // the coarse volume around a resident crop) has exactly the background pixels of the
     // step's complete frame, i.e. no blank strips.
     let bg = svs_render::BACKGROUND_RGB;
-    let blank = |e: &Engine| {
-        e.read_frame_rgba().map_or(0, |(px, _)| px.chunks(4).filter(|p| p[..3] == bg).count())
+    let blank = |e: &Session| {
+        e.engine
+            .read_frame_rgba()
+            .map_or(0, |(px, _)| px.chunks(4).filter(|p| p[..3] == bg).count())
     };
     let (mut crop_frames, mut crop_blank_diff) = (0usize, 0usize);
     let mut crops_seen = std::collections::HashSet::new();
     for n in -11..=11 {
-        edit(&e, |_, s| {
+        edit(&mut e, |_, s| {
             s.camera.target_km = [c.x + 6.0 * f64::from(n), c.y, 0.0];
             s.camera.pitch_deg = 90.0;
         });
         let (t0, mut last, mut shown) = (Instant::now(), e.stats().frame.presented, vec![]);
         loop {
-            e.tick(Instant::now());
+            e.tick();
             let st = e.stats();
             let fs = &st.frame;
             if fs.presented != last {
@@ -289,7 +311,7 @@ fn main() {
             assert!(t0.elapsed() < Duration::from_secs(120), "timed out");
             std::thread::sleep(Duration::from_micros(500));
         }
-        for p in e.current_plan().map_or(vec![], |p| p.pieces) {
+        for p in e.engine.current_plan().map_or(vec![], |p| p.pieces.clone()) {
             if let Some(Source::Surface { crop: Some(c) } | Source::Plane { crop: Some(c), .. }) =
                 p.request.map(|k| k.source)
             {
@@ -340,8 +362,8 @@ fn main() {
         "rss_anon_end_mb": status_kb("RssAnon:") as f64 / 1024.0,
         "rss_file_end_mb": status_kb("RssFile:") as f64 / 1024.0,
         "gpu_mib": gpu_mib(),
-        "resident_bytes": e.resident_bytes(),
+        "resident_bytes": e.engine.resident_bytes(),
     });
     println!("{}", serde_json::to_string_pretty(&out).expect("json"));
-    e.shutdown();
+    e.engine.shutdown();
 }
