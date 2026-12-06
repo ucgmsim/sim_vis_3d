@@ -421,63 +421,86 @@ pub struct RendererTimings {
     pub rupture_ms: f64,
 }
 
-fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
+fn buffer_binding(ty: wgpu::BufferBindingType) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }
+}
+
+/// A float texture binding (`filterable: false`: an R32Float 2D texture read with
+/// `textureLoad`, the elevation and layer profile).
+fn texture_binding(dim: wgpu::TextureViewDimension, filterable: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable },
+        view_dimension: dim,
+        multisampled: false,
     }
 }
 
-fn texture_entry(
-    binding: u32,
-    visibility: wgpu::ShaderStages,
-    dim: wgpu::TextureViewDimension,
-) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: dim,
-            multisampled: false,
-        },
-        count: None,
-    }
+/// A bind group layout whose entry n is binding n.
+fn bind_layout(
+    device: &wgpu::Device,
+    label: &str,
+    entries: &[(wgpu::ShaderStages, wgpu::BindingType)],
+) -> wgpu::BindGroupLayout {
+    let entries: Vec<_> = (entries.iter().enumerate())
+        .map(|(n, &(visibility, ty))| wgpu::BindGroupLayoutEntry {
+            binding: n as u32,
+            visibility,
+            ty,
+            count: None,
+        })
+        .collect();
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &entries,
+    })
 }
 
-/// An R32Float 2D texture read with `textureLoad` (elevation, layer profile).
-fn unfilterable_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    }
+/// A bind group whose resource n is binding n.
+fn bind_group<'a>(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    resources: impl IntoIterator<Item = wgpu::BindingResource<'a>>,
+) -> wgpu::BindGroup {
+    let entries: Vec<_> = (resources.into_iter().enumerate())
+        .map(|(n, resource)| wgpu::BindGroupEntry { binding: n as u32, resource })
+        .collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &entries,
+    })
 }
 
-fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::VERTEX,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
+fn buffer(
+    device: &wgpu::Device,
+    label: &str,
+    contents: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents,
+        usage,
+    })
 }
 
+/// A vertex buffer of `data` and its length; `None` when empty.
+fn vertex_buffer<T: Pod>(
+    device: &wgpu::Device,
+    label: &str,
+    data: &[T],
+) -> Option<(wgpu::Buffer, u32)> {
+    let usage = wgpu::BufferUsages::VERTEX;
+    (!data.is_empty())
+        .then(|| (buffer(device, label, bytemuck::cast_slice(data), usage), data.len() as u32))
+}
+
+fn texture_view(t: &wgpu::Texture) -> wgpu::TextureView {
+    t.create_view(&Default::default())
+}
+
+#[derive(Clone, Copy)]
 struct PipelineSpec<'a> {
     label: &'a str,
     source: &'a str,
@@ -540,16 +563,6 @@ fn pipeline(device: &wgpu::Device, spec: PipelineSpec) -> wgpu::RenderPipeline {
     })
 }
 
-/// One slice (or the surface) ready to draw.
-struct SliceDraw {
-    uniform: SliceU,
-    texture: Option<wgpu::Texture>,
-    /// The other piece.s texture at a slab bottom (see `SliceU::blend`).
-    blend_texture: Option<wgpu::Texture>,
-    /// Mesh cells (1 × 1 without relief).
-    cells: u32,
-}
-
 impl Renderer {
     /// Builds pipelines and uploads the static scene (LUTs, rupture, markers).
     pub fn new(gpu: &GpuContext, scene: &SceneInfo) -> Self {
@@ -559,38 +572,52 @@ impl Renderer {
         use wgpu::ShaderStages as S;
         use wgpu::TextureViewDimension as D;
         let vf = S::VERTEX | S::FRAGMENT;
-        let group0_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("svs group 0"),
-            entries: &[
-                uniform_entry(0, vf),
-                uniform_entry(1, vf),
-                texture_entry(2, vf, D::D2),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: vf,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                texture_entry(4, vf, D::D3),
-                texture_entry(5, vf, D::D3),
+        let uniform = buffer_binding(wgpu::BufferBindingType::Uniform);
+        let storage = buffer_binding(wgpu::BufferBindingType::Storage { read_only: true });
+        let group0_layout = bind_layout(
+            device,
+            "svs group 0",
+            &[
+                (vf, uniform),
+                (vf, uniform),
+                (vf, texture_binding(D::D2, true)),
+                (vf, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                (vf, texture_binding(D::D3, true)),
+                (vf, texture_binding(D::D3, true)),
             ],
-        });
-        let slice_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("svs slice"),
-            entries: &[
-                uniform_entry(0, vf),
-                texture_entry(1, S::FRAGMENT, D::D3),
-                unfilterable_entry(2, vf),
-                unfilterable_entry(3, vf),
-                texture_entry(4, S::FRAGMENT, D::D3),
+        );
+        let slice_layout = bind_layout(
+            device,
+            "svs slice",
+            &[
+                (vf, uniform),
+                (S::FRAGMENT, texture_binding(D::D3, true)),
+                (vf, texture_binding(D::D2, false)),
+                (vf, texture_binding(D::D2, false)),
+                (S::FRAGMENT, texture_binding(D::D3, true)),
             ],
-        });
-        let rupture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("svs rupture"),
-            entries: &[uniform_entry(0, S::VERTEX), storage_entry(1), storage_entry(2)],
-        });
+        );
+        let rupture_layout = bind_layout(
+            device,
+            "svs rupture",
+            &[(S::VERTEX, uniform), (S::VERTEX, storage), (S::VERTEX, storage)],
+        );
 
-        let less = wgpu::CompareFunction::Less;
+        let less_equal = wgpu::CompareFunction::LessEqual;
+        let group0 = [Some(&group0_layout)];
+        let base = PipelineSpec {
+            label: "",
+            source: "",
+            vs: "",
+            fs: "",
+            layouts: &group0,
+            buffers: &[],
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            depth_write: true,
+            depth_compare: wgpu::CompareFunction::Less,
+            bias: Default::default(),
+            blend: None,
+        };
         let slice_pipeline = pipeline(
             device,
             PipelineSpec {
@@ -599,12 +626,7 @@ impl Renderer {
                 vs: "vs_slice",
                 fs: "fs_slice",
                 layouts: &[Some(&group0_layout), Some(&slice_layout)],
-                buffers: &[],
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                depth_write: true,
-                depth_compare: less,
-                bias: Default::default(),
-                blend: None,
+                ..base
             },
         );
         let rupture_pipeline = pipeline(
@@ -620,11 +642,8 @@ impl Renderer {
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![0 => Float32x3],
                 })],
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                depth_write: true,
-                depth_compare: less,
                 bias: RUPTURE_DEPTH_BIAS,
-                blend: None,
+                ..base
             },
         );
         let line_pipeline = pipeline(
@@ -634,49 +653,44 @@ impl Renderer {
                 source: LINES_WGSL,
                 vs: "vs_line",
                 fs: "fs_line",
-                layouts: &[Some(&group0_layout)],
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<LineVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
                 })],
                 topology: wgpu::PrimitiveTopology::LineList,
-                depth_write: true,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                bias: Default::default(),
-                blend: None,
+                depth_compare: less_equal,
+                ..base
             },
         );
         // Markers are depth-tested; the occluded style draws where hidden.
-        let marker_layout = wgpu::VertexBufferLayout {
+        let marker_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<MarkerInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![
                 0 => Float32x3, 1 => Unorm8x4, 2 => Float32, 3 => Uint32
             ],
+        })];
+        let marker = PipelineSpec {
+            label: "svs markers",
+            source: MARKERS_WGSL,
+            vs: "vs_marker",
+            fs: "fs_marker",
+            buffers: &marker_buffers,
+            depth_write: false,
+            depth_compare: less_equal,
+            ..base
         };
-        let marker_pipe = |label: &str, fs: &str, depth_compare| {
-            pipeline(
-                device,
-                PipelineSpec {
-                    label,
-                    source: MARKERS_WGSL,
-                    vs: "vs_marker",
-                    fs,
-                    layouts: &[Some(&group0_layout)],
-                    buffers: &[Some(marker_layout.clone())],
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    depth_write: false,
-                    depth_compare,
-                    bias: Default::default(),
-                    blend: None,
-                },
-            )
-        };
-        let marker_pipeline =
-            marker_pipe("svs markers", "fs_marker", wgpu::CompareFunction::LessEqual);
-        let marker_behind_pipeline =
-            marker_pipe("svs markers behind", "fs_marker_behind", wgpu::CompareFunction::Greater);
+        let marker_pipeline = pipeline(device, marker);
+        let marker_behind_pipeline = pipeline(
+            device,
+            PipelineSpec {
+                label: "svs markers behind",
+                fs: "fs_marker_behind",
+                depth_compare: wgpu::CompareFunction::Greater,
+                ..marker
+            },
+        );
 
         // Context lines (alpha-blended, depth-tested, no depth write).
         let wide_pipeline = pipeline(
@@ -686,7 +700,6 @@ impl Renderer {
                 source: WIDE_LINES_WGSL,
                 vs: "vs_wide",
                 fs: "fs_wide",
-                layouts: &[Some(&group0_layout)],
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<WideSegment>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
@@ -694,11 +707,10 @@ impl Renderer {
                         0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Float32
                     ],
                 })],
-                topology: wgpu::PrimitiveTopology::TriangleList,
                 depth_write: false,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                bias: Default::default(),
+                depth_compare: less_equal,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                ..base
             },
         );
 
@@ -784,14 +796,8 @@ impl Renderer {
                 if nc == 0 || nr == 0 || seg.slip_m.len() < nr * nc {
                     continue;
                 }
-                let init = |label, contents: &[u8], usage| {
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents,
-                        usage,
-                    })
-                };
                 use wgpu::BufferUsages as B;
+                let init = |label, contents: &[u8], usage| buffer(device, label, contents, usage);
                 segments.push(SegmentGpu {
                     vertices: init(
                         "rupture vertices",
@@ -817,22 +823,13 @@ impl Renderer {
                 for w in ic.offsets.windows(2) {
                     let (a, b) = (w[0] as usize, (w[1] as usize).min(ic.polylines.len()));
                     let line = lift(&ic.polylines[a.min(b)..b]);
-                    for pair in line.windows(2) {
-                        for p in pair {
-                            iso.push(LineVertex { pos: *p, colour: rgba(ISOCHRONE_RGB) });
-                        }
+                    for p in line.windows(2).flatten() {
+                        iso.push(LineVertex { pos: *p, colour: rgba(ISOCHRONE_RGB) });
                     }
                 }
             }
         }
-        let isochrones = (!iso.is_empty()).then(|| {
-            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("isochrones"),
-                contents: bytemuck::cast_slice(&iso),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            (buf, iso.len() as u32)
-        });
+        let isochrones = vertex_buffer(device, "isochrones", &iso);
 
         Renderer {
             scene: scene.clone(),
@@ -846,8 +843,8 @@ impl Renderer {
             marker_behind_pipeline,
             wide_pipeline,
             sampler,
-            lut_view: lut.create_view(&Default::default()),
-            dummy_view: dummy.create_view(&Default::default()),
+            lut_view: texture_view(&lut),
+            dummy_view: texture_view(&dummy),
             segments,
             slip_t0_dt,
             slip_max_m,
@@ -857,16 +854,6 @@ impl Renderer {
             dummy_r32: topo::dummy_r32(gpu),
             build_timings: RendererTimings { rupture_ms: t_lap.lap(), ..build_timings },
         }
-    }
-
-    fn level_factors(&self, level: u8) -> [u32; 3] {
-        self.scene.levels.get(usize::from(level)).map_or([1u32 << level.min(31); 3], |l| l.factors)
-    }
-
-    /// The node grid of surface level `level`: the volume level's factors with fk = 1.
-    pub(crate) fn surface_level_grid(&self, level: u8) -> NodeGrid {
-        let [fi, fj, _] = self.level_factors(level);
-        self.scene.grid.level_grid([fi, fj, 1])
     }
 
     /// The display uniform with statics `(texture, level, decode)` on grid `grid`.
@@ -917,19 +904,6 @@ impl Renderer {
     /// The level grid of grid `grid` at `level` in the flat scene space.
     pub(crate) fn flat_level_grid(&self, grid: u8, level: u8) -> NodeGrid {
         self.scene.grids[usize::from(grid)].flat_level(&self.scene.grid, level)
-    }
-
-    /// Turn a draw into a displaced height-field mesh (no-op without relief).
-    fn topo_mesh(&self, d: &mut SliceDraw, quad: &geom::Quad, normal: Axis, shade: f32) {
-        let Some(t) = &self.topo else { return };
-        let m = t.mesh(quad, normal, shade);
-        let u = &mut d.uniform;
-        u.mesh = [m.segments[0], m.segments[1], m.flags, 0];
-        u.lat_axes = m.axes;
-        u.lat_ab = m.ab;
-        u.lat_fixed = [m.fixed, 0.0, 0.0, 0.0];
-        u.topo = t.rows(shade);
-        d.cells = m.segments[0] * m.segments[1];
     }
 
     /// A line from `a` to `b` (world km, flat) as drawn: subdivided on the mesh
@@ -992,43 +966,80 @@ impl Renderer {
         ContextDrawLists { lines, places }
     }
 
-    fn slice_draw(
+    /// The slice-pass bind group of a resolved piece and its vertex count: its texture,
+    /// slab blend partner and, with relief, a displaced height-field mesh.
+    fn piece_group<'t>(
         &self,
-        quad: &geom::Quad,
-        clip: ([f32; 4], [f32; 4]),
-        source: Option<([[f64; 4]; 3], Companding, wgpu::Texture)>,
-        layer_surface: [u32; 2],
-        opacity: f32,
-    ) -> SliceDraw {
-        let (src, q, texture) = match source {
-            Some((m, c, t)) => {
-                let [a, b, max_code, _] = c.shader_params();
-                (rows_f32(m), [a, b, max_code, 1.0], Some(t))
-            }
-            None => ([[0.0; 4]; 3], [0.0; 4], None),
+        device: &wgpu::Device,
+        p: &DrawPiece,
+        shade: f32,
+        textures: &dyn Fn(&DataKey) -> Option<&'t GpuTex>,
+    ) -> (wgpu::BindGroup, u32) {
+        let source = |k: &DataKey| textures(k).and_then(|t| self.wave_source(t));
+        let decode = |c: Companding| {
+            let [a, b, max_code, _] = c.shader_params();
+            [a, b, max_code, 1.0]
         };
-        SliceDraw {
-            uniform: SliceU {
-                origin_km: v4(quad.corner),
-                axis_x_km: v4(quad.edge_x),
-                axis_y_km: v4(quad.edge_y),
-                clip_lo: clip.0,
-                clip_hi: clip.1,
-                src,
-                q,
-                flags: [layer_surface[0], layer_surface[1], u32::from(texture.is_some()), 0],
-                extra: [opacity, 0.0, 0.0, 0.0],
-                mesh: [0; 4],
-                lat_axes: [0; 4],
-                lat_ab: [0.0; 4],
-                lat_fixed: [0.0; 4],
-                topo: [[0.0; 4]; 4],
-                blend: [[0.0; 4]; 5],
-            },
-            texture,
-            blend_texture: None,
-            cells: 1,
+        let (layer, opacity) = match (p.surface, p.layer) {
+            (true, _) | (false, SliceLayer::Wave) => (0u32, 0.0f32),
+            (false, SliceLayer::Vs) => (1, 0.0),
+            (false, SliceLayer::WaveOverVs { wave_opacity }) => (2, wave_opacity),
+            (false, SliceLayer::Relief) => (3, 0.0),
+        };
+        let src = p.tex.as_ref().and_then(source);
+        let mut u = SliceU {
+            origin_km: v4(p.quad.corner),
+            axis_x_km: v4(p.quad.edge_x),
+            axis_y_km: v4(p.quad.edge_y),
+            clip_lo: [-1e30, -1e30, -1e30, 0.0],
+            clip_hi: [1e30, 1e30, 1e30, 0.0],
+            flags: [layer, u32::from(p.surface), u32::from(src.is_some()), 0],
+            extra: [opacity, 0.0, 0.0, 0.0],
+            ..Zeroable::zeroed()
+        };
+        if let Some((m, c, _)) = &src {
+            (u.src, u.q) = (rows_f32(*m), decode(*c));
         }
+        let mut blend_texture = None;
+        if let Some((k, zz, primary_l0)) = &p.blend
+            && let Some((m, c, t)) = source(k)
+        {
+            let r = rows_f32(m);
+            let l0 = if *primary_l0 { 1.0 } else { 0.0 };
+            u.blend = [r[0], r[1], r[2], decode(c), [zz[0] as f32, zz[1] as f32, 1.0, l0]];
+            blend_texture = Some(t);
+        }
+        let mut cells = 1;
+        if let Some(t) = &self.topo {
+            let m = t.mesh(&p.quad, p.axis, shade);
+            u.mesh = [m.segments[0], m.segments[1], m.flags, 0];
+            u.lat_axes = m.axes;
+            u.lat_ab = m.ab;
+            u.lat_fixed = [m.fixed, 0.0, 0.0, 0.0];
+            u.topo = t.rows(shade);
+            cells = m.segments[0] * m.segments[1];
+        }
+        let buf = buffer(device, "svs slice", bytemuck::bytes_of(&u), wgpu::BufferUsages::UNIFORM);
+        let tex = src.map(|s| texture_view(&s.2));
+        let blend = blend_texture.map(|t| texture_view(&t));
+        let (elevation, profile) = self
+            .topo
+            .as_ref()
+            .map_or((&self.dummy_r32, &self.dummy_r32), |t| (&t.elevation, &t.profile));
+        use wgpu::BindingResource::TextureView as T;
+        let group = bind_group(
+            device,
+            "svs slice",
+            &self.slice_layout,
+            [
+                buf.as_entire_binding(),
+                T(tex.as_ref().unwrap_or(&self.dummy_view)),
+                T(elevation),
+                T(profile),
+                T(blend.as_ref().unwrap_or(&self.dummy_view)),
+            ],
+        );
+        (group, 6 * cells)
     }
 
     /// Draws the scene (passes 1–7) into `target`: the resolved pieces in order, each
@@ -1059,62 +1070,39 @@ impl Renderer {
                 LINE_DEPTH_PULL,
             ],
         };
-        let uniform = |label, bytes: &[u8]| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        };
+        let uniform =
+            |label, bytes: &[u8]| buffer(device, label, bytes, wgpu::BufferUsages::UNIFORM);
         let frame_buf = uniform("svs frame", bytemuck::bytes_of(&frame_u));
         let static_of = |k: Option<DataKey>| match k.and_then(|k| textures(&k)) {
             Some(GpuTex::Static { texture, level, decode }) => Some((texture, *level, *decode)),
             _ => None,
         };
+        use wgpu::BindingResource::TextureView as T;
         // Group 0 of one statics choice: the frame, its display uniform (its statics'
         // affines on its grid) and its static textures.
         let make_group0 = |s: &GroupStatics| {
             let (peak, vs) = (static_of(s.peak), static_of(s.vs));
-            let display_u = &self.display_uniform_of(state, peak, vs, s.grid);
-            let display_buf = uniform("svs display", bytemuck::bytes_of(display_u));
-            let tex_view = |t: Option<(&wgpu::Texture, u8, [f32; 4])>| {
-                t.map(|t| t.0.create_view(&Default::default()))
-            };
-            let (peak_v, vs_v) = (tex_view(peak), tex_view(vs));
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("svs group 0"),
-                layout: &self.group0_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: display_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.lut_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(
-                            peak_v.as_ref().unwrap_or(&self.dummy_view),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(
-                            vs_v.as_ref().unwrap_or(&self.dummy_view),
-                        ),
-                    },
+            let display_u = self.display_uniform_of(state, peak, vs, s.grid);
+            let display_buf = uniform("svs display", bytemuck::bytes_of(&display_u));
+            let (peak_v, vs_v) = (peak.map(|t| texture_view(t.0)), vs.map(|t| texture_view(t.0)));
+            bind_group(
+                device,
+                "svs group 0",
+                &self.group0_layout,
+                [
+                    frame_buf.as_entire_binding(),
+                    display_buf.as_entire_binding(),
+                    T(&self.lut_view),
+                    wgpu::BindingResource::Sampler(&self.sampler),
+                    T(peak_v.as_ref().unwrap_or(&self.dummy_view)),
+                    T(vs_v.as_ref().unwrap_or(&self.dummy_view)),
                 ],
-            })
+            )
         };
-        let group0 = make_group0(&list.base);
-        // One group per distinct statics choice of the pieces (the base's reused).
-        let mut groups: Vec<(GroupStatics, wgpu::BindGroup)> = Vec::new();
+        // One group per distinct statics choice of the pieces, the base's first.
+        let mut groups = vec![(list.base, make_group0(&list.base))];
         for p in &list.pieces {
-            if p.statics != list.base && !groups.iter().any(|g| g.0 == p.statics) {
+            if !groups.iter().any(|g| g.0 == p.statics) {
                 groups.push((p.statics, make_group0(&p.statics)));
             }
         }
@@ -1123,84 +1111,40 @@ impl Renderer {
         if let Some(t) = &self.topo {
             t.set_frame_step(camera, size);
         }
-        // Pieces.
-        let draws = self.piece_draws(state, &list.pieces, textures);
-        let mut slice_groups = Vec::with_capacity(draws.len());
         let mut lines: Vec<LineVertex> = Vec::new();
-        for (d, outline) in &draws {
-            let buf = uniform("svs slice", bytemuck::bytes_of(&d.uniform));
-            let view = d.texture.as_ref().map(|t| t.create_view(&Default::default()));
-            let blend_view = d.blend_texture.as_ref().map(|t| t.create_view(&Default::default()));
-            slice_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("svs slice"),
-                layout: &self.slice_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(
-                            view.as_ref().unwrap_or(&self.dummy_view),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.topo.as_ref().map_or(&self.dummy_r32, |t| &t.elevation),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.topo.as_ref().map_or(&self.dummy_r32, |t| &t.profile),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(
-                            blend_view.as_ref().unwrap_or(&self.dummy_view),
-                        ),
-                    },
-                ],
-            }));
-            // Slice outlines are always drawn (Layers has no switch for them).
-            for (k, p) in outline.iter().enumerate() {
-                let q = outline[(k + 1) % outline.len()];
-                for w in self.line_points(*p, q).windows(2) {
-                    for v in w {
-                        lines.push(LineVertex {
-                            pos: [v.x as f32, v.y as f32, v.z as f32],
-                            colour: rgba(OUTLINE_RGB),
-                        });
-                    }
-                }
+        // A line from `a` to `b` as drawn ([`Self::line_points`]).
+        let mut segment = |a: DVec3, b: DVec3, colour: [u8; 3]| {
+            for v in self.line_points(a, b).windows(2).flatten() {
+                lines.push(LineVertex { pos: v.as_vec3().to_array(), colour: rgba(colour) });
             }
-        }
-        if state.layers.domain_box {
-            // With block faces (clipped draws) the box is the cut block's box, the
-            // faces' clip, so outline and faces agree in extent at any exaggeration and no
-            // edge of the uncut domain floats in front of a cut face; otherwise the cell box.
-            let (lo, hi) = match view.block {
-                Some([a, b]) => (DVec3::from_array(a), DVec3::from_array(b)),
-                None => geom::cell_box_km(&self.scene.grid),
-            };
-            for e in geom::box_edges(lo, hi) {
-                // With relief the top edges follow the ground (the bottom stays flat).
-                for w in self.line_points(e[0], e[1]).windows(2) {
-                    for v in w {
-                        lines.push(LineVertex {
-                            pos: [v.x as f32, v.y as f32, v.z as f32],
-                            colour: rgba(BOX_RGB),
-                        });
+        };
+        let shade = state.display.relief_shading;
+        let pieces: Vec<_> = (list.pieces.iter())
+            .map(|p| {
+                // Slice outlines are always drawn (Layers has no switch for them).
+                if let Some(o) = p.outline {
+                    for k in 0..4 {
+                        segment(o[k], o[(k + 1) % 4], OUTLINE_RGB);
                     }
                 }
+                self.piece_group(device, p, shade, textures)
+            })
+            .collect();
+        // With block faces (clipped draws) the box is the cut block's box, the faces'
+        // clip, so outline and faces agree in extent at any exaggeration and no edge of
+        // the uncut domain floats in front of a cut face; otherwise the cell box.
+        let (lo, hi) = match view.block {
+            Some([a, b]) => (DVec3::from_array(a), DVec3::from_array(b)),
+            None => geom::cell_box_km(&self.scene.grid),
+        };
+        if state.layers.domain_box {
+            // With relief the top edges follow the ground (the bottom stays flat).
+            for e in geom::box_edges(lo, hi) {
+                segment(e[0], e[1], BOX_RGB);
             }
         }
         // Light outlines of each grid's depth range, so the stack is visible.
         if state.layers.grid_outlines && self.scene.multi_grid() {
-            let (lo, hi) = match view.block {
-                Some([a, b]) => (DVec3::from_array(a), DVec3::from_array(b)),
-                None => geom::cell_box_km(&self.scene.grid),
-            };
             let grid = &self.scene.grid;
             let parts = self.scene.parts();
             for part in parts.iter().filter(|p| p.k_range[0].is_finite()) {
@@ -1219,62 +1163,36 @@ impl Renderer {
                     DVec3::new(lo.x, hi.y, z),
                 ];
                 for e in 0..4 {
-                    for w in self.line_points(c[e], c[(e + 1) % 4]).windows(2) {
-                        for v in w {
-                            lines.push(LineVertex {
-                                pos: [v.x as f32, v.y as f32, v.z as f32],
-                                colour: rgba(GRID_OUTLINE_RGB),
-                            });
-                        }
-                    }
+                    segment(c[e], c[(e + 1) % 4], GRID_OUTLINE_RGB);
                 }
             }
         }
-        let line_buf = (!lines.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("svs lines"),
-                contents: bytemuck::cast_slice(&lines),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
+        let line_buf = vertex_buffer(device, "svs lines", &lines);
 
         // Rupture.
         let slip_max = state.display.slip_max_m.unwrap_or(self.slip_max_m);
         let inv_slip_max = slip_normaliser(slip_max).map_or(1.0, |n| 1.0 / n.vmax) as f32;
-        let rupture_groups: Vec<wgpu::BindGroup> = if state.layers.rupture {
-            self.segments
-                .iter()
-                .map(|s| {
-                    let u = RuptureU {
-                        params: [
-                            self.slip_t0_dt.0 as f32,
-                            (1.0 / self.slip_t0_dt.1) as f32,
-                            inv_slip_max,
-                            0.0,
-                        ],
-                        counts: [s.nr, s.nc, 0, 0],
-                    };
-                    let buf = uniform("svs rupture", bytemuck::bytes_of(&u));
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("svs rupture"),
-                        layout: &self.rupture_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: s.slip.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: s.onset.as_entire_binding(),
-                            },
-                        ],
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let rupture_groups: Vec<wgpu::BindGroup> = (self.segments.iter())
+            .filter(|_| state.layers.rupture)
+            .map(|s| {
+                let u = RuptureU {
+                    params: [
+                        self.slip_t0_dt.0 as f32,
+                        (1.0 / self.slip_t0_dt.1) as f32,
+                        inv_slip_max,
+                        0.0,
+                    ],
+                    counts: [s.nr, s.nc, 0, 0],
+                };
+                let buf = uniform("svs rupture", bytemuck::bytes_of(&u));
+                let resources = [
+                    buf.as_entire_binding(),
+                    s.slip.as_entire_binding(),
+                    s.onset.as_entire_binding(),
+                ];
+                bind_group(device, "svs rupture", &self.rupture_layout, resources)
+            })
+            .collect();
 
         // Markers.
         let mut markers: Vec<MarkerInstance> = Vec::new();
@@ -1305,35 +1223,17 @@ impl Renderer {
             let style = context::line_style(*kind);
             let passes = style.casing.into_iter().chain([(style.rgba, style.width_px)]);
             for (colour, width_px) in passes {
-                for piece in pieces {
-                    for s in piece.windows(2) {
-                        wide.push(WideSegment {
-                            a: s[0].as_vec3().to_array(),
-                            b: s[1].as_vec3().to_array(),
-                            colour,
-                            width_px,
-                        });
-                    }
+                for s in pieces.iter().flat_map(|p| p.windows(2)) {
+                    let (a, b) = (s[0].as_vec3().to_array(), s[1].as_vec3().to_array());
+                    wide.push(WideSegment { a, b, colour, width_px });
                 }
             }
         }
-        let wide_buf = (!wide.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("svs context lines"),
-                contents: bytemuck::cast_slice(&wide),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
-        let marker_buf = (!markers.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("svs markers"),
-                contents: bytemuck::cast_slice(&markers),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
+        let wide_buf = vertex_buffer(device, "svs context lines", &wide);
+        let marker_buf = vertex_buffer(device, "svs markers", &markers);
 
-        let color_view = target.color.create_view(&Default::default());
-        let depth_view = target.depth.create_view(&Default::default());
+        let color_view = texture_view(&target.color);
+        let depth_view = texture_view(&target.depth);
         let mut enc = device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("svs draw") });
         {
@@ -1367,22 +1267,21 @@ impl Renderer {
             let vw = size[0].min(target.size[0]) as f32;
             let vh = size[1].min(target.size[1]) as f32;
             pass.set_viewport(0.0, 0.0, vw, vh, 0.0, 1.0);
-            pass.set_bind_group(0, &group0, &[]);
+            pass.set_bind_group(0, &groups[0].1, &[]);
 
             pass.set_pipeline(&self.slice_pipeline);
-            // `None`: the base group; `Some(n)`: `groups[n]`.
-            let mut bound: Option<usize> = None;
-            for ((g, (d, _)), p) in slice_groups.iter().zip(&draws).zip(&list.pieces) {
-                let want = groups.iter().position(|q| q.0 == p.statics);
+            let mut bound = 0;
+            for (p, (g, n)) in list.pieces.iter().zip(&pieces) {
+                let want = groups.iter().position(|q| q.0 == p.statics).expect("a group");
                 if want != bound {
-                    pass.set_bind_group(0, want.map_or(&group0, |n| &groups[n].1), &[]);
+                    pass.set_bind_group(0, &groups[want].1, &[]);
                     bound = want;
                 }
                 pass.set_bind_group(1, g, &[]);
-                pass.draw(0..6 * d.cells, 0..1);
+                pass.draw(0..*n, 0..1);
             }
-            if bound.is_some() {
-                pass.set_bind_group(0, &group0, &[]);
+            if bound != 0 {
+                pass.set_bind_group(0, &groups[0].1, &[]);
             }
 
             if !rupture_groups.is_empty() {
@@ -1396,31 +1295,26 @@ impl Renderer {
             }
 
             pass.set_pipeline(&self.line_pipeline);
-            if state.layers.isochrones
-                && let Some((buf, n)) = &self.isochrones
-            {
+            let isochrones = self.isochrones.as_ref().filter(|_| state.layers.isochrones);
+            for (buf, n) in isochrones.into_iter().chain(&line_buf) {
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*n, 0..1);
             }
-            if let Some(buf) = &line_buf {
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..lines.len() as u32, 0..1);
-            }
 
-            if let Some(buf) = &wide_buf {
+            if let Some((buf, n)) = &wide_buf {
                 pass.set_pipeline(&self.wide_pipeline);
                 pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..6, 0..wide.len() as u32);
+                pass.draw(0..6, 0..*n);
             }
 
-            if let Some(buf) = &marker_buf {
+            if let Some((buf, n)) = &marker_buf {
                 // Occluded parts first (depth Greater, no write), then the
                 // normal style where the marker is in front.
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.set_pipeline(&self.marker_behind_pipeline);
                 pass.draw(0..6, 0..n_occludable);
                 pass.set_pipeline(&self.marker_pipeline);
-                pass.draw(0..6, 0..markers.len() as u32);
+                pass.draw(0..6, 0..*n);
             }
         }
         gpu.queue.submit([enc.finish()]);
@@ -1578,56 +1472,13 @@ impl Renderer {
                 upload::plane_affine(&shifted(&lg, offset), axis, index as usize, dims)
             }
             TexPlace::Surface { level, offset } => {
-                let g = self.surface_level_grid(level);
+                // The surface level's grid: the volume level's factors with fk = 1.
+                let [fi, fj, _] = (self.scene.levels.get(usize::from(level)))
+                    .map_or([1u32 << level.min(31); 3], |l| l.factors);
+                let g = self.scene.grid.level_grid([fi, fj, 1]);
                 upload::plane_affine(&shifted(&g, offset), Axis::Z, 0, dims)
             }
         };
         Some((upload::layout_affine(texture, m), *companding, texture.clone()))
-    }
-
-    /// The slice-pass draws of resolved pieces, in order, with their outlines.
-    fn piece_draws<'t>(
-        &self,
-        state: &ViewState,
-        pieces: &[DrawPiece],
-        textures: &dyn Fn(&DataKey) -> Option<&'t GpuTex>,
-    ) -> Vec<(SliceDraw, Vec<DVec3>)> {
-        let far = [-1e30f32, -1e30, -1e30, 0.0];
-        let far_hi = [1e30f32, 1e30, 1e30, 0.0];
-        let source = |k: Option<&DataKey>| k.and_then(textures).and_then(|t| self.wave_source(t));
-        let mut out = Vec::with_capacity(pieces.len());
-        for p in pieces {
-            let (layer, opacity) = match (p.surface, p.layer) {
-                (true, _) | (false, SliceLayer::Wave) => (0u32, 0.0f32),
-                (false, SliceLayer::Vs) => (1, 0.0),
-                (false, SliceLayer::WaveOverVs { wave_opacity }) => (2, wave_opacity),
-                (false, SliceLayer::Relief) => (3, 0.0),
-            };
-            let src = source(p.tex.as_ref());
-            let mut d = self.slice_draw(
-                &p.quad,
-                (far, far_hi),
-                src,
-                [layer, u32::from(p.surface)],
-                opacity,
-            );
-            if let Some((k, zz, primary_l0)) = &p.blend
-                && let Some((m, c, t)) = source(Some(k))
-            {
-                let [a, b, max_code, _] = c.shader_params();
-                let r = rows_f32(m);
-                d.uniform.blend = [
-                    r[0],
-                    r[1],
-                    r[2],
-                    [a, b, max_code, 1.0],
-                    [zz[0] as f32, zz[1] as f32, 1.0, if *primary_l0 { 1.0 } else { 0.0 }],
-                ];
-                d.blend_texture = Some(t);
-            }
-            self.topo_mesh(&mut d, &p.quad, p.axis, state.display.relief_shading);
-            out.push((d, p.outline.map_or_else(Vec::new, |o| o.to_vec())));
-        }
-        out
     }
 }

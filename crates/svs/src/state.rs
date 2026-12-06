@@ -21,8 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use svs_store::{Axis, DisplayKind, LineKind, PlaceKind, SceneInfo};
 
-/// The whole view, in km and seconds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The whole view, in km and seconds. Its `Default` has no scene; [`ViewState::initial`]
+/// is the one to start from.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ViewState {
     /// Time (s); snapped to the nearest frame's time by [`ViewState::clamp`].
@@ -37,20 +38,6 @@ pub struct ViewState {
     pub layers: Layers,
     /// Display kind and colour ranges.
     pub display: DisplayState,
-}
-
-impl Default for ViewState {
-    /// A state with no scene; [`ViewState::initial`] is the one to start from.
-    fn default() -> Self {
-        ViewState {
-            time_s: 0.0,
-            camera: Camera::default(),
-            cuts: Cuts::default(),
-            slices: Vec::new(),
-            layers: Layers::default(),
-            display: DisplayState::default(),
-        }
-    }
 }
 
 /// The block's faces per axis, `[lo, hi]` in user km; `null` = that end of the block.
@@ -118,13 +105,23 @@ impl Slice {
         }
     }
 
-    /// Normal axis and position (km); `None` unless exactly one position is given.
-    pub(crate) fn axis_km(&self) -> Option<(Axis, f64)> {
-        let mut it = [(Axis::Z, self.depth_km), (Axis::X, self.north_km), (Axis::Y, self.east_km)]
-            .into_iter()
-            .filter_map(|(a, v)| v.map(|v| (a, v)));
+    /// Normal axis, JSON name and position (km); `None` unless exactly one position is
+    /// given.
+    fn given(&self) -> Option<(Axis, &'static str, f64)> {
+        let mut it = [
+            (Axis::Z, "depth_km", self.depth_km),
+            (Axis::X, "north_km", self.north_km),
+            (Axis::Y, "east_km", self.east_km),
+        ]
+        .into_iter()
+        .filter_map(|(a, name, v)| v.map(|v| (a, name, v)));
         let first = it.next()?;
         it.next().is_none().then_some(first)
+    }
+
+    /// Normal axis and position (km); `None` unless exactly one position is given.
+    pub(crate) fn axis_km(&self) -> Option<(Axis, f64)> {
+        self.given().map(|(a, _, km)| (a, km))
     }
 
     /// Normal axis and level-0 node index; `None` unless exactly one position is given
@@ -529,12 +526,7 @@ impl ViewState {
             camera: initial_camera(scene),
             ..ViewState::default()
         };
-        let l = &mut s.layers;
-        rupture_layers_off(
-            scene,
-            [&mut l.rupture, &mut l.hypocentre, &mut l.isochrones],
-            &mut vec![],
-        );
+        rupture_layers_off(scene, &mut s.layers, &mut vec![]);
         s
     }
 
@@ -569,12 +561,11 @@ impl ViewState {
     /// The cuts as level-0 node indices `[lo, hi]` along `[i, j, k]`.
     pub fn cut_indices(&self, scene: &SceneInfo) -> [[u32; 2]; 3] {
         [0, 1, 2].map(|a| {
-            let last = scene.grid.shape[a].saturating_sub(1) as u32;
             let [lo, hi] = self.cut(a);
             let at = |km: Option<f64>, end: u32| {
                 km.and_then(|p| index_from_user(scene, AXES[a].0, p)).map_or(end, |s| s.index)
             };
-            [at(lo, 0), at(hi, last)]
+            [at(lo, 0), at(hi, last_index(scene, a))]
         })
     }
 
@@ -597,25 +588,21 @@ impl ViewState {
 
         clamp_camera(scene, &mut self.camera, &mut notes);
 
-        // cuts
-        for (a, &(axis, name)) in AXES.iter().enumerate() {
-            let last = scene.grid.shape[a].saturating_sub(1) as u32;
+        // cuts (a non-finite km is that end of the block, as `cut_indices` reads it)
+        let indices = self.cut_indices(scene);
+        for (a, &(_, name)) in AXES.iter().enumerate() {
             let old = self.cut(a);
-            let mut idx = [0, last];
-            for e in 0..2 {
-                let Some(km) = old[e] else { continue };
-                match index_from_user(scene, axis, km) {
-                    Some(sn) => idx[e] = sn.index,
-                    None => notes.push(format!("cuts.{name}[{e}] {km} is not finite; reset")),
+            for (e, km) in old.into_iter().enumerate() {
+                if let Some(km) = km.filter(|km| !km.is_finite()) {
+                    notes.push(format!("cuts.{name}[{e}] {km} is not finite; reset"));
                 }
             }
+            let mut idx = indices[a];
             if idx[0] > idx[1] {
                 notes.push(format!("cuts.{name}: lo is past hi; swapped"));
                 idx.swap(0, 1);
             }
-            let ends = [0, last];
-            let new =
-                [0, 1].map(|e| (idx[e] != ends[e]).then(|| user_position_km(scene, axis, idx[e])));
+            let new = [0, 1].map(|e| cut_km(scene, a, e, idx[e]));
             for e in 0..2 {
                 if new[e] != old[e] && old[e].is_some_and(f64::is_finite) {
                     let to = new[e].map_or("the block's end".into(), |v| format!("{v} km"));
@@ -631,15 +618,7 @@ impl ViewState {
         // slices
         let mut kept = Vec::with_capacity(self.slices.len());
         for (n, mut s) in std::mem::take(&mut self.slices).into_iter().enumerate() {
-            let given: Vec<(Axis, &str, f64)> = [
-                (Axis::Z, "depth_km", s.depth_km),
-                (Axis::X, "north_km", s.north_km),
-                (Axis::Y, "east_km", s.east_km),
-            ]
-            .into_iter()
-            .filter_map(|(a, w, v)| v.map(|v| (a, w, v)))
-            .collect();
-            let [(axis, name, km)] = given[..] else {
+            let Some((axis, name, km)) = s.given() else {
                 notes.push(format!(
                     "slices[{n}] needs exactly one of depth_km, north_km, east_km; dropped"
                 ));
@@ -653,11 +632,7 @@ impl ViewState {
             if got != km {
                 notes.push(format!("slices[{n}].{name} {km} km snapped to {got} km"));
             }
-            *match axis {
-                Axis::Z => &mut s.depth_km,
-                Axis::X => &mut s.north_km,
-                Axis::Y => &mut s.east_km,
-            } = Some(got);
+            *s.position_mut(axis) = Some(got);
             if !layer_ok(&s.layer) {
                 notes.push(format!("slices[{n}].layer {:?} is invalid; wave", s.layer));
                 s.layer = SliceLayer::Wave;
@@ -666,12 +641,7 @@ impl ViewState {
         }
         self.slices = kept;
 
-        let l = &mut self.layers;
-        rupture_layers_off(
-            scene,
-            [&mut l.rupture, &mut l.hypocentre, &mut l.isochrones],
-            &mut notes,
-        );
+        rupture_layers_off(scene, &mut self.layers, &mut notes);
         clamp_display(&mut self.display, &mut notes);
         notes
     }
@@ -736,14 +706,12 @@ impl ViewState {
     ) -> Option<String> {
         let a = cut_axis(axis);
         let [lo, hi] = self.cut_indices(scene)[a];
-        let last = scene.grid.shape[a].saturating_sub(1) as u32;
-        let want = index.min(last);
+        let want = index.min(last_index(scene, a));
         let (e, got) = match side {
             CutSide::Lo => (0, want.min(hi)),
             CutSide::Hi => (1, want.max(lo)),
         };
-        let end = [0, last][e];
-        self.cut_mut(a)[e] = (got != end).then(|| user_position_km(scene, axis, got));
+        self.cut_mut(a)[e] = cut_km(scene, a, e, got);
         (got != want).then(|| {
             format!(
                 "{} cut {side:?}: index {want} would pass the other face; clamped to {got}",
@@ -756,6 +724,18 @@ impl ViewState {
 /// The index of `axis` in cut order (`[i, j, k]`).
 fn cut_axis(axis: Axis) -> usize {
     AXES.iter().position(|&(a, _)| a == axis).unwrap_or(2)
+}
+
+/// The last level-0 node index along cut axis `a`.
+fn last_index(scene: &SceneInfo, a: usize) -> u32 {
+    scene.grid.shape[a].saturating_sub(1) as u32
+}
+
+/// End `e` (0 lo, 1 hi) of cut axis `a` at node `index`, in user km; `None` (that end of
+/// the block) at the grid's own end.
+fn cut_km(scene: &SceneInfo, a: usize, e: usize, index: u32) -> Option<f64> {
+    let end = [0, last_index(scene, a)][e];
+    (index != end).then(|| user_position_km(scene, AXES[a].0, index))
 }
 
 /// Frame `frame`'s time, written with the fewest decimals (up to 9) that differ from the
@@ -808,7 +788,7 @@ pub enum ViewPreset {
 }
 
 /// Whether a slice layer's values are valid (wave opacity in [0, 1]).
-pub(crate) fn layer_ok(l: &SliceLayer) -> bool {
+fn layer_ok(l: &SliceLayer) -> bool {
     match *l {
         SliceLayer::WaveOverVs { wave_opacity } => (0.0..=1.0).contains(&wave_opacity),
         _ => true,
@@ -816,15 +796,15 @@ pub(crate) fn layer_ok(l: &SliceLayer) -> bool {
 }
 
 /// Turns the rupture layers off on a store without a rupture, with a note per layer.
-pub(crate) fn rupture_layers_off(
-    scene: &SceneInfo,
-    flags: [&mut bool; 3],
-    notes: &mut Vec<String>,
-) {
+fn rupture_layers_off(scene: &SceneInfo, l: &mut Layers, notes: &mut Vec<String>) {
     if scene.rupture.is_some() {
         return;
     }
-    for (name, f) in ["rupture", "hypocentre", "isochrones"].into_iter().zip(flags) {
+    for (name, f) in ["rupture", "hypocentre", "isochrones"].into_iter().zip([
+        &mut l.rupture,
+        &mut l.hypocentre,
+        &mut l.isochrones,
+    ]) {
         if *f {
             *f = false;
             notes.push(format!("the store has no rupture: layers.{name} turned off"));
@@ -833,7 +813,7 @@ pub(crate) fn rupture_layers_off(
 }
 
 /// Resets invalid display values to their defaults, with a note each.
-pub(crate) fn clamp_display(d: &mut DisplayState, notes: &mut Vec<String>) {
+fn clamp_display(d: &mut DisplayState, notes: &mut Vec<String>) {
     for (name, v) in
         [("vmax", &mut d.vmax), ("decades", &mut d.decades), ("slip_max_m", &mut d.slip_max_m)]
     {
@@ -867,7 +847,7 @@ pub(crate) fn clamp_display(d: &mut DisplayState, notes: &mut Vec<String>) {
 /// A valid camera: yaw in [0, 360), pitch clamped to ±90°; non-finite values, distance ≤ 0,
 /// field of view outside (0, 180), orthographic height ≤ 0 and vertical exaggeration ≤ 0
 /// reset to the initial camera's. The target is free (panning may leave the box).
-pub(crate) fn clamp_camera(scene: &SceneInfo, c: &mut Camera, notes: &mut Vec<String>) {
+fn clamp_camera(scene: &SceneInfo, c: &mut Camera, notes: &mut Vec<String>) {
     let init = initial_camera(scene);
     if !c.target_km.iter().all(|x| x.is_finite()) {
         notes.push(format!("camera.target_km {:?} is not finite; reset", c.target_km));

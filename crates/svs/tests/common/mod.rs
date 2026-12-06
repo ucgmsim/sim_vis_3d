@@ -85,15 +85,6 @@ impl Fixture {
         Self::with_store(multigrid_store())
     }
 
-    /// The multi-grid hill scene carrying `fake_single`'s rupture (same origin and lateral
-    /// extent; `fake_multigrid` has none): for markers drawn on the relief.
-    pub(crate) fn multigrid_with_single_rupture() -> Self {
-        let (store, single) = (multigrid_store(), single_store());
-        let mut scene = (**store.scene()).clone();
-        scene.rupture = single.scene().rupture.clone();
-        Self::with_scene(store, scene)
-    }
-
     pub(crate) fn with_store(store: Arc<Hdf5Store>) -> Self {
         let scene = (**store.scene()).clone();
         Self::with_scene(store, scene)
@@ -210,19 +201,6 @@ impl Fixture {
         let plan = self.slices_plan(state, cam, size);
         self.draw(state, cam, size, &plan, &self.textures(&plan, keep))
     }
-
-    /// Renders `state` with its block ([`Self::block_plan`]), the plan's keys that `keep`
-    /// passes resident.
-    pub(crate) fn render_block(
-        &self,
-        state: &ViewState,
-        cam: &Camera,
-        size: [u32; 2],
-        keep: impl Fn(&DataKey) -> bool,
-    ) -> Image {
-        let plan = self.block_plan(state, cam, size);
-        self.draw(state, cam, size, &plan, &self.textures(&plan, keep))
-    }
 }
 
 /// `scene` (one grid) with its levels replaced by `factors` (level l has `factors[l]`)
@@ -253,20 +231,6 @@ pub(crate) fn none(_: &DataKey) -> bool {
 
 pub(crate) fn volumes(k: &DataKey) -> bool {
     k.source == Source::Volume
-}
-
-/// Codes as f64 (for trilinear filtering on codes, as the GPU does).
-pub(crate) fn codes_f64(f: &TexFrame) -> (Vec<f64>, Companding) {
-    let (d, c) = f.buf.codes().unwrap();
-    (d.iter().map(|&q| f64::from(q)).collect(), c)
-}
-
-/// f16 values as f64 (panics on codes).
-pub(crate) fn f16_values(f: &TexFrame) -> Vec<f64> {
-    match &f.buf {
-        TexBuf::F16(v) => v.iter().map(|x| f64::from(x.to_f32())).collect(),
-        TexBuf::Codes { .. } => panic!("code data"),
-    }
 }
 
 /// A code frame from a function of (i, j, k).
@@ -322,10 +286,7 @@ pub(crate) fn trilinear(v: &[f64], dims: [usize; 3], f: [f64; 3]) -> f64 {
     s
 }
 
-/// Depth of the initial depth slice of [`with_sections`], km.
-pub(crate) const INITIAL_DEPTH_KM: f64 = 2.0;
-
-/// The initial state plus a depth slice at [`INITIAL_DEPTH_KM`] and E–W (normal X) and N–S
+/// The initial state plus a depth slice at 2 km and E–W (normal X) and N–S
 /// (normal Y) sections through the hypocentre (or the domain centre), all visible waves.
 pub(crate) fn with_sections(scene: &SceneInfo) -> ViewState {
     let g = &scene.grid;
@@ -337,7 +298,7 @@ pub(crate) fn with_sections(scene: &SceneInfo) -> ViewState {
             ((a + b) / 2.0).to_array()
         });
     let mut s = ViewState::initial(scene);
-    s.add_slice(scene, Axis::Z, INITIAL_DEPTH_KM);
+    s.add_slice(scene, Axis::Z, 2.0);
     s.add_slice(scene, Axis::X, through[1]);
     s.add_slice(scene, Axis::Y, through[0]);
     s

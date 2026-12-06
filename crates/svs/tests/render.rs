@@ -97,6 +97,32 @@ fn lut(fx: &Fixture, kind: DisplayKind) -> &svs_store::Lut {
     fx.scene.luts.get(display_spec(kind).lut)
 }
 
+/// The mean of points (world km).
+fn mean(v: &[[f32; 3]]) -> DVec3 {
+    v.iter().map(|p| DVec3::from_array(p.map(f64::from))).sum::<DVec3>() / v.len() as f64
+}
+
+/// Probes `img` at the node centres of layer `k` (level-0 nodes of `dims`): `s` gives a
+/// node's expected normalised value (`None`: not probed).
+fn probe_layer(
+    tally: &mut Tally,
+    img: &Image,
+    cam: &svs::camera::Camera,
+    g: &svs_store::NodeGrid,
+    (lut, dims, k): (&svs_store::Lut, [usize; 3], usize),
+    s: impl Fn([usize; 3]) -> Option<f32>,
+) {
+    let size = [img.w, img.h];
+    for i in 0..dims[0] {
+        for j in 0..dims[1] {
+            let n = [i, j, k];
+            let Some(s) = s(n) else { continue };
+            let got = img.at_px(node_pixel(cam, size, g.node_world_km(n)));
+            tally.add(classify(lut, s, got), || format!("{n:?}: s {s} got {got:?}"));
+        }
+    }
+}
+
 #[test]
 fn depth_slice_probes_every_kind_and_scale() {
     // Level 0 only: the slices sample the level-0 volume, the peak field is level 0.
@@ -331,7 +357,8 @@ fn node_centres_of_every_source_on_every_axis() {
         }
         for (name, img, f, t, normal) in sources {
             save(&format!("node_centres_{axis:?}_yaw{yaw}_{name}.png"), &img);
-            let (v, c) = codes_f64(&t);
+            let (codes, c) = t.buf.codes().unwrap();
+            let v: Vec<f64> = codes.iter().map(|&q| f64::from(q)).collect();
             let dims = t.dims;
             // At level node (m, k) on the slice, shifted by `d` level nodes.
             let sample = |m: usize, k: usize, d: [f64; 3]| {
@@ -386,9 +413,7 @@ fn rupture_slip_before_during_after() {
     let (sp, cp) = 59f64.to_radians().sin_cos();
     let (sd, cd) = 60f64.to_radians().sin_cos();
     let n = DVec3::new(sd * cp, -(sd * sp), cd);
-    let centre = seg.quad_vertices_km.iter().fold(DVec3::ZERO, |a, v| {
-        a + DVec3::new(f64::from(v[0]), f64::from(v[1]), f64::from(v[2]))
-    }) / seg.quad_vertices_km.len() as f64;
+    let centre = mean(&seg.quad_vertices_km);
     let size = [400u32, 300u32];
     let cam =
         ortho_camera(centre, n.x.atan2(n.y).to_degrees(), n.z.asin().to_degrees(), 0.01, size);
@@ -406,10 +431,7 @@ fn rupture_slip_before_during_after() {
         save(&format!("rupture_t{t:.2}.png"), &img);
         let mut tally = Tally::default();
         for cell in 0..seg.n_cells() {
-            let v = &seg.quad_vertices_km[4 * cell..4 * cell + 4];
-            let cc = v.iter().fold(DVec3::ZERO, |a, v| {
-                a + DVec3::new(f64::from(v[0]), f64::from(v[1]), f64::from(v[2]))
-            }) / 4.0;
+            let cc = mean(&seg.quad_vertices_km[4 * cell..4 * cell + 4]);
             let (px, vis) = cam.project(size, cc.to_array());
             assert!(vis);
             let got = img.at_px(px);
@@ -518,7 +540,8 @@ fn vs_and_wave_over_vs() {
     let peak_data = fx.static_field(StaticField::PeakMag, 0);
     let vs_data = fx.static_field(StaticField::Vs, 0);
     let dims = data.dims;
-    let vsv = f16_values(&vs_data);
+    let TexBuf::F16(vsv) = &vs_data.buf else { panic!("f16 Vs") };
+    let vsv: Vec<f64> = vsv.iter().map(|x| f64::from(x.to_f32())).collect();
     let size = [304u32, 336u32];
     let cam = map_camera(&fx.scene, KPP, size);
     let [p1, p99] = fx.scene.vs_range_m_s.unwrap();
@@ -626,20 +649,15 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
     assert_ne!(vol_norm.vmax, surf_norm.vmax);
     // Without a surface texture the surface samples the (coarsest) volume's top layer:
     // with level 0 the only level, the level-0 volume.
-    let img = Fixture::level0_only().render_block(&state, &cam, size, volumes);
+    let fx0 = Fixture::level0_only();
+    let plan = fx0.block_plan(&state, &cam, size);
+    let img = fx0.draw(&state, &cam, size, &plan, &fx0.textures(&plan, volumes));
     save("surface_volume.png", &img);
     let mut tally = Tally::default();
-    for i in 0..dims[0] {
-        for j in 0..dims[1] {
-            let n = [i, j, 0];
-            if on_face_edge(&g, [i as f64, j as f64]) {
-                continue;
-            }
-            let got = img.at_px(node_pixel(&cam, size, g.node_world_km(n)));
-            let s = node_s(&surf_norm, &cv, qv[at(dims, n)]);
-            tally.add(classify(lut, s, got), || format!("{n:?}: s {s} got {got:?}"));
-        }
-    }
+    probe_layer(&mut tally, &img, &cam, &g, (lut, dims, 0), |n| {
+        let edge = on_face_edge(&g, [n[0] as f64, n[1] as f64]);
+        (!edge).then(|| node_s(&surf_norm, &cv, qv[at(dims, n)]))
+    });
     tally.check("surface from the volume", 0);
     // The surface pyramid (factors [fi, fj, 1]), probed at its level node centres.
     for level in 0..fx.scene.levels.len() as u8 {
@@ -680,14 +698,9 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
     assert!(plan.pieces.iter().all(|p| !p.surface), "the surface is drawn");
     let img = fx.draw(&top, &cam, size, &plan, &fx.textures(&plan, all));
     let mut tally = Tally::default();
-    for i in 0..dims[0] {
-        for j in 0..dims[1] {
-            let n = [i, j, 0];
-            let got = img.at_px(node_pixel(&cam, size, g.node_world_km(n)));
-            let s = node_s(&vol_norm, &cv, qv[at(dims, n)]);
-            tally.add(classify(lut, s, got), || format!("{n:?}: s {s} got {got:?}"));
-        }
-    }
+    probe_layer(&mut tally, &img, &cam, &g, (lut, dims, 0), |n| {
+        Some(node_s(&vol_norm, &cv, qv[at(dims, n)]))
+    });
     tally.check("depth slice at k = 0 over the surface", 0);
 }
 
@@ -698,7 +711,15 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
 #[test]
 fn markers_behind_surfaces_draw_in_the_occluded_style() {
     for hill in [false, true] {
-        let fx = if hill { Fixture::multigrid_with_single_rupture() } else { Fixture::new() };
+        let fx = if hill {
+            // The hill scene carrying `fake_single`'s rupture (same origin and lateral
+            // extent; `fake_multigrid` has none).
+            let mut scene = (**multigrid_store().scene()).clone();
+            scene.rupture = single_store().scene().rupture.clone();
+            Fixture::with_scene(multigrid_store(), scene)
+        } else {
+            Fixture::new()
+        };
         let g = fx.scene.grid;
         let hypo = fx.scene.rupture.as_ref().unwrap().hypocentre_km;
         let kh = ((-hypo[2] * 1000.0 - g.origin_m[2]) / g.h_m[2]).floor() as u32;
@@ -909,8 +930,8 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
         }
         assert!(inside > 100 && outside > 500, "{inside} {outside}");
         // No blank pixel anywhere on the face.
-        let blank = |img: &Image| img.rgba.chunks(4).filter(|p| p[..3] == BACKGROUND_RGB).count();
-        assert_eq!(blank(&cropped), blank(&whole), "the cropped draw leaves no hole");
+        let blank = (cropped.background_pixels(), whole.background_pixels());
+        assert_eq!(blank.0, blank.1, "the cropped draw leaves no hole");
     }
 }
 

@@ -174,7 +174,8 @@ fn load_coded(file: &hdf5::File, path: &str, nt: Option<usize>, file_len: u64) -
 
 /// One grid's coded datasets, `/grids/{n}/…`.
 struct GridData {
-    info: crate::GridInfo,
+    /// Its index (its description is `SceneInfo::grids[n]`).
+    n: u8,
     /// `vol{L}/mag`, level order; `None` below `volume_finest_level` except a slab's
     /// level 0 (k extent `level0_nk`).
     vol: Vec<Option<Coded>>,
@@ -184,7 +185,7 @@ struct GridData {
     peak0: Option<Coded>,
 }
 
-/// Loads grid `n` (`/grids/{n}`): its attributes and coded datasets. `surface_ij`: grid 0's
+/// Loads grid `n` (`/grids/{n}`): its description and coded datasets. `surface_ij`: grid 0's
 /// (fi, fj) per level, from the surface pyramid.
 fn load_grid(
     file: &hdf5::File,
@@ -192,7 +193,7 @@ fn load_grid(
     nt: usize,
     file_len: u64,
     surface_ij: Option<&[[u32; 2]]>,
-) -> Result<GridData> {
+) -> Result<(crate::GridInfo, GridData)> {
     let gpath = groups::grid(n);
     let g = file.group(&gpath).map_err(|_| invalid(format!("missing {gpath}")))?;
     let h = a::<f64>(&g, attrs::H_M)?;
@@ -252,7 +253,7 @@ fn load_grid(
         info.surface_elevation_m = Some(read::<f32>(file, &paths::grids_surface_elevation_m(n))?);
     }
     let peak = load_coded(file, &paths::grids_peak(n), None, file_len)?;
-    Ok(GridData { info, vol, peak, peak0 })
+    Ok((info, GridData { n: n as u8, vol, peak, peak0 }))
 }
 
 /// An open scene store.
@@ -373,17 +374,18 @@ impl Hdf5Store {
             surface_ij.push([f[0] as u32, f[1] as u32]);
         }
 
-        let mut grids = Vec::new();
+        let (mut infos, mut grids) = (Vec::new(), Vec::new());
         let mut k_offset = 0;
         for n in 0..a::<i64>(&file, attrs::GRID_COUNT)? as u32 {
             let ij = (n == 0).then_some(&surface_ij[..]);
-            let mut gd = load_grid(&file, n, nt, file_len, ij)?;
-            gd.info.k_offset = k_offset;
-            k_offset += gd.info.grid.shape[2];
+            let (mut info, gd) = load_grid(&file, n, nt, file_len, ij)?;
+            info.k_offset = k_offset;
+            k_offset += info.grid.shape[2];
+            infos.push(info);
             grids.push(gd);
         }
-        let grid = grids[0].info.grid;
-        let curvilinear = grids[0].info.curvilinear;
+        let grid = infos[0].grid;
+        let curvilinear = infos[0].curvilinear;
 
         // /display: vmax per kind, LUTs.
         let display_path = groups::DISPLAY;
@@ -430,7 +432,6 @@ impl Hdf5Store {
 
         // A multi-grid store is drawn in the stacked scene space (crate::stack): the
         // scene grid spans every grid's layers and the relief maps scene layers to depth.
-        let infos: Vec<crate::GridInfo> = grids.iter().map(|g| g.info.clone()).collect();
         let (scene_grid, topography) = if infos.len() > 1 {
             let t = crate::stack::stack_topography(&infos, topography.as_ref()).ok();
             (crate::stack::scene_grid(&infos), t)
@@ -479,6 +480,10 @@ impl Hdf5Store {
         &self.scene
     }
 
+    fn info(&self, g: &GridData) -> &crate::GridInfo {
+        &self.scene.grids[usize::from(g.n)]
+    }
+
     fn grid_data(&self, grid: u8) -> Result<&GridData> {
         self.grids.get(usize::from(grid)).ok_or_else(|| {
             StoreError::Absent(format!("grid {grid} (the store has {})", self.grids.len()))
@@ -509,16 +514,6 @@ impl Hdf5Store {
         }
     }
 
-    fn level(&self, level: u8) -> Result<usize> {
-        let l = usize::from(level);
-        let n = self.surface.len();
-        if l < n {
-            Ok(l)
-        } else {
-            Err(StoreError::other(format!("out of range: level {level} (levels = {n})")))
-        }
-    }
-
     /// Grid `g`'s `vol{level}/mag`; `Absent` below `volume_finest_level` except a
     /// slab's level 0.
     fn volume_of<'a>(&self, g: &'a GridData, level: u8) -> Result<&'a Coded> {
@@ -532,48 +527,22 @@ impl Hdf5Store {
         g.vol[l].as_ref().ok_or_else(|| {
             StoreError::Absent(format!(
                 "volume level {level} of grid {} (the volume starts at level {})",
-                g.info.n, g.info.volume_finest_level
+                g.n,
+                self.info(g).volume_finest_level
             ))
         })
     }
 
+    /// The codes of box `lo..hi` of one frame of `c`; an empty box (an empty crop) is an error.
     fn codes(&self, c: &Coded, frame: usize, lo: [usize; 3], hi: [usize; 3]) -> Result<TexFrame> {
+        if (0..3).any(|a| hi[a] <= lo[a]) {
+            return Err(StoreError::other(format!("out of range: empty crop {lo:?}..{hi:?}")));
+        }
         let data = c.read_box(&self.map, frame, lo, hi, &self.counters)?;
         Ok(TexFrame {
             dims: std::array::from_fn(|a| hi[a] - lo[a]),
             buf: TexBuf::Codes { data, companding: c.companding },
         })
-    }
-
-    fn plane_of(
-        &self,
-        g: &GridData,
-        axis: Axis,
-        index: usize,
-        frame: usize,
-        level: u8,
-    ) -> Result<TexFrame> {
-        let v = self.volume_of(g, level)?;
-        self.check_frame(frame)?;
-        let a = axis.index();
-        if index >= v.shape[a] {
-            // a depth plane below a slab has no level 0; never a coarser level.
-            if level == 0 && axis == Axis::Z && index < g.info.grid.shape[2] {
-                return Err(StoreError::Absent(format!(
-                    "level 0 of grid {} at k = {index} (the slab stops at k = {})",
-                    g.info.n, v.shape[2]
-                )));
-            }
-            return Err(StoreError::other(format!(
-                "out of range: {axis:?} index {index} at level {level} (n = {})",
-                v.shape[a]
-            )));
-        }
-        let mut lo = [0; 3];
-        let mut hi = v.shape;
-        lo[a] = index;
-        hi[a] = index + 1;
-        self.codes(v, frame, lo, hi)
     }
 
     /// Level-L peak codes of a grid: the stored peak at its finest level (the slab's
@@ -583,7 +552,8 @@ impl Hdf5Store {
     /// The store has the peak at one level; coarser levels are derived here (from
     /// codes, so at code precision) for the engine's coarse resident volume.
     fn peak_of(&self, g: &GridData, l: usize) -> Result<TexFrame> {
-        let finest = usize::from(g.info.volume_finest_level);
+        let levels = &self.info(g).levels;
+        let finest = usize::from(self.info(g).volume_finest_level);
         if l == 0
             && finest > 0
             && let Some(p0) = &g.peak0
@@ -593,10 +563,10 @@ impl Hdf5Store {
         if l < finest {
             return Err(StoreError::Absent(format!(
                 "peak level {l} of grid {} (the volume starts at level {finest})",
-                g.info.n
+                g.n
             )));
         }
-        if l >= g.info.levels.len() {
+        if l >= levels.len() {
             return Err(StoreError::other(format!("out of range: level {l}")));
         }
         let comp = g.peak.companding;
@@ -607,7 +577,7 @@ impl Hdf5Store {
         let codes = g.peak.read_box(&self.map, 0, [0; 3], shape, &self.counters)?;
         let mut v: Vec<f64> = codes.iter().map(|&q| comp.decode_f64(q)).collect();
         for w in finest + 1..=l {
-            let (prev, cur) = (g.info.levels[w - 1].factors, g.info.levels[w].factors);
+            let (prev, cur) = (levels[w - 1].factors, levels[w].factors);
             (v, shape) = block_mean(v, shape, std::array::from_fn(|a| cur[a] / prev[a]));
         }
         Ok(TexFrame {
@@ -620,14 +590,15 @@ impl Hdf5Store {
     }
 
     fn vs_of(&self, g: &GridData, l: usize) -> Result<TexFrame> {
-        if l >= g.info.levels.len() {
+        if l >= self.info(g).levels.len() {
             return Err(StoreError::other(format!("out of range: level {l}")));
         }
-        let path = paths::grids_material_vs_code(u32::from(g.info.n), l as u32);
+        let path = paths::grids_material_vs_code(u32::from(g.n), l as u32);
         if !exists(&self.file, &path) {
             return Err(StoreError::Absent(format!(
                 "Vs level {l} of grid {} (no material, or Vs starts at level {})",
-                g.info.n, g.info.volume_finest_level
+                g.n,
+                self.info(g).volume_finest_level
             )));
         }
         self.vs_codes(&path)
@@ -889,14 +860,12 @@ impl Hdf5Store {
         level: u8,
         crop: Option<crate::Crop>,
     ) -> Result<TexFrame> {
-        let l = self.level(level)?;
+        let n = self.surface.len();
+        let s = self.surface.get(usize::from(level)).ok_or_else(|| {
+            StoreError::other(format!("out of range: level {level} (levels = {n})"))
+        })?;
         self.check_frame(frame)?;
-        let s = &self.surface[l];
-        let Some(crop) = crop else { return self.codes(s, frame, [0; 3], s.shape) };
-        let (lo, hi) = crate::crop_box(Axis::Z, crop, s.shape);
-        if (0..3).any(|a| hi[a] <= lo[a]) {
-            return Err(StoreError::other(format!("out of range: empty crop {crop:?}")));
-        }
+        let (lo, hi) = crop.map_or(([0; 3], s.shape), |c| crate::crop_box(Axis::Z, c, s.shape));
         self.codes(s, frame, lo, hi)
     }
 
@@ -923,19 +892,26 @@ impl Hdf5Store {
         crop: Option<crate::Crop>,
     ) -> Result<TexFrame> {
         let g = self.grid_data(grid)?;
-        let Some(crop) = crop else { return self.plane_of(g, axis, index, frame, level) };
         let v = self.volume_of(g, level)?;
-        if index >= v.shape[axis.index()] {
-            // The whole-plane read gives the right error.
-            return self.plane_of(g, axis, index, frame, level);
-        }
         self.check_frame(frame)?;
-        let (mut lo, mut hi) = crate::crop_box(axis, crop, v.shape);
-        lo[axis.index()] = index;
-        hi[axis.index()] = index + 1;
-        if (0..3).any(|a| hi[a] <= lo[a]) {
-            return Err(StoreError::other(format!("out of range: empty crop {crop:?}")));
+        let a = axis.index();
+        if index >= v.shape[a] {
+            // a depth plane below a slab has no level 0; never a coarser level.
+            if level == 0 && axis == Axis::Z && index < self.info(g).grid.shape[2] {
+                return Err(StoreError::Absent(format!(
+                    "level 0 of grid {} at k = {index} (the slab stops at k = {})",
+                    g.n, v.shape[2]
+                )));
+            }
+            return Err(StoreError::other(format!(
+                "out of range: {axis:?} index {index} at level {level} (n = {})",
+                v.shape[a]
+            )));
         }
+        let (mut lo, mut hi) =
+            crop.map_or(([0; 3], v.shape), |c| crate::crop_box(axis, c, v.shape));
+        lo[a] = index;
+        hi[a] = index + 1;
         self.codes(v, frame, lo, hi)
     }
 
@@ -947,7 +923,7 @@ impl Hdf5Store {
         match what {
             StaticField::PeakMag => self.peak_of(g, l),
             StaticField::Vs => self.vs_of(g, l),
-            StaticField::SurfaceVs if g.info.n == 0 => self.surface_vs(),
+            StaticField::SurfaceVs if g.n == 0 => self.surface_vs(),
             StaticField::SurfaceVs => Err(StoreError::Absent("surface Vs below grid 0".into())),
         }
     }

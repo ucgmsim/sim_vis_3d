@@ -3,10 +3,10 @@
 //! with its time cursor and the time bar.
 
 use crate::engine::Stats;
+use crate::gui::Gui;
 use crate::gui::interact;
-use crate::gui::{CameraPreset, Gui};
 use crate::plan::Face;
-use crate::state::{LAYER_TABLE, LayerGroup, Layers, Playback, SliceLayer, ViewState};
+use crate::state::{LAYER_TABLE, LayerGroup, Layers, Playback, SliceLayer, ViewPreset, ViewState};
 use egui::{Color32, RichText};
 use std::time::Instant;
 
@@ -235,11 +235,11 @@ impl Gui {
         egui::CollapsingHeader::new("Camera").default_open(true).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (name, p) in [
-                    ("default", CameraPreset::Default),
-                    ("map (m)", CameraPreset::Map),
-                    ("along N (1)", CameraPreset::AlongNorth),
-                    ("along E (2)", CameraPreset::AlongEast),
-                    ("down (3)", CameraPreset::Down),
+                    ("default", ViewPreset::Default),
+                    ("map (m)", ViewPreset::Map),
+                    ("along N (1)", ViewPreset::Y),
+                    ("along E (2)", ViewPreset::X),
+                    ("down (3)", ViewPreset::Z),
                 ] {
                     if ui.button(name).clicked() {
                         self.camera_preset(p);

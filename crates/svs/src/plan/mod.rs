@@ -362,18 +362,16 @@ impl Ctx<'_> {
             quad.corners().iter().fold([f64::MAX, f64::MIN], |a, c| [a[0].min(c.z), a[1].max(c.z)]);
         let index = index0.min(grid.shape[axis.index()].saturating_sub(1) as u32);
         let mut out: Vec<Piece> = Vec::new();
-        let mut selected_any = false;
+        // A horizontal plane (k_lo == k_hi) lies in exactly one part: the first whose
+        // (top, bottom] holds it.
+        let flat_owner =
+            parts.iter().find(|p| k_lo > p.k_range[0] - 1e-9 && k_lo <= p.k_range[1] + 1e-9);
         for part in &parts {
             let g = &scene.grids[usize::from(part.grid)];
             // Level and visible box on the piece's corners (`None`: culled).
             let (a, b) = (part.k_range[0].max(k_lo), part.k_range[1].min(k_hi));
-            // A horizontal plane (k_lo == k_hi) lies in exactly one part: [top, bottom).
-            let inside = if k_lo == k_hi {
-                k_lo > part.k_range[0] - 1e-9 && k_lo <= part.k_range[1] + 1e-9
-            } else {
-                a < b
-            };
-            if !inside || (k_lo == k_hi && selected_any) {
+            let inside = if k_lo == k_hi { flat_owner == Some(part) } else { a < b };
+            if !inside {
                 continue;
             }
             let (zt, zb) = (z(a), z(b));
@@ -385,17 +383,13 @@ impl Ctx<'_> {
                 continue;
             };
             let level = view::level_for_pixel(px_km, camera.exaggeration(), axis, &g.levels);
-            selected_any = true;
             // The top face's surface dataset has every level; volume pieces only what
             // their part stores.
             let level = if surface { level } else { part.level_for(g, level) };
-            // The quad cut to the part: a depth plane lies in the first part whose range
-            // holds it; vertical pieces meet on the parts' shared boundary depth.
+            // The quad cut to the part: a depth plane is whole in its one part; vertical
+            // pieces meet on the parts' shared boundary depth.
             let piece_quad = if axis == Axis::Z {
-                let k = f64::from(index);
-                let owner_part =
-                    parts.iter().find(|p| k > p.k_range[0] - 1e-9 && k <= p.k_range[1] + 1e-9);
-                (owner_part == Some(part)).then_some(quad)
+                Some(quad)
             } else {
                 let [zb, zt] = part.z_range_km(grid, zq[0], zq[1]);
                 if zt - zb <= 1e-12 {

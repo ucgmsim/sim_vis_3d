@@ -376,7 +376,7 @@ impl Gui {
                     s.set_frame(sc, nt - 1);
                     None
                 }),
-                Key::M => self.camera_preset(CameraPreset::Map),
+                Key::M => self.camera_preset(ViewPreset::Map),
                 Key::R => self.push(|_, s| {
                     s.reset_cuts();
                     None
@@ -385,9 +385,9 @@ impl Gui {
                     s.frame_all(sc);
                     None
                 }),
-                Key::Num1 => self.camera_preset(CameraPreset::AlongNorth),
-                Key::Num2 => self.camera_preset(CameraPreset::AlongEast),
-                Key::Num3 => self.camera_preset(CameraPreset::Down),
+                Key::Num1 => self.camera_preset(ViewPreset::Y),
+                Key::Num2 => self.camera_preset(ViewPreset::X),
+                Key::Num3 => self.camera_preset(ViewPreset::Z),
                 Key::Delete => self.delete_selected(state),
                 Key::Escape => self.selection = None,
                 _ => {}
@@ -416,16 +416,9 @@ impl Gui {
         });
     }
 
-    /// Queues a camera preset (and frames the domain from its direction): the same
-    /// named views as the state's `"view"` key (map view: orthographic, map north up).
-    pub(crate) fn camera_preset(&mut self, preset: CameraPreset) {
-        let view = match preset {
-            CameraPreset::Default => ViewPreset::Default,
-            CameraPreset::Map => ViewPreset::Map,
-            CameraPreset::AlongNorth => ViewPreset::Y,
-            CameraPreset::AlongEast => ViewPreset::X,
-            CameraPreset::Down => ViewPreset::Z,
-        };
+    /// Queues a named view (side panel, keys `m`, `1`–`3`), framed on the domain, as the
+    /// state's `"view"` key does.
+    pub(crate) fn camera_preset(&mut self, view: ViewPreset) {
         self.push(move |sc, s| {
             s.set_view(sc, view);
             None
@@ -731,21 +724,6 @@ impl Gui {
             );
         }
     }
-}
-
-/// Camera presets (side panel, keys `m`, `1`–`3`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CameraPreset {
-    /// The initial camera.
-    Default,
-    /// Straight down, map north up.
-    Map,
-    /// Horizontal, looking along grid north (from the south).
-    AlongNorth,
-    /// Horizontal, looking along grid east (from the west).
-    AlongEast,
-    /// Straight down, grid north up.
-    Down,
 }
 
 /// The loading state of the 3D view (before the first frame): the store's name, a

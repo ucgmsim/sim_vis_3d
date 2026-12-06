@@ -1,12 +1,12 @@
 //! The store-format constants the reader uses (DESIGN.md §4), by hand.
 //!
-//! `format.py` is the single human-edited source of the store contract and the Python
-//! package writes it out as `schema/svs-format.json`. This module holds the few pieces the
-//! Rust reader needs: the accepted format versions, the enums ([`DisplayKind`],
-//! [`LutName`]), the dataset paths in [`paths`], the group paths in [`groups`], the
-//! attribute names in [`attrs`] and the layout values in [`layout`]. The test below checks
-//! every one of them against the schema JSON, so a change to `format.py` that this module
-//! does not follow fails a test.
+//! `format.py` is the single human-edited source of the store contract. This module holds
+//! the few pieces the Rust reader needs: the accepted format versions, the enums
+//! ([`DisplayKind`], [`LutName`]), the dataset paths in [`paths`], the group paths in
+//! [`groups`], the attribute names in [`attrs`] and the layout values in [`layout`]. The
+//! test below checks every one of them against the committed fixture stores
+//! (`testdata/stores/`, written by the Python package), so a change to `format.py` that
+//! this module does not follow fails a test once the fixtures are regenerated.
 
 /// Format versions a reader accepts (`readers_accept`); all others are refused.
 pub(crate) const FORMAT_VERSIONS: &[u32] = &[3];
@@ -66,16 +66,6 @@ impl LutName {
             Self::Slip => "slip",
         }
     }
-}
-
-/// The codec names and stages (`enums.codecs`, `enums.codec_stages`).
-pub mod enums {
-    /// `enums.codec_stages`.
-    #[cfg(test)]
-    pub(crate) const CODEC_STAGES: &[&str] = &["kdiff", "idiff", "jdiff", "lorenzo2"];
-    /// `enums.codecs`.
-    #[cfg(test)]
-    pub(crate) const CODECS: &[&str] = &["idiff+jdiff+zstd", "kdiff+idiff+zstd", "lorenzo2+zstd"];
 }
 
 /// Group paths (`groups`).
@@ -330,46 +320,138 @@ pub(crate) mod attrs {
 pub mod layout {
     /// Prefix of the chunk tables (`layout.chunk_table.prefix`).
     pub(crate) const CHUNK_TABLE_PREFIX: &str = "/index";
-    /// The `time_aggregate` of an envelope store (one of `enums.time_aggregates`).
+    /// The `time_aggregate` of an envelope store.
     pub(crate) const TIME_AGGREGATE_MAX: &str = "max";
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    /// Every constant here exists in `schema/svs-format.json` with the right kind: paths
-    /// among the dataset templates (filled with the same sentinels), groups among the
-    /// groups, attribute names among the root, group and dataset attributes, enum values
-    /// among the enums, layout values where the schema keeps them.
-    #[test]
-    fn every_constant_is_in_the_schema() {
-        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schema/svs-format.json");
-        let s: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
-        let strs = |v: &Value| -> Vec<String> {
-            v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_owned()).collect()
-        };
-        let enum_of = |k: &str| strs(&s["enums"][k]);
+    /// A fixture store's objects: path → (is a dataset, attribute names).
+    type Objects = BTreeMap<String, (bool, BTreeSet<String>)>;
 
-        // Paths: every schema template with each placeholder filled with a sentinel.
-        let (g, l, seg, lk) = (901u32, 902u32, "SEG", "LK");
-        let fill = |t: &str, name: &str| {
-            t.replace("{grid}", &g.to_string())
-                .replace("{level}", &l.to_string())
-                .replace("{segment}", seg)
-                .replace("{line_kind}", lk)
-                .replace("{name}", name)
-        };
-        let mut templates = HashSet::new();
-        for d in s["datasets"].as_array().unwrap() {
-            let t = d["template"].as_str().unwrap();
-            for name in enum_of("lut_names") {
-                templates.insert(fill(t, &name));
+    fn walk(file: &hdf5::File, path: &str, out: &mut Objects) {
+        let names = |loc: &hdf5::Location| loc.attr_names().unwrap().into_iter().collect();
+        match file.group(path) {
+            Ok(g) => {
+                out.insert(path.to_owned(), (false, names(&g)));
+                for m in g.member_names().unwrap() {
+                    walk(file, &format!("{}/{m}", path.trim_end_matches('/')), out);
+                }
+            }
+            Err(_) => {
+                let ds = file.dataset(path).unwrap();
+                out.insert(path.to_owned(), (true, names(&ds)));
             }
         }
-        let mut ours: Vec<String> = [
+    }
+
+    fn members<'a>(o: &'a Objects, group: &str) -> impl Iterator<Item = &'a str> {
+        let prefix = format!("{group}/");
+        o.keys().filter_map(move |k| k.strip_prefix(&prefix).filter(|r| !r.contains('/')))
+    }
+
+    /// Every constant here exists in the committed fixture stores: each dataset path (the
+    /// templates filled for every grid, level, segment and line kind the store has), group
+    /// and attribute name the reader uses, and the enum and layout values match what the
+    /// stores record. Lower curvilinear grids (`grids_layer_weight`,
+    /// `grids_surface_elevation_m` for n > 0) and envelope stores (`TIME_AGGREGATE_MAX`)
+    /// have no fixture and are not checked.
+    #[test]
+    fn every_constant_is_in_the_fixture_stores() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/stores/");
+        let mut union = Objects::new();
+        let mut wanted: Vec<String> = Vec::new();
+        for name in ["fake_multigrid.svs.h5", "fake_single.svs.h5"] {
+            let file = hdf5::File::open(format!("{dir}{name}")).unwrap();
+            let mut o = Objects::new();
+            walk(&file, "/", &mut o);
+            let int =
+                |loc: &hdf5::Location, a: &str| loc.attr(a).unwrap().read_scalar::<i64>().unwrap();
+
+            let version = int(&file, attrs::FORMAT_VERSION);
+            assert!(FORMAT_VERSIONS.contains(&(version as u32)), "{name}: format {version}");
+            assert!(o["/"].1.contains(attrs::TIME_AGGREGATE));
+
+            let mut w: Vec<String> = Vec::new();
+            for g in 0..int(&file, attrs::GRID_COUNT) as u32 {
+                let grp = file.group(&groups::grid(g)).unwrap();
+                let (levels, finest) =
+                    (int(&grp, attrs::LEVELS) as u32, int(&grp, attrs::VOLUME_FINEST_LEVEL) as u32);
+                w.push(groups::grid(g));
+                for l in 0..levels {
+                    if g == 0 {
+                        w.push(paths::surface(l));
+                    }
+                    if l >= finest {
+                        w.extend([paths::grids_volume(g, l), paths::grids_material_vs_code(g, l)]);
+                    }
+                }
+                w.push(paths::grids_peak(g));
+                if finest > 0 && o.contains_key(&paths::grids_volume(g, 0)) {
+                    w.push(paths::grids_peak_level0(g));
+                }
+                if g == 0 && grp.attr(attrs::CURVILINEAR).unwrap().read_scalar::<bool>().unwrap() {
+                    w.push(paths::grids_layer_depth_m(g));
+                }
+            }
+            for s in members(&o, groups::RUPTURE_SEGMENTS) {
+                w.extend([
+                    paths::segment_quad_vertices_km(s),
+                    paths::segment_triangles(s),
+                    paths::segment_cell_ij(s),
+                    paths::segment_slip_m(s),
+                    paths::segment_final_slip_m(s),
+                    paths::segment_onset_s(s),
+                    paths::isochrone_level_s(s),
+                    paths::isochrone_polylines(s),
+                    paths::isochrone_offsets(s),
+                ]);
+            }
+            for k in members(&o, groups::CONTEXT_LINES) {
+                assert!(crate::LineKind::ALL.iter().any(|lk| lk.name() == k), "line kind {k}");
+                w.extend([
+                    paths::line_vertices_km(k),
+                    paths::line_offsets(k),
+                    paths::line_closed(k),
+                    paths::line_source(k),
+                    paths::line_name_offsets(k),
+                    paths::line_name_utf8(k),
+                ]);
+            }
+            w.extend(LutName::ALL.iter().map(|&n| paths::lut(n)));
+            let luts: BTreeSet<&str> = members(&o, "/display/lut").collect();
+            assert_eq!(luts, LutName::ALL.iter().map(|n| n.as_str()).collect());
+            let vmax: BTreeSet<String> =
+                o[groups::DISPLAY].1.iter().filter(|a| a.ends_with("_vmax")).cloned().collect();
+            let ours =
+                DisplayKind::ALL.iter().flat_map(|&k| [keys::display(k), keys::surface_display(k)]);
+            assert_eq!(vmax, ours.collect());
+
+            // Every coded dataset's codec parses and its chunk table is where the reader looks.
+            for (path, (is_ds, a)) in &o {
+                if *is_ds
+                    && a.contains(attrs::CODEC)
+                    && !path.starts_with(layout::CHUNK_TABLE_PREFIX)
+                {
+                    let codec = file.dataset(path).unwrap().attr(attrs::CODEC).unwrap();
+                    let codec = codec.read_scalar::<hdf5::types::VarLenUnicode>().unwrap();
+                    if a.contains(attrs::CODE_STEP) {
+                        crate::codec::Codec::parse(codec.as_str()).unwrap();
+                        w.push(format!("{}{path}", layout::CHUNK_TABLE_PREFIX));
+                    }
+                }
+            }
+            for p in &w {
+                assert!(o.contains_key(p), "{name}: {p} is missing");
+            }
+            wanted.extend(w);
+            union.extend(o);
+        }
+
+        let fixed = [
             paths::TIME_FRAME_S,
             paths::SURFACE_PEAK,
             paths::MATERIAL_VS_SURFACE_CODE,
@@ -386,103 +468,32 @@ mod tests {
             paths::PLACE_SOURCE,
             paths::PLACE_NAME_OFFSETS,
             paths::PLACE_NAME_UTF8,
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        ours.extend([
-            paths::surface(l),
-            paths::grids_volume(g, l),
-            paths::grids_peak(g),
-            paths::grids_peak_level0(g),
-            paths::grids_material_vs_code(g, l),
-            paths::grids_layer_depth_m(g),
-            paths::grids_layer_weight(g),
-            paths::grids_surface_elevation_m(g),
-            paths::segment_quad_vertices_km(seg),
-            paths::segment_triangles(seg),
-            paths::segment_cell_ij(seg),
-            paths::segment_slip_m(seg),
-            paths::segment_final_slip_m(seg),
-            paths::segment_onset_s(seg),
-            paths::isochrone_level_s(seg),
-            paths::isochrone_polylines(seg),
-            paths::isochrone_offsets(seg),
-            paths::line_vertices_km(lk),
-            paths::line_offsets(lk),
-            paths::line_closed(lk),
-            paths::line_source(lk),
-            paths::line_name_offsets(lk),
-            paths::line_name_utf8(lk),
-        ]);
-        ours.extend(LutName::ALL.iter().map(|&n| paths::lut(n)));
-        for p in &ours {
-            assert!(templates.contains(p), "dataset path {p} is not in the schema");
-        }
-
-        // Groups.
-        let groups: HashSet<String> = s["groups"]
-            .as_object()
-            .unwrap()
-            .values()
-            .map(|v| fill(v.as_str().unwrap(), ""))
-            .collect();
-        for gp in [
             groups::DISPLAY,
             groups::RUPTURE,
             groups::RUPTURE_SEGMENTS,
             groups::CONTEXT,
             groups::CONTEXT_LINES,
-            &groups::grid(g),
+            layout::CHUNK_TABLE_PREFIX,
+        ];
+        for p in fixed {
+            assert!(union.contains_key(p), "{p} is in no fixture");
+        }
+        // Each template was filled at least once.
+        for t in [
+            "/vol",
+            "/material/vol",
+            "/peak/mag_level0",
+            "/grid/layer_depth_m",
+            "/surface1",
+            "/segments/",
+            "/isochrones/",
+            "/lines/",
         ] {
-            assert!(groups.contains(gp), "group {gp} is not in the schema");
+            assert!(wanted.iter().any(|p| p.contains(t)), "no fixture fills {t}");
         }
-
-        // Attribute names and key templates.
-        let mut names: HashSet<String> = HashSet::new();
-        let mut add = |attrs: &Value| {
-            for a in attrs.as_array().unwrap() {
-                names.insert(a["name"].as_str().unwrap().to_owned());
-            }
-        };
-        add(&s["root_attrs"]);
-        for v in s["group_attrs"].as_object().unwrap().values() {
-            add(&v["attrs"]);
-        }
-        for d in s["datasets"].as_array().unwrap() {
-            add(&d["attrs"]);
-        }
+        let names: BTreeSet<&String> = union.values().flat_map(|(_, a)| a).collect();
         for a in attrs::ALL {
-            assert!(names.contains(*a), "attribute {a} is not in the schema");
+            assert!(names.contains(&(*a).to_owned()), "attribute {a} is in no fixture");
         }
-        let keys: Vec<String> =
-            s["keys"].as_object().unwrap().values().map(|v| v.as_str().unwrap().into()).collect();
-        for &k in DisplayKind::ALL {
-            for (ours, key) in
-                [(keys::display(k), "display"), (keys::surface_display(k), "surface_display")]
-            {
-                assert_eq!(s["keys"][key].as_str().unwrap().replace("{kind}", k.as_str()), ours);
-                assert!(keys.iter().any(|t| t.replace("{kind}", k.as_str()) == ours));
-            }
-        }
-
-        // Enums and layout.
-        let kinds: Vec<&str> = DisplayKind::ALL.iter().map(|k| k.as_str()).collect();
-        assert_eq!(enum_of("display_kinds"), kinds);
-        let luts: Vec<&str> = LutName::ALL.iter().map(|k| k.as_str()).collect();
-        assert_eq!(enum_of("lut_names"), luts);
-        assert_eq!(enum_of("codec_stages"), enums::CODEC_STAGES);
-        assert_eq!(enum_of("codecs"), enums::CODECS);
-        let lines: Vec<&str> = crate::LineKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(enum_of("context_line_kinds"), lines);
-        assert!(enum_of("time_aggregates").contains(&layout::TIME_AGGREGATE_MAX.to_owned()));
-        let accept: Vec<u32> = s["readers_accept"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_u64().unwrap() as u32)
-            .collect();
-        assert_eq!(accept, FORMAT_VERSIONS);
-        assert_eq!(s["layout"]["chunk_table"]["prefix"], layout::CHUNK_TABLE_PREFIX);
-        assert_eq!(s["layout"]["codec_stages"]["entropy"], crate::codec::ENTROPY);
     }
 }

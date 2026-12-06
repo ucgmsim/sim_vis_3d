@@ -72,16 +72,6 @@ pub(crate) fn line_style(kind: LineKind) -> LineStyle {
     }
 }
 
-/// Whether a line kind's layer is on.
-pub(crate) fn line_on(layers: &Layers, kind: LineKind) -> bool {
-    layers.any(|d| d == Drawn::Line(kind))
-}
-
-/// Whether a place kind's layer is on.
-pub(crate) fn place_on(layers: &Layers, kind: PlaceKind) -> bool {
-    layers.any(|d| d == Drawn::Place(kind))
-}
-
 /// Whether the attribution must be shown: the store has context and a layer is on.
 pub fn attribution_shown(scene: &SceneInfo, state: &ViewState) -> bool {
     scene.context.as_ref().is_some_and(|c| !c.attribution.is_empty()) && state.layers.any_context()
@@ -104,6 +94,10 @@ pub fn clip_rect(scene: &SceneInfo, state: &ViewState) -> Option<[[f64; 2]; 2]> 
 
 fn inside(r: &[[f64; 2]; 2], p: [f64; 2]) -> bool {
     (r[0][0]..=r[1][0]).contains(&p[0]) && (r[0][1]..=r[1][1]).contains(&p[1])
+}
+
+fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
 }
 
 /// The mesh lattice of the top face for a frame (see [`crate::render::topo`]): vertices at
@@ -219,41 +213,30 @@ pub(crate) fn drape(
     pts: &[[f64; 2]],
     closed: bool,
     max_seg_km: f64,
-    clip: Option<&[[f64; 2]; 2]>,
+    clip: &[[f64; 2]; 2],
 ) -> Vec<Vec<DVec3>> {
-    let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
     if pts.len() < 2 {
         return Vec::new();
     }
+    // Pieces (shorter than two points are dropped at the end) and the current one.
+    let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut cur: Vec<[f64; 2]> = Vec::new();
     let n = pts.len();
     let segs = if closed && pts[0] != pts[n - 1] { n } else { n - 1 };
-    let mut cur: Vec<[f64; 2]> = Vec::new();
     let lerp =
         |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
     for s in 0..segs {
         let (a, b) = (pts[s], pts[(s + 1) % n]);
-        let (t0, t1) = match clip {
-            Some(r) => match clip_segment(r, a, b) {
-                Some(t) => t,
-                None => {
-                    if cur.len() >= 2 {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                    cur.clear();
-                    continue;
-                }
-            },
-            None => (0.0, 1.0),
+        let Some((t0, t1)) = clip_segment(clip, a, b) else {
+            out.push(std::mem::take(&mut cur));
+            continue;
         };
         let (p, q) = (lerp(a, b, t0), lerp(a, b, t1));
         if cur.last() != Some(&p) {
-            if cur.len() >= 2 {
-                out.push(std::mem::take(&mut cur));
-            }
-            cur.clear();
+            out.push(std::mem::take(&mut cur));
             cur.push(p);
         }
-        let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+        let len = dist(p, q);
         let k = if max_seg_km > 0.0 { (len / max_seg_km).ceil().max(1.0) as usize } else { 1 };
         for i in 1..=k {
             cur.push(if i == k { q } else { lerp(p, q, i as f64 / k as f64) });
@@ -262,9 +245,7 @@ pub(crate) fn drape(
             out.push(std::mem::take(&mut cur));
         }
     }
-    if cur.len() >= 2 {
-        out.push(cur);
-    }
+    out.push(cur);
     out.into_iter()
         .filter(|p| p.len() >= 2)
         .map(|p| p.into_iter().map(|[x, y]| ground.point(x, y)).collect())
@@ -282,12 +263,12 @@ pub(crate) fn draped_lines(
 ) -> Vec<(LineKind, Vec<Vec<DVec3>>)> {
     [LineKind::Road, LineKind::River, LineKind::Lake, LineKind::Coast, LineKind::Basin]
         .into_iter()
-        .filter(|k| line_on(layers, *k))
+        .filter(|&k| layers.any(|d| d == Drawn::Line(k)))
         .map(|k| {
             let pieces = ctx
                 .lines_of(k)
                 .iter()
-                .flat_map(|l| drape(ground, &l.vertices_km, l.closed, max_seg_km, Some(clip)))
+                .flat_map(|l| drape(ground, &l.vertices_km, l.closed, max_seg_km, clip))
                 .collect();
             (k, pieces)
         })
@@ -303,7 +284,7 @@ pub(crate) fn visible_places<'c>(
 ) -> Vec<(&'c Place, DVec3)> {
     ctx.places
         .iter()
-        .filter(|p| place_on(layers, p.kind) && inside(clip, p.xy_km))
+        .filter(|p| layers.any(|d| d == Drawn::Place(p.kind)) && inside(clip, p.xy_km))
         .map(|p| (p, ground.point(p.xy_km[0], p.xy_km[1])))
         .collect()
 }
@@ -571,8 +552,6 @@ pub(crate) fn label_candidates(
             }
         }
         let cell = scene.grid.h_m[0].min(scene.grid.h_m[1]) / 1000.0;
-        let dist =
-            |a: [f64; 2], b: [f64; 2]| ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
         for (rank, name) in names.into_iter().enumerate() {
             // The longest on-screen run (screen length) of samples that are in front, in
             // view and not hidden, over every piece of the name; the label goes at its
@@ -586,7 +565,7 @@ pub(crate) fn label_candidates(
                 run.clear();
             };
             for l in ctx.lines_of(LineKind::Basin).iter().filter(|l| l.name == name) {
-                for piece in drape(&ground, &l.vertices_km, l.closed, 12.0 * cell, Some(&clip)) {
+                for piece in drape(&ground, &l.vertices_km, l.closed, 12.0 * cell, &clip) {
                     let mut run = Vec::new();
                     for q in piece {
                         let (px, front) = proj.px(q);
@@ -640,7 +619,7 @@ pub(crate) fn place_at_px<'s>(
         .into_iter()
         .filter_map(|(p, pos)| {
             let (q, front) = proj.px(pos);
-            let d = ((q[0] - px[0]).powi(2) + (q[1] - px[1]).powi(2)).sqrt();
+            let d = dist(q, px);
             (front && d <= radius_px && !proj.occluded(&ground, scene, &clip, pos))
                 .then_some((p, d))
         })
@@ -662,7 +641,7 @@ mod tests {
             &[[1.0, 1.0], [5.0, 1.0], [15.0, 1.0], [15.0, 5.0], [5.0, 5.0]],
             false,
             1.0,
-            Some(&r),
+            &r,
         );
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(p.iter().flatten().all(|q| q.x <= 10.0 + 1e-9 && (q.z - LIFT_KM).abs() < 1e-12));
@@ -670,12 +649,12 @@ mod tests {
             p.iter().all(|piece| piece.windows(2).all(|s| (s[1] - s[0]).length() <= 1.0 + 1e-9))
         );
         // A closed ring is closed.
-        let ring = drape(&g, &[[1.0, 1.0], [2.0, 1.0], [2.0, 2.0]], true, 0.0, Some(&r));
+        let ring = drape(&g, &[[1.0, 1.0], [2.0, 1.0], [2.0, 2.0]], true, 0.0, &r);
         assert_eq!(ring.len(), 1);
         assert_eq!(ring[0].len(), 4);
         assert_eq!(ring[0][0], ring[0][3]);
         // Wholly outside: nothing.
-        assert!(drape(&g, &[[11.0, 1.0], [12.0, 1.0]], false, 1.0, Some(&r)).is_empty());
+        assert!(drape(&g, &[[11.0, 1.0], [12.0, 1.0]], false, 1.0, &r).is_empty());
     }
 
     #[test]
