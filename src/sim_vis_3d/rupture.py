@@ -19,7 +19,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final
 
 import numpy as np
 import xarray as xr
@@ -232,25 +232,26 @@ def _read_segment(name: str, group: xr.Dataset) -> RuptureSegment:
 # --------------------------------------------------------------------------
 
 
+def _file_to_sw4_m(
+    points_km: NDArray, georef: Sw4Georef, crs_wkt: str
+) -> NDArray[np.float64]:
+    """``(N, 3)`` fields-file points (east, north in `crs_wkt`, depth down; km) in SW4 m."""
+    x_m, y_m = georef.crs_to_sw4(
+        points_km[:, 0] * M_PER_KM, points_km[:, 1] * M_PER_KM, crs_wkt
+    )
+    return np.stack(
+        [np.asarray(x_m, float), np.asarray(y_m, float), points_km[:, 2] * M_PER_KM],
+        axis=-1,
+    )
+
+
 def file_to_world_km(
     points_km: NDArray, georef: Sw4Georef, crs_wkt: str
 ) -> NDArray[np.float64]:
     """Take ``(..., 3)`` fields-file points (east, north in `crs_wkt`, depth down; km) to world km."""
     points = np.asarray(points_km, dtype=np.float64)
-    flat = points.reshape(-1, 3)
-    x_m, y_m = georef.crs_to_sw4(flat[:, 0] * M_PER_KM, flat[:, 1] * M_PER_KM, crs_wkt)
-    sw4 = np.stack(
-        [np.asarray(x_m, float), np.asarray(y_m, float), flat[:, 2] * M_PER_KM],
-        axis=-1,
-    )
+    sw4 = _file_to_sw4_m(points.reshape(-1, 3), georef, crs_wkt)
     return np.asarray(sw4_to_world_km(sw4), dtype=np.float64).reshape(points.shape)
-
-
-def segment_nodes_world_km(
-    seg: RuptureSegment, georef: Sw4Georef, crs_wkt: str
-) -> NDArray[np.float64]:
-    """Place a segment's ``(nd + 1, ns + 1)`` nodes in the world frame (km)."""
-    return file_to_world_km(seg.nodes_km, georef, crs_wkt)
 
 
 def segment_quads(
@@ -274,7 +275,7 @@ def segment_quads(
     cell_ij : NDArray[np.uint32]
         ``(Nc, 2)`` (dip, strike) index of each occupied cell, C order.
     """
-    nodes = segment_nodes_world_km(seg, georef, crs_wkt)
+    nodes = file_to_world_km(seg.nodes_km, georef, crs_wkt)
     ij = seg.cell_ij
     a, b = ij[:, 0], ij[:, 1]
     corners = np.stack(
@@ -301,7 +302,7 @@ def _occupied_pulses(
 ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
     """Pulse offsets, sample counts and onsets of the occupied cells, C order."""
     occupied = seg.occupied
-    samples = np.where(occupied, seg.pulse_samples, 0)[occupied]
+    samples = seg.pulse_samples[occupied]
     offsets = np.clip(seg.pulse_offset[occupied], 0, seg.slip_rate_m_s.size)
     return offsets, samples, seg.onset_s[occupied]
 
@@ -412,14 +413,7 @@ def rigidity_sw4(
         raise ValueError(
             f"vs {vs.shape} and rho {rho.shape} are not the grid's {grid.shape}"
         )
-    centres = cell_centres_km(seg)[seg.occupied]
-    x_m, y_m = georef.crs_to_sw4(
-        centres[:, 0] * M_PER_KM, centres[:, 1] * M_PER_KM, crs_wkt
-    )
-    sw4 = np.stack(
-        [np.asarray(x_m, float), np.asarray(y_m, float), centres[:, 2] * M_PER_KM],
-        axis=-1,
-    )
+    sw4 = _file_to_sw4_m(cell_centres_km(seg)[seg.occupied], georef, crs_wkt)
     index = np.rint((sw4 - np.asarray(grid.origin_m)) / grid.h_m).astype(np.int64)
     outside = np.any((index < 0) | (index >= np.asarray(grid.shape)), axis=-1)
     if outside.any():
@@ -580,37 +574,14 @@ def hypocentre_segment(rupture: Rupture) -> str:
     return first_cell(rupture)[0]
 
 
-def hypocentre_world_km(
-    rupture: Rupture,
-    georef: Sw4Georef,
-    *,
-    method: Literal["auto", "chart", "onset"] = "auto",
-) -> NDArray[np.float64]:
-    """Place the hypocentre in the world frame.
+def hypocentre_world_km(rupture: Rupture, georef: Sw4Georef) -> NDArray[np.float64]:
+    """Place the hypocentre in the world frame (km).
 
-    Parameters
-    ----------
-    rupture : Rupture
-        The rupture.
-    georef : Sw4Georef
-        SW4's georeference.
-    method : {"auto", "chart", "onset"}, optional
-        ``"chart"``: the recorded hypocentre, bilinear on its cell's nodes
-        (`hypocentre_on_chart_km`). ``"onset"``: the centre of the occupied
-        cell with the earliest onset. ``"auto"``: the chart if the file
-        records a hypocentre, else the onset.
-
-    Returns
-    -------
-    NDArray[np.float64]
-        ``(3,)`` world position (km).
-
-    Raises
-    ------
-    ValueError
-        For ``method="chart"`` on a rupture with no recorded hypocentre.
+    The recorded hypocentre, bilinear on its cell's nodes
+    (`hypocentre_on_chart_km`), else the centre of the occupied cell with the
+    earliest onset.
     """
-    if method == "chart" or (method == "auto" and rupture.hypocentre is not None):
+    if rupture.hypocentre is not None:
         point = hypocentre_on_chart_km(rupture)
     else:
         name, (a, b) = first_cell(rupture)

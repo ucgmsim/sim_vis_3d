@@ -16,7 +16,7 @@ from sim_vis_3d.cli import app
 from sim_vis_3d.geometry import Sw4Georef
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import prepare as pp
-from sim_vis_3d.store import schema
+from sim_vis_3d.store.verify import verify_store
 
 RCH_GRID = {
     "proj": "tmerc",
@@ -276,7 +276,7 @@ def test_add_context_validates_and_reads_back(
 ) -> None:
     """A store with /context validates; the group holds the clipped tables."""
     path = copy_store(stores[name])
-    assert schema.validate_store(path) == []  # without context
+    assert verify_store(path) == []  # without context
     counts = ctx.add_context(path, stores["tables"])
     assert counts == {
         "towns": 2,
@@ -287,7 +287,7 @@ def test_add_context_validates_and_reads_back(
         "road": 0,
         "basin": 2,
     }
-    assert schema.validate_store(path) == []
+    assert verify_store(path) == []
     with h5py.File(path, "r") as file:
         frame = ctx.StoreFrame.from_file(file)
         stored = ctx.read_context(file)
@@ -322,7 +322,7 @@ def test_refresh_without_basins(
     path = copy_store(stores["flat"])
     ctx.add_context(path, stores["tables"])
     ctx.add_context(path, stores["tables"], basins=False)
-    assert schema.validate_store(path) == []
+    assert verify_store(path) == []
     with h5py.File(path, "r") as file:
         stored = ctx.read_context(file)
     assert stored is not None and "basin" not in stored.lines
@@ -348,7 +348,7 @@ def test_interrupted_write_leaves_old_group(
         del context.lines["bogus"]
         ctx.write_context(file, context)
         assert ctx.TEMPORARY_GROUP not in file
-    assert schema.validate_store(path) == []
+    assert verify_store(path) == []
 
 
 def test_validator_catches_bad_context(
@@ -362,10 +362,10 @@ def test_validator_catches_bad_context(
         offsets[-1] = offsets[-1] + 1
         file[fmt.PLACE_KIND][0] = 7
         del file[fmt.LINE_NAME_UTF8.format(line_kind="lake")]
-    problems = "\n".join(schema.validate_store(path))
+    problems = "\n".join(verify_store(path))
     assert "context_offsets" in problems
     assert "context_codes" in problems
-    assert "lacks" in problems
+    assert "lines/lake/name_utf8 is missing" in problems
 
 
 def test_missing_tables_raise(tmp_path: Path) -> None:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any, Final
@@ -347,6 +347,17 @@ class Layout:
         """Get the per-axis halving step (1 or 2) from level - 1 to `level` > 0."""
         f, p = self.factors[level], self.factors[level - 1]
         return (f[0] // p[0], f[1] // p[1], f[2] // p[2])
+
+    def pyramid(self, values: NDArray, *, k: bool = True) -> Iterator[NDArray]:
+        """Yield level-0 ``(..., ni, nj, nk)`` `values`, then each level's `halve`.
+
+        ``k=False`` keeps the k axis (surfaces, given as ``(..., ni, nj, 1)``).
+        """
+        for level in range(self.levels):
+            if level:
+                si, sj, sk = self.step(level)
+                values = halve(values, (si, sj, sk if k else 1))
+            yield values
 
     def volume_shape(self, level: int) -> tuple[int, int, int]:
         """Get the (ni_L, nj_L, nk_L) of a volume level, with nk_0 = `level0_nk`."""

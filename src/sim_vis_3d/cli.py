@@ -1,4 +1,4 @@
-"""The ``sim-vis-3d`` command line: prepare, info, context, verify and schema.
+"""The ``sim-vis-3d`` command line: prepare, info, context and verify.
 
 Every command exits 0 on success and non-zero on failure (2 for bad input).
 """
@@ -294,35 +294,12 @@ def _text(record: dict[str, Any]) -> Iterator[str]:
 
 @app.command()
 def verify(store: Annotated[Path, typer.Argument(help="The *.svs.h5 store.")]) -> None:
-    """Check a store against the schema and every chunk-table row against HDF5."""
-    from sim_vis_3d.store.schema import validate_store
+    """Check that a store is complete, consistent and decodable."""
+    from sim_vis_3d.store.verify import verify_store
 
-    problems = validate_store(store)
-    if not problems:
-        with _open_store(store) as view:
-            problems = view.check_chunk_tables()
+    problems = verify_store(store)
     for problem in problems:
         typer.echo(problem, err=True)
     if problems:
         raise typer.Exit(1)
     typer.echo(f"{store}: ok")
-
-
-@app.command()
-def schema(
-    check: Annotated[bool, typer.Option(help="Check instead of writing.")] = False,
-    path: Annotated[Path | None, typer.Option(help="The schema file.")] = None,
-) -> None:
-    """Write schema/svs-format.json from format.py, or check it is up to date."""
-    from sim_vis_3d.store import schema as store_schema
-
-    target = path or store_schema.DEFAULT_PATH
-    if check:
-        message = store_schema.check(target)
-        if message:
-            typer.echo(message, err=True)
-            raise typer.Exit(1)
-        typer.echo(f"{target} is up to date.")
-        return
-    store_schema.write(target)
-    typer.echo(str(target))

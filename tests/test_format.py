@@ -24,32 +24,6 @@ def _fields(template: str) -> set[str]:
     return {f for _, f, _, _ in string.Formatter().parse(template) if f}
 
 
-def test_version() -> None:
-    """Format 3; codecs and frame string."""
-    assert fmt.FORMAT_VERSION == 3
-    assert fmt.WORLD_FRAME == "X=y/1000,Y=x/1000,Z=-z/1000 km"
-    assert fmt.LIBVER == ("v110", "latest")
-    assert (fmt.ZSTD_FILTER_ID, fmt.ZSTD_LEVEL) == (32015, 3)
-    assert (fmt.GZIP_FILTER_ID, fmt.GZIP_LEVEL) == (1, 4)
-
-
-def test_layout_constants() -> None:
-    """One field, cubic chunks, a 2x pyramid bounded by 2 M values."""
-    assert fmt.VOLUME_CHUNK == (1, 64, 64, 32)
-    assert fmt.SURFACE_CHUNK == (1, 256, 256)
-    assert fmt.PYRAMID_MIN_EXTENT == 16
-    assert fmt.PYRAMID_MAX_VALUES == 2_000_000
-    assert (fmt.DECADES, fmt.BITS) == (4, 8)
-    assert set(fmt.CODED_DATASETS) == {
-        fmt.SURFACE,
-        fmt.SURFACE_PEAK,
-        fmt.GRIDS_VOLUME,
-        fmt.GRIDS_PEAK,
-        fmt.GRIDS_PEAK_LEVEL0,
-    }
-    assert fmt.CODE_STEPS == (1, 3)
-
-
 def test_attribute_names_unique() -> None:
     """No two root, coded or rupture attributes share a name."""
     assert len(set(fmt.ROOT_ATTRS)) == len(fmt.ROOT_ATTRS) == 30
@@ -61,8 +35,8 @@ def test_attribute_names_unique() -> None:
 def test_every_dataset_has_dtype_and_units() -> None:
     """The dtype and units tables cover the same datasets; coded data is u1."""
     assert set(fmt.DATASET_UNITS) == set(fmt.DATASET_DTYPES)
-    assert set(fmt.DATASET_SHAPES) == set(fmt.DATASET_DTYPES)
-    for template in fmt.CODED_DATASETS:
+    coded = (fmt.SURFACE, fmt.SURFACE_PEAK, fmt.GRIDS_VOLUME, fmt.GRIDS_PEAK)
+    for template in coded:
         assert fmt.DATASET_DTYPES[template] == "|u1"
         assert fmt.DATASET_UNITS[template] == fmt.UNITS_VELOCITY
 

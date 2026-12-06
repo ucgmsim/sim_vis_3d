@@ -1,15 +1,14 @@
 """Names, attributes, units, version and companding of the scene store (``*.svs.h5``).
 
-The on-disk contract between ``prepare`` and every reader, including the Rust
-viewer (``schema/svs-format.json`` is generated from it, constants' docstrings
-included): dataset paths, attribute names, dtypes, units, chunk rules, the
-version, and the one definition of the companding (`compand`, `expand`). Paths
+The on-disk contract between ``prepare`` and every reader (the Rust viewer's
+``svs_store::schema`` mirrors it by hand): dataset paths, attribute names,
+dtypes, units, chunk rules, the version, and the one definition of the
+companding (`compand`, `expand`). Paths
 are `str.format` templates; wavefield axes are SW4's ``[t, i, j, k]`` with
 k = 0 the free surface. DESIGN.md section 4 describes the layout.
 """
 
 import math
-from collections.abc import Mapping
 from typing import Final
 
 import numpy as np
@@ -23,8 +22,6 @@ FORMAT_VERSION: Final = 3
 """Version of the store format, stored in root attribute `ATTR_FORMAT_VERSION`.
 Readers refuse any other; any change a reader must know about bumps it."""
 
-FILE_SUFFIX: Final = ".svs.h5"
-"""Conventional file-name suffix of a scene store."""
 
 LIBVER: Final = ("v110", "latest")
 """``h5py.File(libver=...)`` when writing: HDF5 1.10 or later (fixed-array
@@ -45,8 +42,6 @@ coded dataset. A chunk's stored bytes are one zstd frame."""
 ZSTD_LEVEL: Final = 3
 """zstd compression level of coded datasets."""
 
-GZIP_FILTER_ID: Final = 1
-"""HDF5 filter id of gzip (deflate), the one filter of every other dataset."""
 
 GZIP_LEVEL: Final = 4
 """gzip level of every dataset that is not coded."""
@@ -72,9 +67,6 @@ CHUNK_TABLE_PREFIX: Final = "/index"
 CHUNK_TABLE_DTYPE: Final = "<u8"
 """Dtype of chunk tables."""
 
-CHUNK_TABLE_COLUMNS: Final = ("offset", "size")
-"""Columns of a chunk table: the chunk's byte offset in the file and its
-stored (compressed) size."""
 
 UNITS_BYTES: Final = "B"
 """Unit of chunk tables (bytes)."""
@@ -291,11 +283,9 @@ ATTR_TIME_STRIDE: Final = "time_stride"
 """Root attribute: SW4 frames per stored frame, the window length (int >= 1;
 the last window may be shorter)."""
 ATTR_TIME_AGGREGATE: Final = "time_aggregate"
-"""Root attribute: one of `TIME_AGGREGATES` (str): ``none`` stores every SW4
+"""Root attribute (str): ``none`` stores every SW4
 frame (time_stride 1); ``max`` stores the per-node maximum of mag over each
 window of time_stride SW4 frames (preset ``small``, an envelope)."""
-TIME_AGGREGATES: Final = ("none", "max")
-"""Values of `ATTR_TIME_AGGREGATE`."""
 ATTR_INPUT_TOLERANCE: Final = "input_tolerance_m_s"
 """Root attribute: absolute error bound of the ``.ssi`` (m/s, float): the
 effective H5Z-ZFP fixed-accuracy tolerance 2^minexp, 0 if the file is
@@ -310,7 +300,8 @@ then in index space and has the ``/grid`` datasets."""
 ATTR_F_MAX_HZ: Final = "f_max_hz"
 """Root attribute: estimated maximum frequency of the wavefield (Hz, float)."""
 ATTR_F_MAX_SOURCE: Final = "f_max_source"
-"""Root attribute: one of `F_MAX_SOURCES` (str)."""
+"""Root attribute (str): ``prefilter`` (SW4's lowpass prefilter corner) or
+``spectrum`` (the 99% energy frequency of sampled nodes' power spectrum)."""
 ATTR_WORLD_FRAME: Final = "world_frame"
 """Root attribute: equal to `WORLD_FRAME` (str)."""
 ATTR_LAYOUT: Final = "layout"
@@ -393,9 +384,6 @@ N <= L < levels (and level 0 over a slab, `ATTR_LEVEL0_NK`), `GRIDS_PEAK` is
 stored at level N and the Vs codes start at level N; the surface pyramid
 (``/surface{L}/mag``) and the surface peak always start at level 0."""
 
-F_MAX_SOURCES: Final = ("prefilter", "spectrum")
-"""Values of `ATTR_F_MAX_SOURCE`: SW4's lowpass prefilter corner, or the 99%
-energy frequency of the averaged power spectrum of sampled nodes."""
 
 # ==========================================================================
 # Coded-dataset attributes
@@ -441,12 +429,6 @@ CODEC_KDIFF_IDIFF_ZSTD: Final = "kdiff+idiff+zstd"
 """Default codec of volume codes at code step > 1."""
 CODEC_LORENZO2_ZSTD: Final = "lorenzo2+zstd"
 """Default codec of surface, surface-peak and surface-Vs codes."""
-CODECS: Final = (
-    CODEC_IDIFF_JDIFF_ZSTD,
-    CODEC_KDIFF_IDIFF_ZSTD,
-    CODEC_LORENZO2_ZSTD,
-)
-"""Codecs `prepare` writes (any `parse_codec`-valid pipeline is readable)."""
 
 ATTR_CODE_STEP: Final = "code_step"
 """Coded-dataset attribute: the code quantisation step S of `CODE_STEPS`. With
@@ -579,13 +561,6 @@ FRAME_MAX: Final = "/stats/frame_max"
 """Dataset ``(nt,)`` f32, m/s: per stored frame, the maximum over level-0
 nodes of the field."""
 
-STATS_MEASURES: Final = ("mag",)
-"""Measures with statistics: the per-node peaks of the stored field, the
-velocity magnitude ``mag = sqrt(vx² + vy² + vz²)`` (the only field a store
-holds)."""
-
-STATS_STATISTICS: Final = ("p50", "p99", "p99.9", "max")
-"""Statistics over nodes of each measure's per-node peaks."""
 
 STATS_KEY: Final = "{measure}_{statistic}"
 """`STATS` attribute over all level-0 volume nodes, e.g. ``mag_p99.9`` (vref)."""
@@ -762,16 +737,6 @@ GRID_ATTRS: Final = (
 the grid: ``h_m`` its stored level-0 spacing after decimation, ``shape`` its
 level-0 node counts, ``layout`` its pyramid)."""
 
-GRID_ATTRS_OPTIONAL: Final = (
-    ATTR_LEVEL0_NK,
-    ATTR_SLAB_DEPTH_M,
-    ATTR_Z_FIRST_M,
-    ATTR_Z_LAST_M,
-    ATTR_SURFACE_ELEVATION,
-    ATTR_LAYER_FIT_ERROR_M,
-    ATTR_TOP_SURFACE_FIT_ERROR_M,
-)
-"""`GRIDS_GROUP` attributes present for Cartesian or curvilinear grids only."""
 
 # ==========================================================================
 # Display
@@ -899,19 +864,13 @@ Strings are UTF-8 bytes in a ``|u1`` blob with a ``<u4`` offsets array (name
 n is ``name_utf8[name_offsets[n]:name_offsets[n + 1]]``), so a reader needs no
 HDF5 string type."""
 
-CONTEXT_PLACES: Final = "/context/places"
-"""Group of the labelled points, one row per place across its datasets,
-ordered by kind then rank."""
-
-CONTEXT_LINES: Final = "/context/lines"
-"""Group of one group per `CONTEXT_LINE_KINDS` value present."""
 
 CONTEXT_PLACE_KINDS: Final = ("town", "station")
 """Values of `PLACE_KIND`, by code: 0 a populated place (city, town, village
 or hamlet), 1 a seismic station."""
 
 CONTEXT_LINE_KINDS: Final = ("coast", "lake", "river", "road", "basin")
-"""Line kinds under `CONTEXT_LINES`: coastline rings, lake outlines, wide
+"""Line kinds under ``/context/lines``: coastline rings, lake outlines, wide
 river outlines, state highways and sedimentary basin outlines."""
 
 ATTR_CONTEXT_SOURCES: Final = "sources"
@@ -987,17 +946,9 @@ LINE_NAME_UTF8: Final = "/context/lines/{line_kind}/name_utf8"
 """Dataset ``(nbl,)`` u1: feature names (e.g. basin names), UTF-8, concatenated."""
 
 # ==========================================================================
-# Dataset tables, for checking writers and non-Python readers
+# Dataset tables, for writers and `verify`
 # ==========================================================================
 
-CODED_DATASETS: Final = (
-    SURFACE,
-    SURFACE_PEAK,
-    GRIDS_VOLUME,
-    GRIDS_PEAK,
-    GRIDS_PEAK_LEVEL0,
-)
-"""Path templates of the coded (u1, zstd, chunk-tabled) datasets."""
 
 DATASET_DTYPES: Final = {
     TIME_FRAME_S: "<f8",
@@ -1089,148 +1040,3 @@ DATASET_UNITS: Final = {
 }
 """Value of the ``units`` attribute of every dataset, keyed by its path
 template."""
-
-ATTR_TYPES: Final[Mapping[str, str]] = {
-    # Root attributes, required.
-    ATTR_FORMAT_VERSION: "int",
-    ATTR_CREATED_BY: "str",
-    ATTR_CREATED_UTC: "str",
-    ATTR_SOURCE_SSI: "str",
-    ATTR_SOURCE_INPUT: "str",
-    ATTR_SOURCE_FIELDS: "str",
-    ATTR_SSI_HEADER_SHA256: "str",
-    ATTR_H_M: "float",
-    ATTR_SOURCE_H_M: "float",
-    ATTR_SOURCE_FACTORS: "int[3]",
-    ATTR_ORIGIN_M: "float[3]",
-    ATTR_SHAPE: "int[3]",
-    ATTR_LEVELS: "int",
-    ATTR_AZIMUTH_DEG: "float",
-    ATTR_LON_LAT_ORIGIN: "float[2]",
-    ATTR_PROJECTION: "str",
-    ATTR_DUMP_INTERVAL: "int",
-    ATTR_SOLVER_DT_S: "float",
-    ATTR_TIME_STRIDE: "int",
-    ATTR_TIME_AGGREGATE: "str",
-    ATTR_INPUT_TOLERANCE: "float",
-    ATTR_FRAME_DT_S: "float",
-    ATTR_CURVILINEAR: "bool",
-    ATTR_F_MAX_HZ: "float",
-    ATTR_F_MAX_SOURCE: "str",
-    ATTR_WORLD_FRAME: "str",
-    ATTR_LAYOUT: "json",
-    ATTR_VOLUME_FINEST_LEVEL: "int",
-    ATTR_GRID_COUNT: "int",
-    ATTR_INTERFACE_LAYER: "str",
-    # Root attributes, optional.
-    ATTR_PREPARE_OPTIONS: "json",
-    ATTR_COMPRESSION_RATIO: "float",
-    # Group attributes: /grids/{grid} (others as the root's).
-    ATTR_LEVEL0_NK: "int",
-    ATTR_SLAB_DEPTH_M: "float",
-    ATTR_SW4_GRID_INDEX: "int",
-    ATTR_SOURCE_INDEX_START: "int[3]",
-    ATTR_SOURCE_K_DROPPED: "int",
-    ATTR_Z_FIRST_M: "float",
-    ATTR_Z_LAST_M: "float",
-    ATTR_DEPTH_TOP_M: "float",
-    ATTR_DEPTH_BOTTOM_M: "float",
-    ATTR_SURFACE_ELEVATION: "str",
-    ATTR_LAYER_FIT_ERROR_M: "float",
-    ATTR_TOP_SURFACE_FIT_ERROR_M: "float",
-    # Group attributes: /stats and /display.
-    STATS_KEY: "float",
-    SURFACE_STATS_KEY: "float",
-    DISPLAY_KEY: "float",
-    SURFACE_DISPLAY_KEY: "float",
-    # Group attributes: /rupture.
-    ATTR_CRS_WKT: "str",
-    ATTR_HYPOCENTRE_WORLD_KM: "float[3]",
-    ATTR_HYPOCENTRE_SEGMENT: "str",
-    ATTR_M0_GENERATOR_NM: "float",
-    ATTR_M0_SW4_NM: "float",
-    ATTR_PULSE_DT_S: "float",
-    ATTR_SLIP_MAX_M: "float",
-    ATTR_SOURCE_FORMAT_VERSION: "int",
-    # Group attributes: /context.
-    ATTR_CONTEXT_SOURCES: "json",
-    ATTR_CONTEXT_ATTRIBUTION: "str",
-    ATTR_CONTEXT_PLACE_MARGIN_KM: "float",
-    ATTR_CONTEXT_TOLERANCE_KM: "float",
-    # Dataset attributes.
-    ATTR_UNITS: "str",
-    ATTR_COMPANDING: "str",
-    ATTR_VREF: "float",
-    ATTR_VCLIP: "float",
-    ATTR_DECADES: "float",
-    ATTR_BITS: "int",
-    ATTR_FORMULA: "str",
-    ATTR_CODEC: "str",
-    ATTR_CODE_STEP: "int",
-    ATTR_FACTORS: "int[3]",
-    "p1": "float",
-    "p99": "float",
-    "min": "float",
-    "max": "float",
-    ATTR_VP_MAX: "float",
-}
-"""Type of every attribute, keyed by its name (or name template). Types are
-``"int"``, ``"float"``, ``"bool"``, ``"str"``, ``"json"`` (a str holding a
-JSON object) and ``"int[N]"`` or ``"float[N]"`` (a 1-D array of N values)."""
-
-DATASET_SHAPES: Final[Mapping[str, tuple[str | int, ...]]] = {
-    TIME_FRAME_S: ("nt",),
-    SURFACE: ("nt", "ni_L", "nj_L"),
-    SURFACE_PEAK: ("ni", "nj"),
-    FRAME_MAX: ("nt",),
-    MATERIAL_VS_SURFACE_CODE: ("ni", "nj"),
-    GRID_SURFACE_ELEVATION_M: ("ni", "nj"),
-    GRID_LAYER_DEPTH_M: ("nk",),
-    GRID_LAYER_WEIGHT: ("nk",),
-    GRIDS_VOLUME: ("nt", "ni_gL", "nj_gL", "nkv_gL"),
-    GRIDS_PEAK: ("ni_gN", "nj_gN", "nk_gN"),
-    GRIDS_PEAK_LEVEL0: ("ni_g", "nj_g", "nk_slab_g"),
-    GRIDS_MATERIAL_VS_CODE: ("ni_gL", "nj_gL", "nkv_gL"),
-    GRIDS_LAYER_DEPTH_M: ("nk_g",),
-    GRIDS_LAYER_WEIGHT: ("nk_g",),
-    GRIDS_SURFACE_ELEVATION_M: ("ni_g", "nj_g"),
-    LUT: LUT_SHAPE,
-    SEGMENT_QUAD_VERTICES_KM: ("4*Nc", 3),
-    SEGMENT_TRIANGLES: ("2*Nc", 3),
-    SEGMENT_CELL_IJ: ("Nc", 2),
-    SEGMENT_SLIP_M: ("nr", "Nc"),
-    SEGMENT_FINAL_SLIP_M: ("Nc",),
-    SEGMENT_ONSET_S: ("Nc",),
-    RUPTURE_SLIP_TIME_S: ("nr",),
-    MOMENT_RATE_TIME_S: ("nm",),
-    MOMENT_RATE: ("nm",),
-    ISOCHRONE_LEVEL_S: ("nlines",),
-    ISOCHRONE_POLYLINES: ("P", 3),
-    ISOCHRONE_OFFSETS: ("nlines+1",),
-    PLACE_XY_KM: ("npl", 2),
-    PLACE_ELEVATION_M: ("npl",),
-    PLACE_KIND: ("npl",),
-    PLACE_RANK: ("npl",),
-    PLACE_SOURCE: ("npl",),
-    PLACE_NAME_OFFSETS: ("npl+1",),
-    PLACE_NAME_UTF8: ("nbp",),
-    LINE_VERTICES_KM: ("nv", 2),
-    LINE_OFFSETS: ("nf+1",),
-    LINE_CLOSED: ("nf",),
-    LINE_SOURCE: ("nf",),
-    LINE_NAME_OFFSETS: ("nf+1",),
-    LINE_NAME_UTF8: ("nbl",),
-}
-"""Symbolic shape of every dataset, keyed by its path template. An entry is
-an integer, a dimension symbol, ``"m*symbol"`` or ``"symbol+a"``. Symbols:
-``nt`` stored frames; ``ni``, ``nj``, ``nk`` the level-0 node counts
-(`ATTR_SHAPE`) of grid 0; ``ni_L``, ``nj_L`` the level-L extents
-``ceil(n / f)`` with the level's factors; ``Nc`` occupied cells of a
-segment; ``nr`` slip frames; ``nm`` moment-rate samples; ``nlines``
-isochrone polylines and ``P`` their vertices, per segment; ``npl`` context
-places and ``nbp`` their name bytes; ``nf`` features, ``nv`` vertices and
-``nbl`` name bytes of one context line kind; ``ni_g``, ``nj_g``, ``nk_g`` a
-grid's level-0 node counts (its ``shape`` attribute), ``ni_gL`` ... its level-L
-extents with its own factors and ``ni_gN`` ... those at its own
-volume_finest_level; ``nkv_gL`` equals ``nk_gL`` except at level 0, where it
-is the grid layout's ``level0_nk``; ``nk_slab_g`` a grid's `ATTR_LEVEL0_NK`."""

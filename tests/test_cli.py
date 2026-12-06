@@ -1,4 +1,4 @@
-"""The ``sim-vis-3d`` typer CLI: prepare, info, verify and schema."""
+"""The ``sim-vis-3d`` typer CLI: prepare, info and verify."""
 
 import json
 from collections.abc import Callable
@@ -77,13 +77,3 @@ def test_verify(
     bad = tmp_path / "x.svs.h5"
     bad.write_text("no")
     assert runner.invoke(app, ["info", str(bad)]).exit_code == 2
-
-
-def test_schema(tmp_path: Path) -> None:
-    """Write then check; a stale file fails the check."""
-    path = tmp_path / "s.json"
-    assert runner.invoke(app, ["schema", "--path", str(path)]).exit_code == 0
-    assert runner.invoke(app, ["schema", "--check", "--path", str(path)]).exit_code == 0
-    path.write_text("{}\n")
-    assert runner.invoke(app, ["schema", "--check", "--path", str(path)]).exit_code == 1
-    assert runner.invoke(app, ["schema", "--check"]).exit_code == 0

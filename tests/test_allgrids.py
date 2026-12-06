@@ -19,7 +19,7 @@ import pytest
 from sim_vis_3d.geometry import Axis
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import prepare as pp
-from sim_vis_3d.store.schema import validate_store
+from sim_vis_3d.store.verify import verify_store
 from sim_vis_3d.store.viewstore import ViewStore
 from sim_vis_3d.sw4.ssi import SsiFile
 
@@ -176,7 +176,7 @@ def test_mag_equals_vector_magnitude() -> None:
 
 def test_multigrid_layout(multi: Path, fake: fake_sw4.FakeAllGridsCase) -> None:
     """Format 3, /grids/{n} groups with their attributes, the surface at the root."""
-    assert validate_store(multi) == []
+    assert verify_store(multi) == []
     with h5py.File(multi, "r") as file:
         assert int(file.attrs[fmt.ATTR_FORMAT_VERSION]) == 3
         assert int(file.attrs[fmt.ATTR_GRID_COUNT]) == 3
@@ -276,7 +276,7 @@ def test_mag_mode_and_workers(tmp_path: Path) -> None:
         options=dataclasses.replace(OPTIONS, workers=2, pyramid_max_values=1000),
     )
     assert any("mode=mag" in w for w in report.warnings)
-    assert validate_store(out) == []
+    assert verify_store(out) == []
 
 
 def test_volume_finest_level_rule() -> None:
@@ -294,7 +294,7 @@ def _corrupt(
     path = copy_store(store)
     with h5py.File(path, "r+") as file:
         edit(file)
-    return validate_store(path)
+    return verify_store(path)
 
 
 def test_validator_multigrid_corruptions(
@@ -345,7 +345,7 @@ def slab_store(make_store: Callable[..., pp.PrepareReport]) -> Path:
 def test_single_grid_slab(slab_store: Path, copy_store: Callable[[Path], Path]) -> None:
     """vol0, Vs codes and the level-0 peak hold the 16 layers down to 3000 m."""
     assert pp.PrepareOptions().slab_depth_m == 3000.0
-    assert validate_store(slab_store) == []
+    assert verify_store(slab_store) == []
     with h5py.File(slab_store, "r") as file:
         assert int(file.attrs[fmt.ATTR_FORMAT_VERSION]) == fmt.FORMAT_VERSION
         assert int(file.attrs[fmt.ATTR_GRID_COUNT]) == 1
@@ -389,7 +389,7 @@ def test_convert_real_flat(tmp_path: Path) -> None:
     """The flat three-Cartesian-grid case converts and validates."""
     out = tmp_path / "flat.svs.h5"
     report = convert_real(FLAT, "allz.ssi", out)
-    assert validate_store(out) == []
+    assert verify_store(out) == []
     with ViewStore(out) as view:
         assert [g.h_m for g in view.grids] == [200.0, 200.0, 200.0]
         assert [g.depth_top_m for g in view.grids] == [0.0, 600.0, 1800.0]
@@ -401,7 +401,7 @@ def test_convert_real_topo(tmp_path: Path) -> None:
     """The curvilinear-top case (1:1 onto the Cartesian grid below) converts."""
     out = tmp_path / "topo.svs.h5"
     convert_real(TOPO, "magz.ssi", out, finest_spacing_m=0.0)
-    assert validate_store(out) == []
+    assert verify_store(out) == []
     with ViewStore(out) as view:
         assert [g.h_m for g in view.grids] == [100.0, 100.0, 200.0]
         assert view.grids[0].curvilinear and not view.grids[1].curvilinear
@@ -414,7 +414,7 @@ def test_fixture_sidecar(name: str) -> None:
     root = Path(__file__).resolve().parents[1] / "testdata" / "stores"
     sidecar = json.loads((root / f"{name}.expected.json").read_text())
     store = root / f"{name}.svs.h5"
-    assert validate_store(store) == []
+    assert verify_store(store) == []
     with ViewStore(store) as view:
         assert len(view.grids) == sidecar["grid_count"]
         assert [g.level0_nk for g in view.grids] == [
@@ -486,7 +486,7 @@ def test_decimated_stack_tiles_depth_and_agrees_at_interfaces(tmp_path: Path) ->
         out,
         options=dataclasses.replace(OPTIONS, finest_spacing_m=400.0, slab_depth_m=0.0),
     )
-    assert validate_store(out) == []
+    assert verify_store(out) == []
     with h5py.File(out, "r") as file:
         attrs = [file[fmt.GRIDS_GROUP.format(grid=n)].attrs for n in range(3)]
         assert [list(a[fmt.ATTR_SOURCE_FACTORS]) for a in attrs] == [
@@ -561,7 +561,7 @@ def test_lower_grid_never_finer_than_the_volume_above(tmp_path: Path) -> None:
         out,
         options=dataclasses.replace(OPTIONS, pyramid_max_values=1000, slab_depth_m=0.0),
     )
-    assert validate_store(out) == []
+    assert verify_store(out) == []
     with h5py.File(out, "r") as file:
         g0, g1, g2 = (file[fmt.GRIDS_GROUP.format(grid=n)].attrs for n in range(3))
         assert int(g0[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 1

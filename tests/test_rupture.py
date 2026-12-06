@@ -517,8 +517,10 @@ def test_sw4_rigidity_refuses_bad_material(rupture: rp.Rupture) -> None:
 
 def test_hypocentre_methods_agree(fields: fake.FakeFields, rupture: rp.Rupture) -> None:
     """The recorded point and the earliest cell agree within one cell."""
-    chart = rp.hypocentre_world_km(rupture, FAKE_GEOREF, method="chart")
-    onset = rp.hypocentre_world_km(rupture, FAKE_GEOREF, method="onset")
+    chart = rp.hypocentre_world_km(rupture, FAKE_GEOREF)
+    onset = rp.hypocentre_world_km(
+        dataclasses.replace(rupture, hypocentre=None), FAKE_GEOREF
+    )
     np.testing.assert_allclose(
         chart,
         expected_world_km(fields.hypocentre_km, fields.crs_wkt, FAKE_GEOREF),
@@ -527,7 +529,6 @@ def test_hypocentre_methods_agree(fields: fake.FakeFields, rupture: rp.Rupture) 
     nodes = fields.segments[0].nodes_km
     cell_diagonal = float(np.linalg.norm(nodes[1, 1] - nodes[0, 0]))
     assert np.linalg.norm(chart - onset) <= cell_diagonal
-    np.testing.assert_array_equal(rp.hypocentre_world_km(rupture, FAKE_GEOREF), chart)
     assert rp.first_cell(rupture) == ("alpha", (2, 1))
     assert rp.hypocentre_segment(rupture) == "alpha"
     vertices, triangles, _ = rp.segment_quads(
@@ -541,13 +542,18 @@ def test_hypocentre_without_a_record(tmp_path: Path) -> None:
     fields = fake.write_fake_fields(tmp_path / "nohyp.h5", hypocentre=False)
     rupture = rp.read_rupture(fields.path)
     assert rupture.hypocentre is None
+    name, (a, b) = rp.first_cell(rupture)
     np.testing.assert_array_equal(
         rp.hypocentre_world_km(rupture, FAKE_GEOREF),
-        rp.hypocentre_world_km(rupture, FAKE_GEOREF, method="onset"),
+        rp.file_to_world_km(
+            rp.cell_centres_km(rupture.segment(name))[a, b],
+            FAKE_GEOREF,
+            rupture.crs_wkt,
+        ),
     )
     assert rp.hypocentre_segment(rupture) == "alpha"
     with pytest.raises(ValueError, match="no hypocentre"):
-        rp.hypocentre_world_km(rupture, FAKE_GEOREF, method="chart")
+        rp.hypocentre_on_chart_km(rupture)
 
 
 # --------------------------------------------------------------------------
@@ -827,10 +833,10 @@ def test_real_slip_history(real: rp.Rupture) -> None:
 def test_real_hypocentre_on_mesh(real: rp.Rupture) -> None:
     """Both hypocentres agree within a cell, and the recorded one is on the mesh."""
     georef = case_georef()
-    chart = rp.hypocentre_world_km(real, georef, method="chart")
-    onset = rp.hypocentre_world_km(real, georef, method="onset")
+    chart = rp.hypocentre_world_km(real, georef)
+    onset = rp.hypocentre_world_km(dataclasses.replace(real, hypocentre=None), georef)
     (seg,) = real.segments
-    nodes = rp.segment_nodes_world_km(seg, georef, real.crs_wkt)
+    nodes = rp.file_to_world_km(seg.nodes_km, georef, real.crs_wkt)
     diagonal = float(np.linalg.norm(nodes[1:, 1:] - nodes[:-1, :-1], axis=-1).max())
     assert np.linalg.norm(chart - onset) <= diagonal
     vertices, triangles, _ = rp.segment_quads(seg, georef, real.crs_wkt)

@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
 # CI for the repository: run as
 #   nix develop '.#ci' --command scripts/ci.sh
-# schema check, fixture sidecars, fmt --check, clippy -D warnings, tests.
+# fixture sidecars, fmt --check, clippy -D warnings, tests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export RUST_TEST_THREADS=2          # shared 8-core machine
 step() { printf '\n==> %s\n' "$*"; }
-
-step "schema/svs-format.json is up to date (sim-vis-3d schema --check)"
-uv run sim-vis-3d schema --check
 
 # The two fixture stores (testdata/stores) are checked in; their sidecars of
 # expected codes and chunk-table rows must match a fresh generation.

@@ -22,7 +22,7 @@ from sim_vis_3d.geometry import Axis
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import layout as lay
 from sim_vis_3d.store import prepare as pp
-from sim_vis_3d.store.schema import validate_store
+from sim_vis_3d.store.verify import verify_store
 from sim_vis_3d.store.viewstore import ViewStore
 from sim_vis_3d.sw4.case import read_case
 
@@ -116,9 +116,7 @@ def test_root_attributes_and_layout(store: pp.PrepareReport) -> None:
 
 def test_store_validates_and_chunk_tables_match(store: pp.PrepareReport) -> None:
     """The store passes the schema; every chunk-table row matches libhdf5."""
-    assert validate_store(store.output) == []
-    with ViewStore(store.output) as view:
-        assert view.check_chunk_tables() == []
+    assert verify_store(store.output) == []
 
 
 def test_codes_equal_the_companded_magnitude(store: pp.PrepareReport) -> None:
@@ -279,7 +277,7 @@ def test_small_preset(make_store: StoreFactory) -> None:
     with h5py.File(prepared.output) as file:
         assert file.attrs[fmt.ATTR_TIME_STRIDE] == stride
         assert file.attrs[fmt.ATTR_TIME_AGGREGATE] == "max"
-    assert validate_store(prepared.output) == []
+    assert verify_store(prepared.output) == []
 
 
 def test_small_layout_partial_window() -> None:
@@ -326,7 +324,7 @@ def test_finer_input_is_decimated(make_fake_case: FakeFactory, tmp_path: Path) -
     """
     case = make_fake_case()
     prepared = prepare_fake(case, tmp_path / "d.svs.h5", finest_spacing_m=400.0)
-    assert validate_store(prepared.output) == []
+    assert verify_store(prepared.output) == []
     assert any("decimated by 2" in w for w in prepared.warnings)
     with h5py.File(prepared.output) as handle:
         attrs = handle.attrs
@@ -384,7 +382,7 @@ def test_curvilinear_input_in_index_space(make_store: StoreFactory) -> None:
     e = -z[..., 0]
     rebuilt = depth - (e - e.mean())[..., None] * weight
     np.testing.assert_allclose(rebuilt, z, atol=0.05)
-    assert validate_store(prepared.output) == []
+    assert verify_store(prepared.output) == []
 
 
 def test_truncated_inputs_fail_cleanly(
@@ -574,7 +572,7 @@ def test_volume_finest_level_layout(
     assert pp.VOLUME_FINEST_LEVEL == 1
     report = coded_store
     assert report.levels == 2 and report.volume_finest_level == 1
-    assert validate_store(coded_store.output) == []
+    assert verify_store(coded_store.output) == []
     with h5py.File(coded_store.output, "r") as file:
         assert int(file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 1
         assert VOL0 not in file and PEAK0 not in file
@@ -642,7 +640,7 @@ def test_volume_finest_level_falls_back_on_one_level(
     )
     assert got.levels == 1 and got.volume_finest_level == 0
     assert any("volume starts at level 0" in w for w in got.warnings)
-    assert validate_store(got.output) == []
+    assert verify_store(got.output) == []
     with h5py.File(got.output, "r") as file:
         assert int(file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 0
         assert file[VOL0].shape[1:] == (analytic.NI, analytic.NJ, analytic.NK)
@@ -662,7 +660,7 @@ def test_validator_volume_finest_level(
     path = copy_store(coded_store.output)
     with h5py.File(path, "r+") as file:
         file["/grids/0"].attrs[fmt.ATTR_VOLUME_FINEST_LEVEL] = 0
-    assert any(f"{VOL0} is missing" in p for p in validate_store(path))
+    assert any(f"{VOL0} is missing" in p for p in verify_store(path))
     with h5py.File(path, "r+") as file:
         file.attrs[fmt.ATTR_VOLUME_FINEST_LEVEL] = 2
-    assert any("volume_finest_level" in p for p in validate_store(path))
+    assert any("volume_finest_level" in p for p in verify_store(path))

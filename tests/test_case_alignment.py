@@ -21,6 +21,7 @@ from conftest import REAL_SSI
 from sim_vis_3d.geometry import Axis
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import prepare as pp
+from sim_vis_3d.store.verify import verify_store
 from sim_vis_3d.store.viewstore import ViewStore
 from sim_vis_3d.sw4.case import read_case
 from sim_vis_3d.sw4.ssi import SsiFile
@@ -150,6 +151,6 @@ def test_codes_against_the_ssi(
     assert np.all((ratio <= step * (1 + 1e-6)) & (ratio >= 1 / step / (1 + 1e-6)))
 
 
-def test_chunk_tables_on_the_real_store(store: ViewStore) -> None:
-    """The chunk tables agree with libhdf5."""
-    assert store.check_chunk_tables() == []
+def test_real_store_verifies(store: ViewStore) -> None:
+    """The real store passes `verify_store`."""
+    assert verify_store(store.path) == []

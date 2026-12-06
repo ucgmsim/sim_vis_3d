@@ -2,8 +2,7 @@
 
 Coded datasets are read through HDF5's zstd filter, the codec's predictor
 undone and bin indices mapped back to codes (`read_coded`); codes become
-magnitudes by `format.expand`. Values are what the display shows. HDF5 handles
-are opened lazily per process; at most `MAX_OPEN_DATASETS` are open at a time.
+magnitudes by `format.expand`. Values are what the display shows.
 """
 
 from __future__ import annotations
@@ -11,9 +10,6 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
-import os
-import re
-from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
@@ -29,14 +25,8 @@ from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import layout as lay
 from sim_vis_3d.store.api import Quantity, RuptureProducts, SegmentQuads, StoreMeta
 
-MAX_OPEN_DATASETS: Final = 8
-"""Datasets kept open (with their chunk caches) at once."""
-
 _SLAB_AXIS: Final = {Axis.X: 0, Axis.Y: 1, Axis.Z: 2}
 """Position of each plane normal among (i, j, k)."""
-
-_TIME_SERIES: Final = re.compile(r"(^|/)(vol|surface)\d+/")
-"""Coded datasets with a time axis (volume and surface pyramids, any grid)."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -68,6 +58,30 @@ class GridMeta:
     def stores(self, level: int) -> bool:
         """Tell whether the grid stores volume `level` (level 0 also over a slab)."""
         return level >= self.volume_finest_level or (level == 0 and self.level0_nk > 0)
+
+
+def grid_meta(group: h5py.Group, position: int) -> GridMeta:
+    """Read a grid's description from its ``/grids/{n}`` group attributes."""
+    attrs = group.attrs
+    finest = int(attrs[fmt.ATTR_VOLUME_FINEST_LEVEL])
+    layout = dataclasses.replace(
+        lay.Layout.from_json(str(attrs[fmt.ATTR_LAYOUT])),
+        volume_finest_level=finest,
+    )
+    ox, oy, oz = (float(v) for v in attrs[fmt.ATTR_ORIGIN_M])
+    ni, nj, nk = (int(n) for n in attrs[fmt.ATTR_SHAPE])
+    return GridMeta(
+        position=position,
+        sw4_index=int(attrs[fmt.ATTR_SW4_GRID_INDEX]),
+        h_m=float(attrs[fmt.ATTR_H_M]),
+        origin_m=(ox, oy, oz),
+        shape=(ni, nj, nk),
+        curvilinear=bool(attrs[fmt.ATTR_CURVILINEAR]),
+        layout=layout,
+        depth_top_m=float(attrs[fmt.ATTR_DEPTH_TOP_M]),
+        depth_bottom_m=float(attrs[fmt.ATTR_DEPTH_BOTTOM_M]),
+        level0_nk=int(attrs.get(fmt.ATTR_LEVEL0_NK, 0)),
+    )
 
 
 def _orient(block: NDArray, axis: Axis) -> NDArray:
@@ -153,13 +167,6 @@ def read_coded(
 class ViewStore:
     """Read access to a display store's magnitude, Vs and rupture.
 
-    Parameters
-    ----------
-    path : Path
-        The ``*.svs.h5`` file.
-    chunk_cache_mb : int, optional
-        Total HDF5 chunk cache over the open datasets (MiB).
-
     Raises
     ------
     ValueError
@@ -171,56 +178,23 @@ class ViewStore:
     layout: lay.Layout
     """Grid 0's physical layout (the root's)."""
 
-    def __init__(self, path: Path, *, chunk_cache_mb: int = 256) -> None:
+    def __init__(self, path: Path) -> None:
         """Open the file and read its metadata."""
         self.path = Path(path)
-        self.chunk_cache_mb = int(chunk_cache_mb)
-        self._pid = -1
-        self._handle: h5py.File | None = None
-        self._open: OrderedDict[str, tuple[h5py.Dataset, dict[str, Any]]] = (
-            OrderedDict()
-        )
+        self._h5 = h5py.File(self.path, "r")
         self._rupture: RuptureProducts | None = None
         self._read_meta()
 
-    # --- handles ---------------------------------------------------------------
-
-    def _file(self) -> h5py.File:
-        """This process's open file."""
-        if self._handle is None or self._pid != os.getpid():
-            # After fork, never touch the parent's handles: drop them unclosed.
-            self._open = OrderedDict()
-            self._handle = h5py.File(
-                self.path,
-                "r",
-                rdcc_nbytes=self.chunk_cache_mb * 2**20 // MAX_OPEN_DATASETS,
-                rdcc_nslots=10007,
-                rdcc_w0=0.75,
-            )
-            self._pid = os.getpid()
-        return self._handle
-
     def _dataset(self, path: str) -> tuple[h5py.Dataset, dict[str, Any]]:
-        """An open dataset and its attributes, least recently used closed first."""
-        file = self._file()
-        if path in self._open:
-            self._open.move_to_end(path)
-            return self._open[path]
-        if path not in file:
+        """A dataset and its attributes."""
+        if path not in self._h5:
             raise KeyError(f"{self.path} has no {path}.")
-        dataset = file[path]
-        entry = (dataset, dict(dataset.attrs))
-        self._open[path] = entry
-        while len(self._open) > MAX_OPEN_DATASETS:
-            self._open.popitem(last=False)
-        return entry
+        dataset = self._h5[path]
+        return dataset, dict(dataset.attrs)
 
     def close(self) -> None:
-        """Close the file in this process."""
-        self._open = OrderedDict()
-        if self._handle is not None and self._pid == os.getpid():
-            self._handle.close()
-        self._handle = None
+        """Close the file."""
+        self._h5.close()
 
     def __enter__(self) -> Self:
         """Return this store."""
@@ -238,8 +212,8 @@ class ViewStore:
     # --- metadata --------------------------------------------------------------
 
     def _read_meta(self) -> None:
-        """Read the root attributes, layout, companding, statistics and display."""
-        file = self._file()
+        """Read the root attributes, grids, companding, statistics and display."""
+        file = self._h5
         attrs = file.attrs
         version = int(attrs.get(fmt.ATTR_FORMAT_VERSION, -1))
         if version != fmt.FORMAT_VERSION:
@@ -247,11 +221,12 @@ class ViewStore:
                 f"{self.path} has format_version {version}; this reads"
                 f" {fmt.FORMAT_VERSION}."
             )
-        self.layout = lay.Layout.from_json(str(attrs[fmt.ATTR_LAYOUT]))
-        self.volume_finest_level = int(attrs[fmt.ATTR_VOLUME_FINEST_LEVEL])
-        self.layout = dataclasses.replace(
-            self.layout, volume_finest_level=self.volume_finest_level
+        self.grids = tuple(
+            grid_meta(file[fmt.GRIDS_GROUP.format(grid=n)], n)
+            for n in range(int(attrs[fmt.ATTR_GRID_COUNT]))
         )
+        self.layout = self.grids[0].layout
+        self.volume_finest_level = self.layout.volume_finest_level
         lon, lat = (float(v) for v in attrs[fmt.ATTR_LON_LAT_ORIGIN])
         ni, nj, nk = (int(n) for n in attrs[fmt.ATTR_SHAPE])
         ox, oy, oz = (float(v) for v in attrs[fmt.ATTR_ORIGIN_M])
@@ -282,34 +257,6 @@ class ViewStore:
         self.time_aggregate = str(attrs[fmt.ATTR_TIME_AGGREGATE])
         self.source_h_m = float(attrs[fmt.ATTR_SOURCE_H_M])
         self.source_factors = tuple(int(f) for f in attrs[fmt.ATTR_SOURCE_FACTORS])
-        self.grids = tuple(
-            self._grid_meta(file[fmt.GRIDS_GROUP.format(grid=n)], n)
-            for n in range(int(attrs[fmt.ATTR_GRID_COUNT]))
-        )
-
-    @staticmethod
-    def _grid_meta(group: h5py.Group, position: int) -> GridMeta:
-        """A grid's description from its group attributes."""
-        attrs = group.attrs
-        finest = int(attrs[fmt.ATTR_VOLUME_FINEST_LEVEL])
-        layout = dataclasses.replace(
-            lay.Layout.from_json(str(attrs[fmt.ATTR_LAYOUT])),
-            volume_finest_level=finest,
-        )
-        ox, oy, oz = (float(v) for v in attrs[fmt.ATTR_ORIGIN_M])
-        ni, nj, nk = (int(n) for n in attrs[fmt.ATTR_SHAPE])
-        return GridMeta(
-            position=position,
-            sw4_index=int(attrs[fmt.ATTR_SW4_GRID_INDEX]),
-            h_m=float(attrs[fmt.ATTR_H_M]),
-            origin_m=(ox, oy, oz),
-            shape=(ni, nj, nk),
-            curvilinear=bool(attrs[fmt.ATTR_CURVILINEAR]),
-            layout=layout,
-            depth_top_m=float(attrs[fmt.ATTR_DEPTH_TOP_M]),
-            depth_bottom_m=float(attrs[fmt.ATTR_DEPTH_BOTTOM_M]),
-            level0_nk=int(attrs.get(fmt.ATTR_LEVEL0_NK, 0)),
-        )
 
     def _path(self, template: str, grid: int, **fields: object) -> str:
         """A ``/grids/{grid}`` path of grid `grid`."""
@@ -386,7 +333,7 @@ class ViewStore:
         meta = self.grids[grid]
         if meta.curvilinear:
             path = fmt.GRIDS_LAYER_DEPTH_M.format(grid=meta.position)
-            return self._file()[path][()].astype(np.float64)
+            return self._h5[path][()].astype(np.float64)
         return meta.origin_m[2] + np.arange(meta.shape[2], dtype=np.float64) * meta.h_m
 
     def locate_depth(self, z_m: float) -> tuple[int, int]:
@@ -463,10 +410,14 @@ class ViewStore:
         return np.squeeze(values, axis=drop) if drop else values
 
     def read(self, path: str, selection: Sequence[slice | int]) -> NDArray[np.float32]:
-        """Read magnitudes (m/s) of a coded dataset: `codes` expanded, code 0 as 0."""
-        return fmt.expand(
-            self.codes(path, selection), self.vref, self.vclip, self.decades
-        ).astype(np.float32)
+        """Read values (m/s) of a coded or Vs-code dataset: `codes` decoded, code 0 as 0."""
+        codes = self.codes(path, selection)
+        attrs = self._h5[path].attrs
+        if fmt.ATTR_VREF in attrs:
+            values = fmt.expand(codes, self.vref, self.vclip, self.decades)
+        else:
+            values = fmt.vs_decode(codes, float(attrs["min"]), float(attrs["max"]))
+        return values.astype(np.float32)
 
     def volume_codes(self, frame: int, level: int, grid: int = 0) -> NDArray[np.uint8]:
         """Read the codes ``(ni_L, nj_L, nkv_L)`` of one stored frame of a level."""
@@ -527,9 +478,8 @@ class ViewStore:
 
     def volume(self, frame: int, level: int, grid: int = 0) -> NDArray[np.float32]:
         """Read one stored frame ``(ni_L, nj_L, nkv_L)`` (m/s) of a pyramid level."""
-        return fmt.expand(
-            self.volume_codes(frame, level, grid), self.vref, self.vclip, self.decades
-        ).astype(np.float32)
+        path = self._path(fmt.GRIDS_VOLUME, grid, level=level)
+        return self.read(path, (frame, *[slice(None)] * 3))
 
     def peak_plane(self, axis: Axis, index: int, grid: int = 0) -> NDArray[np.float32]:
         """Read a plane (as `plane`) of per-node peaks, at `volume_finest_level`."""
@@ -546,33 +496,17 @@ class ViewStore:
             If `index` is outside the grid.
         """
         path = self._path(fmt.GRIDS_MATERIAL_VS_CODE, grid, level=level)
-        if path not in self._file():
-            return None
-        dataset, attrs = self._dataset(path)
-        position = _SLAB_AXIS[Axis(axis)]
-        if not 0 <= index < dataset.shape[position]:
-            raise IndexError(
-                f"{axis} index {index} is outside [0, {dataset.shape[position] - 1}]."
-            )
-        box: list[slice] = [slice(None)] * 3
-        box[position] = slice(index, index + 1)
-        codes = read_coded(dataset, attrs, box, 3)
-        values = fmt.vs_decode(codes, float(attrs["min"]), float(attrs["max"]))
-        return _orient(values.astype(np.float32), Axis(axis))
+        return self._plane(path, axis, index, ()) if path in self._h5 else None
 
     def surface_vs(self) -> NDArray[np.float32] | None:
         """Read the level-0 Vs ``(ni, nj)`` (m/s) on the free surface, if any."""
-        if fmt.MATERIAL_VS_SURFACE_CODE not in self._file():
+        if fmt.MATERIAL_VS_SURFACE_CODE not in self._h5:
             return None
-        dataset, attrs = self._dataset(fmt.MATERIAL_VS_SURFACE_CODE)
-        codes = read_coded(dataset, attrs, [slice(None)] * 2, 2)
-        return fmt.vs_decode(codes, float(attrs["min"]), float(attrs["max"])).astype(
-            np.float32
-        )
+        return self.read(fmt.MATERIAL_VS_SURFACE_CODE, (slice(None), slice(None)))
 
     def vs_attrs(self) -> dict[str, float] | None:
         """Read the Vs code attributes (m/s): p1, p99, min, max and vp_max (NaN without P)."""
-        if fmt.MATERIAL_VS_SURFACE_CODE not in self._file():
+        if fmt.MATERIAL_VS_SURFACE_CODE not in self._h5:
             return None
         _, attrs = self._dataset(fmt.MATERIAL_VS_SURFACE_CODE)
         keys = (*fmt.MATERIAL_ATTRS, fmt.ATTR_VP_MAX)
@@ -580,13 +514,13 @@ class ViewStore:
 
     def frame_max(self) -> NDArray[np.float32]:
         """Read the per-stored-frame maximum of the magnitude (m/s)."""
-        return self._file()[fmt.FRAME_MAX][()]
+        return self._h5[fmt.FRAME_MAX][()]
 
     def rupture(self) -> RuptureProducts | None:
         """Read the rupture products, if any."""
         if self._rupture is not None:
             return self._rupture
-        file = self._file()
+        file = self._h5
         if fmt.RUPTURE not in file:
             return None
         group = file[fmt.RUPTURE]
@@ -626,29 +560,6 @@ class ViewStore:
         )
         return self._rupture
 
-    # --- chunk tables -------------------------------------------------------------
-
     def chunk_table(self, path: str) -> NDArray[np.uint64]:
         """Read a coded dataset's ``(frames, chunks per frame, 2)`` offset table."""
-        return self._file()[lay.chunk_table_path(path)][()]
-
-    def check_chunk_tables(self) -> list[str]:
-        """Compare every chunk table with HDF5's own chunk index; list disagreements."""
-        problems = []
-        for path in self.coded_paths():
-            dataset, _ = self._dataset(path)
-            time_axis = _TIME_SERIES.search(path) is not None
-            try:
-                expected = lay.build_chunk_table(dataset, time_axis=time_axis)
-            except ValueError as error:
-                problems.append(str(error))
-                continue
-            table = self.chunk_table(path)
-            if table.shape != expected.shape:
-                problems.append(
-                    f"{path}: table shape {table.shape} does not fit the data."
-                )
-            elif not np.array_equal(table, expected):
-                t, n = np.argwhere((table != expected).any(axis=-1))[0]
-                problems.append(f"{path}: chunk {n} of frame {t} differs.")
-        return problems
+        return self._h5[lay.chunk_table_path(path)][()]

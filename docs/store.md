@@ -4,7 +4,7 @@
 by block with bounded memory, writes the store, verifies it, and prints a JSON report (saved
 by convention as `*.report.json` next to the store). `sim-vis-3d info STORE` shows the grids,
 frames, levels, companding and bytes per group; `sim-vis-3d verify STORE` checks it against
-the schema and every chunk-table row. Figures below are from the report files in
+everything the viewer reads (see DESIGN.md 4.1). Figures below are from the report files in
 `.scratch/stores/`, converted with 3 workers and `--memory-gb 8` on the workstation.
 
 ## What is stored

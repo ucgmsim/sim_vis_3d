@@ -2,7 +2,7 @@
 
 The current design of the converter, the display store and the viewer, and a short log of
 the decisions behind it with the numbers that settled them. The store's exact contract is
-`src/sim_vis_3d/store/format.py`, rendered to `schema/svs-format.json`; this document
+`src/sim_vis_3d/store/format.py`, checked by `store/verify.py`; this document
 explains it rather than repeating it.
 
 ## 1. Purpose and non-goals
@@ -30,9 +30,9 @@ and the store must replay on a laptop.
 
 | Path | What |
 |---|---|
-| `src/sim_vis_3d/cli.py` | `sim-vis-3d prepare | info | verify | context | schema` |
+| `src/sim_vis_3d/cli.py` | `sim-vis-3d prepare | info | verify | context` |
 | `src/sim_vis_3d/store/format.py` | the store contract: paths, attributes, dtypes, units, companding, codecs |
-| `src/sim_vis_3d/store/schema.py` | `format.py` → `schema/svs-format.json`, and the store validator |
+| `src/sim_vis_3d/store/verify.py` | the store check (`verify` and `prepare`'s last step) |
 | `src/sim_vis_3d/store/layout.py` | pyramid, chunk rules, predictor stages, chunk tables |
 | `src/sim_vis_3d/store/prepare.py` | the converter |
 | `src/sim_vis_3d/store/viewstore.py` | the Python reference reader (tests, `info`, `verify`) |
@@ -41,7 +41,7 @@ and the store must replay on a laptop.
 | `src/sim_vis_3d/context.py` | towns, stations, coast, lakes, rivers, roads, basins in world km |
 | `src/sim_vis_3d/geometry.py`, `colour.py` | world frame and georeference, the stored colour tables |
 | `crates/` | `svs-store` (the schema constants, the HDF5 reader and the scene model: geometry, relief, context, rupture), `svs` (the viewer, lib + bin: `state`, `camera`, `colour`, `plan`, `engine`, `render`, `gui`, and the `view` and `render` commands) |
-| `schema/`, `testdata/stores/` | generated contract, the two fixture stores |
+| `testdata/stores/` | the two fixture stores |
 | `data/context/` | bundled context tables (built by `scripts/build_context_data.py`) |
 | `sw4_case/` | the three SW4 test cases (local, rch, rch-allgrids with its parent stack) |
 | `scripts/` | `ci.sh`, `heavy`, fixture and scale-store generators, `gui-smoke.sh`, `drop_page_cache.py` |
@@ -89,8 +89,11 @@ One HDF5 file, `libver ("v110", "latest")`, little-endian, `units` on every data
   grid's copy is dropped (`interface_layer = "upper"`). Grid n owns
   `depth_top_m < z ≤ depth_bottom_m`.
 
-The validator (`sim-vis-3d verify`) checks names, types, shapes, codecs, chunks, chunk
-tables and invariants from the schema JSON alone, as a reader in any language would.
+`sim-vis-3d verify` derives every dataset a store must hold, with shape and dtype, from
+`format.py`'s templates and each grid's `layout`, and checks the coded datasets' companding,
+codec, code step, filter and chunks, every chunk-table row against HDF5's own index and the
+file size, a decoded first and last frame of each, the grid tiling, frame times, rupture
+indices and context offsets.
 
 ### 4.2 Pyramid, volume level and slab
 
@@ -169,15 +172,14 @@ volimages and the fields file.
   `.ssi` are refused (SW4's solution is velocity for a rupture or pulse-like point source).
   f_max is the prefilter's upper corner, else the 99 % energy frequency of sampled spectra.
 - **Safety.** The store is written to a temporary file, verified (the strongest frame's codes
-  recomputed from the `.ssi` in every grid, the schema; chunk tables come from HDF5's own index), fsynced
+  recomputed from the `.ssi` in every grid, then `verify`), fsynced
   and renamed; any error or SIGTERM removes it. The report (JSON) gives sizes, ratio, timings,
   peak RSS, the companding and the range estimate.
 - Options: `--preset default|small`, `--finest-spacing-m`, `--slab-depth-m`,
   `--code-step 1|3`, `--material-dir`, `--context/--no-context`, `--context-dir`,
   `--workers` (default `SLURM_CPUS_PER_TASK`), `--memory-gb`, `--overwrite`.
 - `info` prints grids, frames, levels, companding and bytes per group; `verify` runs the
-  validator and checks every chunk-table row; `context STORE [--no-basins]` adds or
-  refreshes the context in place; `schema` writes or `--check`s the generated schema.
+  store check; `context STORE [--no-basins]` adds or refreshes the context in place.
 
 ## 6. The viewer
 
@@ -194,7 +196,7 @@ being drawn. Vulkan is forced on Linux.
 - `svs-store`: `Hdf5Store` (opens the store and builds its `SceneInfo`; grid-indexed reads of
   frames, planes, lateral crops, statics and the surface; mmap, chunk rows bounds-checked on
   use, parallel zstd and predictor undo). It also holds the hand-written schema constants
-  (`svs_store::schema`, checked against `schema/svs-format.json` by a test) and the plain
+  (`svs_store::schema`, checked against the fixture stores by a test) and the plain
   scene model.
   Its tests and those of `svs` read the two fixture stores in `testdata/stores`.
 - `svs` (one crate, modules):
@@ -236,11 +238,10 @@ in km and seconds (`svs::state`, docs/viewer.md "State reference"); `svs view
 
 - **Python** (`uv run pytest`): a fake SW4 case written in SW4's own layouts (`tests/fake_sw4.py`
   from `ESSI3D.C`, `Image3D.C`) with closed-form fields (`tests/analytic.py`), so codes are
-  checked exactly against `format.compand` of the analytic magnitude; schema corruptions;
+  checked exactly against `format.compand` of the analytic magnitude; store corruptions (`tests/test_verify.py`);
   the real local case (`tests/test_case_alignment.py`, under `scripts/heavy`): codes within
   one code of the `.ssi`, frame times, onsets equal SW4's TINIT, M0 within 2 % of SW4's log.
-- **Contract files**: `sim-vis-3d schema --check` and `scripts/make_fixture_store.py
-  --check` regenerate and compare. The two fixtures,
+- **Fixtures**: `scripts/make_fixture_store.py --check` regenerates and compares. The two fixtures,
   `fake_single` (one grid, rupture, context) and `fake_multigrid` (three grids, curvilinear
   top), have sidecars of decoded codes at points in every dataset, both sides of slab
   boundaries and interfaces, chunk-table rows, the depth map, context and moment rate.
@@ -319,6 +320,11 @@ workstation). The compression ablation (2026-12-05; local case `vol_ref.ssi`, 25
     and the HTTP server are gone. A stateless `svs render` call costs about 0.25 s, and a
     server saved only about 0.3 s a picture while bringing back process lifetime, protocol
     and state-sync code. An open window can no longer be driven from another terminal.
+17. **No schema JSON** (2026-12-06): `schema/svs-format.json`, its generator, `sim-vis-3d
+    schema` and the schema-driven validator (1,642 lines) are gone; their consumer, Rust code
+    generation, went earlier, and the Rust constants are checked against the fixture stores.
+    `verify` (`store/verify.py`) derives the expected datasets from `format.py` and the stored
+    layouts directly, and adds a chunk-table bound against the file size and a sampled decode.
 
 ### Storage policy for the 200 m top grid
 

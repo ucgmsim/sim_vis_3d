@@ -12,7 +12,6 @@ import pytest
 from sim_vis_3d.geometry import Axis
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import prepare as pp
-from sim_vis_3d.store import viewstore as vs
 from sim_vis_3d.store.api import Quantity
 from sim_vis_3d.store.viewstore import ViewStore
 
@@ -158,29 +157,9 @@ def test_vs_planes(store: ViewStore) -> None:
 
 
 def test_chunk_tables(store: ViewStore) -> None:
-    """The chunk tables agree with libhdf5."""
-    assert store.check_chunk_tables() == []
+    """A chunk table has one row block per stored frame."""
     table = store.chunk_table(VOL1)
     assert table.dtype == np.uint64 and table.shape[0] == analytic.frame_times().size
-
-
-def test_corrupt_chunk_table_is_reported(
-    store_path: Path, copy_store: Callable[[Path], Path]
-) -> None:
-    """A wrong offset or a wrong-shaped table is reported."""
-    copy = copy_store(store_path)
-    surface = fmt.SURFACE.format(level=0)
-    with h5py.File(copy, "r+") as handle:
-        table = handle[fmt.CHUNK_TABLE_PREFIX + VOL1]
-        values = table[()]
-        values[3, 0, 0] += 8
-        table[...] = values
-        del handle[fmt.CHUNK_TABLE_PREFIX + surface]
-        handle[fmt.CHUNK_TABLE_PREFIX + surface] = np.zeros((2, 1, 2), "<u8")
-    with ViewStore(copy) as store:
-        problems = store.check_chunk_tables()
-    assert any(VOL1 in p and "differs" in p for p in problems)
-    assert any(surface in p and "does not fit" in p for p in problems)
 
 
 def test_unreadable_version(
@@ -192,25 +171,3 @@ def test_unreadable_version(
         handle.attrs[fmt.ATTR_FORMAT_VERSION] = 1
     with pytest.raises(ValueError, match="format_version 1"):
         ViewStore(copy)
-
-
-def test_open_datasets_are_bounded(store: ViewStore) -> None:
-    """At most MAX_OPEN_DATASETS datasets stay open; the cache is split among them."""
-    for path in store.coded_paths():
-        store.codes(path, [0] * len(store._dataset(path)[0].shape))
-    for level in (0, 1):
-        store.vs_plane(Axis.Z, 0, level)
-    assert len(store._open) == vs.MAX_OPEN_DATASETS
-    cache = store._file().id.get_access_plist().get_cache()
-    assert cache[2] == 256 * 2**20 // vs.MAX_OPEN_DATASETS
-
-
-def test_child_after_fork_reopens(store: ViewStore) -> None:
-    """With the object inherited (not pickled), the pid check reopens."""
-    store.volume(1, 1)
-    store._pid = -2  # as a forked child sees its parent's pid
-    old = store._handle
-    store.volume(1, 1)
-    assert store._handle is not old
-    assert old is not None
-    old.close()

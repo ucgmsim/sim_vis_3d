@@ -17,7 +17,7 @@ from sim_vis_3d import cli
 from sim_vis_3d.store import format as fmt
 from sim_vis_3d.store import layout as lay
 from sim_vis_3d.store import prepare as pp
-from sim_vis_3d.store.schema import validate_store
+from sim_vis_3d.store.verify import verify_store
 from sim_vis_3d.store.viewstore import ViewStore
 
 PIPELINES_3D = (
@@ -178,7 +178,7 @@ def test_code_step_3_is_the_default(
     assert report.codecs["volume"] == fmt.CODEC_KDIFF_IDIFF_ZSTD
     assert report.codecs["surface"] == fmt.CODEC_LORENZO2_ZSTD
     assert report.codecs["peak"] == report.codecs["vs"] == fmt.CODEC_IDIFF_JDIFF_ZSTD
-    assert validate_store(out) == []
+    assert verify_store(out) == []
     exact, coarse = _all_codes(lossless), _all_codes(out)
     for path in CODED:
         a, b = exact[path].astype(int), coarse[path].astype(int)
@@ -205,7 +205,7 @@ def test_partial_slabs_predict_in_the_main_process(
     surfaces; the main process predicts those after assembly, same codes."""
     monkeypatch.setattr(fmt, "VOLUME_CHUNK", (1, 8, 8, 8))
     monkeypatch.setattr(fmt, "SURFACE_CHUNK", (1, 16, 16))
-    monkeypatch.setattr(pp, "validate_store", lambda path: [])
+    monkeypatch.setattr(pp, "verify_store", lambda path: [])
     out = tmp_path / "small.svs.h5"
     seen: list[tuple[tuple[bool, ...], tuple[bool, ...]]] = []
     flags = pp._Prepare._predict_flags
@@ -247,9 +247,11 @@ def test_range_estimate_and_clip_count(
     assert sampled.range["clipped"] == above
     with ViewStore(sampled.output) as view:
         assert view.vref == sampled.vref
-        # Statistics and display come from the exact peaks of the main pass.
-        stats = view._file()[fmt.STATS].attrs
-        p999 = stats[fmt.STATS_KEY.format(measure="mag", statistic="p99.9")]
+    # Statistics and display come from the exact peaks of the main pass.
+    with h5py.File(sampled.output) as f:
+        p999 = f[fmt.STATS].attrs[
+            fmt.STATS_KEY.format(measure="mag", statistic="p99.9")
+        ]
         assert p999 == pytest.approx(exact.range["vref_exact"])
 
 
@@ -281,13 +283,13 @@ def test_validator_knows_codecs_and_steps(
         path = copy_store(lossless)
         with h5py.File(path, "r+") as f:
             f[VOL0].attrs[attr] = value
-        problems = validate_store(path)
+        problems = verify_store(path)
         assert any(VOL0 in p and needle in p for p in problems), problems
     path = copy_store(lossless)
     with h5py.File(path, "r+") as f:
         f["/surface0/mag"].attrs[fmt.ATTR_CODEC] = "kdiff+zstd"
         f[PEAK].attrs[fmt.ATTR_CODE_STEP] = 3
-    problems = validate_store(path)
+    problems = verify_store(path)
     assert any("/surface0/mag" in p and "kdiff" in p for p in problems), problems
     assert any(PEAK in p and "code_step" in p for p in problems), problems
 
