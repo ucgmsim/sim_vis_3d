@@ -1,17 +1,17 @@
-# The viewer: controls and the agent API
+# The viewer: controls and headless pictures
 
-`svs view STORE` opens a window; `svs serve STORE` runs the same session with no window
-(offscreen GPU viewport). Both serve the same HTTP API. Controls below are taken from
+`svs view STORE` opens a window; `svs render STORE -o OUT.png` draws one picture with no
+window (see below). Controls below are taken from
 `crates/svs-gui/src/lib.rs` and `panels.rs`; the window itself has not yet been tried on a
 real desktop session, so treat this as the intended behaviour.
 
 ```
-svs view  STORE [--size 1600x1000] [--no-api] [--port 0] [--bind 127.0.0.1] [--token T] [--state FILE]
-svs serve STORE [--size 1600x1000]            [--port 7878] [--bind 127.0.0.1] [--token T] [--state FILE]
+svs view STORE [--size 1600x1000] [--state FILE|JSON]
 ```
 
-`--size` is also the default screenshot size. `--state` takes a `ViewState` JSON, the body
-of `GET /state`. `svs view` picks a free port by default, `svs serve` uses 7878.
+`--state` takes the same km/seconds state as `svs render` (a file, or inline JSON starting
+with `{`). Driving an open window from another terminal is not supported: script pictures
+with `svs render`.
 
 ## What you see
 
@@ -134,42 +134,3 @@ state = {"time_s": float(t[np.argmax(vs.frame_max())]),          # when: /stats/
          "slices": [{"north_km": north_km, "label": "peak PGV"}]}
 print(json.dumps(state))   # svs render run.svs.h5 --state "$(python hunt.py)" -o peak.png
 ```
-
-## The agent API
-
-- Base URL `http://127.0.0.1:<port>/api/v1`. Bound to loopback unless `--bind` says otherwise.
-- Every route except `/health` needs `Authorization: Bearer <token>`. The token is random per
-  session unless `--token` is given.
-- Discovery: each session writes `$XDG_RUNTIME_DIR/sim-vis-3d/session-<pid>.json` (or
-  `/tmp/sim-vis-3d-<uid>/` without `XDG_RUNTIME_DIR`) holding URL and token, and removes it on
-  exit. `svs serve` also prints it as one JSON line:
-  `{"adapter":"NVIDIA GeForce RTX 2060","discovery":"/run/user/1000/sim-vis-3d/session-….json","token":"…","url":"http://127.0.0.1:32867/api/v1"}`.
-- Routes: `GET /health`, `/info` (store summary), `/state` (view, revision), `/status`
-  (residency, frame statistics), `/wait` (until the current revision is ready),
-  `/moment-rate`; `POST /commands`, `/screenshot`.
-
-`svs ctl` uses the newest live discovery file unless `--url`/`--token` or `--discovery FILE`
-are given. Add `--wait` to a command verb to return only once the new state is drawn, and
-`--full` to print the whole response. Examples (all run against `svs serve` on the local store):
-
-```sh
-svs ctl health                       # no token needed
-svs ctl info                         # grid, frames, levels, display defaults, context
-svs ctl time 12 --wait               # nearest frame to t = 12 s; `frame 119`, `play`, `pause`
-svs ctl cut depth hi 4 --wait        # bottom face up to 4 km depth
-svs ctl cut ew lo 20 --wait          # axes: depth | east_west (ew, world Y) | north_south (ns, world X); --index N for a node
-svs ctl reset-cuts --wait
-svs ctl view map --wait              # map | default | x | y | z
-svs ctl camera --yaw 30 --pitch 40 --wait   # also --distance KM, --target X,Y,Z
-svs ctl layer rupture off --wait     # surface, rupture, hypocentre, isochrones, towns, stations, lakes,
-                                     # coast, rivers, roads, basins, grid_outlines, ...
-svs ctl display --vmax 0.5 --decades 3 --wait   # also --face-layer wave|vs|relief|wave_over_vs:0.6,
-                                                #      --relief-shading 0..1, --label-density 0..2
-svs ctl screenshot -o a.png --size 800x500      # --no-overlays drops colour bar, compass, time, labels
-svs ctl cmd '{"op":"add_slice","spec":{"depth":{"depth_km":5}}}' --wait
-svs ctl status                       # levels shown, decode ms, memory
-svs ctl wait-ready
-```
-
-`svs ctl cmd` takes one command, a list, or a full request body; the command set is the
-`Command` enum of `crates/svs-session/src/command.rs` (DESIGN.md §6.3).

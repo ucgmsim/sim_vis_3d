@@ -13,11 +13,16 @@ use svs_store::{Crop, SceneStore};
 
 /// Lateral chunk extents per (grid, level, surface), from the store at engine start.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Chunks(HashMap<(u8, u8, bool), [usize; 2]>);
+pub struct Chunks(HashMap<(u8, u8, bool), [usize; 2]>);
 
 impl Chunks {
+    /// Chunk extents given directly, per `(grid, level, surface)` (synthetic crops in tests).
+    pub fn from_map(m: HashMap<(u8, u8, bool), [usize; 2]>) -> Chunks {
+        Chunks(m)
+    }
+
     /// Every grid's volume levels and grid 0's surface levels the store offers crops for.
-    pub(crate) fn of(store: &dyn SceneStore, scene: &SceneInfo) -> Chunks {
+    pub fn of(store: &dyn SceneStore, scene: &SceneInfo) -> Chunks {
         let mut m = HashMap::new();
         for (n, g) in scene.grids.iter().enumerate() {
             for l in 0..g.levels.len() as u8 {
@@ -41,7 +46,7 @@ impl Chunks {
 
 /// The identity of a piece's crop across ticks: its draw id, grid, level and source
 /// without the crop.
-pub(crate) type CropId = (u32, u8, u8, Source);
+pub type CropId = (u32, u8, u8, Source);
 
 /// The world (x, y) box (km, flat) of the part of the plane `corners` (flat world km)
 /// inside the view; `None` if none of it is. With relief, the plane's displaced bounding
@@ -89,10 +94,7 @@ fn xy_box(corners: &[DVec3]) -> [[f64; 2]; 2] {
 }
 
 /// The union of two visible boxes (`None` = the whole plane).
-pub(crate) fn union_xy(
-    a: Option<[[f64; 2]; 2]>,
-    b: Option<[[f64; 2]; 2]>,
-) -> Option<[[f64; 2]; 2]> {
+pub fn union_xy(a: Option<[[f64; 2]; 2]>, b: Option<[[f64; 2]; 2]>) -> Option<[[f64; 2]; 2]> {
     let ([[a0, a1], [a2, a3]], [[b0, b1], [b2, b3]]) = (a?, b?);
     Some([[a0.min(b0), a1.max(b1)], [a2.min(b2), a3.max(b3)]])
 }
@@ -106,17 +108,30 @@ pub(crate) fn crop_of(
     pl: &PlannedPlane,
     margin: usize,
 ) -> Option<Crop> {
-    let (surface, axis) = match pl.source? {
+    crop_for(scene, chunks, pl.source?, pl.grid, pl.level, pl.view_xy, margin)
+}
+
+/// [`crop_of`] for a request `(source, grid, level)` seen over `view_xy`.
+pub(crate) fn crop_for(
+    scene: &SceneInfo,
+    chunks: &Chunks,
+    source: Source,
+    grid: u8,
+    level: u8,
+    view_xy: Option<[[f64; 2]; 2]>,
+    margin: usize,
+) -> Option<Crop> {
+    let (surface, axis) = match source {
         Source::Surface { .. } => (true, Axis::Z),
         Source::Plane { axis, .. } => (false, axis),
         Source::Volume | Source::Static(_) => return None,
     };
-    let grid = if surface { 0 } else { pl.grid };
-    let c = chunks.get(grid, pl.level, surface)?;
-    let [[x0, x1], [y0, y1]] = pl.view_xy?;
+    let grid = if surface { 0 } else { grid };
+    let c = chunks.get(grid, level, surface)?;
+    let [[x0, x1], [y0, y1]] = view_xy?;
     let g = &scene.grids[usize::from(grid)];
-    let info = g.levels.get(usize::from(pl.level))?;
-    let lg = g.flat_level(&scene.grid, pl.level);
+    let info = g.levels.get(usize::from(level))?;
+    let lg = g.flat_level(&scene.grid, level);
     // World Y ↔ i, world X ↔ j (`upload::tex_from_world`).
     let span = [[y0, y1], [x0, x1]];
     let mut crop: Crop = [[0, 0]; 2];
@@ -144,7 +159,7 @@ pub(crate) fn crop_of(
     (!whole).then_some(crop)
 }
 
-fn contains(outer: Option<Crop>, inner: Option<Crop>) -> bool {
+pub(crate) fn contains(outer: Option<Crop>, inner: Option<Crop>) -> bool {
     match (outer, inner) {
         (None, _) => true,
         (Some(_), None) => false,
@@ -152,14 +167,14 @@ fn contains(outer: Option<Crop>, inner: Option<Crop>) -> bool {
     }
 }
 
-fn set_crop(source: &mut Option<Source>, crop: Option<Crop>) {
+pub(crate) fn set_crop(source: &mut Option<Source>, crop: Option<Crop>) {
     match source {
         Some(Source::Plane { crop: c, .. }) | Some(Source::Surface { crop: c }) => *c = crop,
         _ => {}
     }
 }
 
-fn uncropped(s: Source) -> Source {
+pub(crate) fn uncropped(s: Source) -> Source {
     match s {
         Source::Plane { axis, index, .. } => Source::Plane { axis, index, crop: None },
         Source::Surface { .. } => Source::Surface { crop: None },
@@ -170,7 +185,7 @@ fn uncropped(s: Source) -> Source {
 /// Sets every piece's crop. A piece keeps its previous crop (`prev`, by [`CropId`]) while
 /// the chunks its view needs (no margin) lie inside it; otherwise it takes the needed
 /// chunks plus one chunk of margin. `prev` is replaced by the crops of this plan.
-pub(crate) fn apply(
+pub fn apply(
     plan: &mut Plan,
     scene: &SceneInfo,
     chunks: &Chunks,

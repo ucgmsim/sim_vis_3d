@@ -113,7 +113,6 @@ fn unknown_ops_and_fields_are_refused() {
         assert!(serde_json::from_str::<Command>(text).is_err(), "accepted {text}");
     }
     // A batch refuses unknown top-level fields too.
-    assert!(serde_json::from_str::<CommandsRequest>(r#"{"commands": [], "if_rev": 3}"#).is_err());
     assert!(serde_json::from_str::<CommandBatch>(r#"{"commands": [], "if_rev": 3}"#).is_err());
 }
 
@@ -147,7 +146,7 @@ fn unit_ops_with_extra_fields() {
     assert!(serde_json::from_str::<Command>(r#"{"op": "set_frame", "frame": 1, "x": 1}"#).is_err());
     // Inside a batch too.
     assert!(
-        serde_json::from_str::<CommandsRequest>(r#"{"commands": [{"op": "pause", "now": true}]}"#)
+        serde_json::from_str::<CommandBatch>(r#"{"commands": [{"op": "pause", "now": true}]}"#)
             .is_err()
     );
 }
@@ -216,14 +215,6 @@ fn error_body_examples() {
 
 #[test]
 fn request_examples() {
-    // POST /commands, both wait modes; defaults filled in on output.
-    for wait in ["none", "ready"] {
-        let text = format!(
-            r#"{{"commands": [{}], "if_revision": 41, "wait": "{wait}", "timeout_ms": 30000}}"#,
-            COMMAND_EXAMPLES[2]
-        );
-        round_trip::<CommandsRequest>(&text);
-    }
     // screenshot body; `null` camera and time overrides.
     round_trip::<ScreenshotRequest>(
         r#"{"width": 1600, "height": 1000, "camera": null, "time_s": null,
@@ -239,11 +230,6 @@ fn request_examples() {
 
 #[test]
 fn response_examples() {
-    // GET /health (gpu elided in the design).
-    round_trip::<HealthResponse>(
-        r#"{"ok": true, "version": "0.1.0", "store": "/tmp/case.svs.h5",
-            "gpu": {"adapter": "llvmpipe", "backend": "vulkan", "driver": "Mesa"}}"#,
-    );
     // GET /moment-rate.
     round_trip::<MomentRate>(
         r#"{"time_s": [-4.0, -3.995], "rate_nm_s": [0.0, 1.5e14],

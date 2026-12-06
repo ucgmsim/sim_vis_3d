@@ -5,9 +5,8 @@ A display-only 3D viewer for SW4 earthquake simulations. Two parts:
 - `sim-vis-3d` (Python, `src/sim_vis_3d/`): converts one SW4 run (the `.ssi` volume
   output, the material volimages and optionally the `rupture_generator` fields file) into a
   self-contained display store, `*.svs.h5`.
-- `svs` (Rust, `crates/`): reads only the store. `svs view` opens a window, `svs serve` runs
-  the same session headless, and both expose a local HTTP API that `svs ctl` (or an agent)
-  drives.
+- `svs` (Rust, `crates/`): reads only the store. `svs view` opens a window; `svs render` draws
+  one PNG from a km/seconds view state with no window (for scripts, agents and figures).
 
 **What it is not.** The store holds one field: the velocity magnitude
 `sqrt(vx² + vy² + vz²)`, log-companded to 8-bit codes. There are no components, no
@@ -15,7 +14,7 @@ displacement, no time series at a point and no receiver data. The plot under the
 the rupture's moment rate. Figures made with it
 are demonstrative, not quantitative; analysis belongs on the SW4 output itself.
 
-See [docs/viewer.md](docs/viewer.md) (controls, agent API), [docs/store.md](docs/store.md)
+See [docs/viewer.md](docs/viewer.md) (controls, `svs render` and its state), [docs/store.md](docs/store.md)
 (store contents, size levers, measured sizes) and [DESIGN.md](DESIGN.md) (current design
 and the decision log).
 
@@ -32,18 +31,15 @@ uv run sim-vis-3d prepare sw4_case/sw4_case.in \
     -o .scratch/stores/local.svs.h5 --workers 3 --memory-gb 8 --overwrite
 uv run sim-vis-3d info .scratch/stores/local.svs.h5
 
-# 2. Open the window (or `svs serve STORE` for no window; it prints URL, token, discovery file)
+# 2. Open the window
 nix develop --command svs view .scratch/stores/local.svs.h5
 
-# 3. From another terminal: drive the running session and take a screenshot
-nix develop --command svs ctl time 12 --wait
-nix develop --command svs ctl cut depth hi 4 --wait
-nix develop --command svs ctl view map --wait
-nix develop --command svs ctl screenshot -o shot.png --size 1600x1000
+# 3. Or render one picture with no window (state in km and seconds; docs/viewer.md)
+nix develop --command svs render .scratch/stores/local.svs.h5 \
+    --state '{"time_s":12,"view":"map","cuts":{"depth_km":[null,4]}}' -o shot.png --size 1600x1000
 ```
 
-`svs ctl` finds the newest running session through its discovery file, so no URL or token
-is needed. Step 3 was checked against `svs serve` on the local store; `svs view` has not yet
+Step 3 was checked on the local store; `svs view` has not yet
 been run on a real desktop session (see Known limitations). Run `prepare` for
 production-sized runs as a Slurm job, not on a login node (`--workers` defaults to
 `SLURM_CPUS_PER_TASK`, `--memory-gb` caps all processes, default 8).
@@ -109,7 +105,7 @@ These use the default code step 3; add `--code-step 1` for lossless codes.
 - `src/sim_vis_3d/`: converter (`cli.py`; `store/format.py` is the format contract);
   `schema/svs-format.json` is generated from it; `testdata/stores/` holds the fixture stores.
 - `crates/`: `svs` (CLI), `svs-store` (reader), `svs-engine` (residency, levels of detail),
-  `svs-render`, `svs-gui`, `svs-server` (HTTP API), `svs-session`, `svs-core`, `svs-schema`.
+  `svs-render`, `svs-gui`, `svs-session`, `svs-core`, `svs-schema`.
 - `data/context/`: towns, stations, coast, lakes, rivers, roads, NZCVM basin outlines.
 - `sw4_case/`: the SW4 test cases with READMEs; `scripts/`: `ci.sh`, fixture and scale-store
   generators, GUI smoke test; `flake.nix`: shells `default` (host NVIDIA), `lavapipe`, `ci`.
@@ -124,14 +120,14 @@ nix develop '.#ci' --command scripts/ci.sh       # schema, fixtures, fmt, clippy
 
 `SVS_EXPECT_ADAPTER` fails the GPU tests unless the adapter name contains the substring (no
 silent software fallback); `RUST_TEST_THREADS=2` suits a shared machine. `scripts/ci.sh` runs
-on lavapipe and sets `RUST_TEST_THREADS=2` itself. Store checks:
-`uv run sim-vis-3d verify STORE` and `nix develop --command svs check-store [--deep] STORE`.
+on lavapipe and sets `RUST_TEST_THREADS=2` itself. Store check:
+`uv run sim-vis-3d verify STORE`.
 
 ## Known limitations
 
 - **The window is unverified on a real desktop.** `svs view` (KDE Wayland, NVIDIA) has not
   yet been opened on the user's session; everything above was checked headless
-  (`svs serve`, screenshots, tests).
+  (`svs render`, tests).
 - **`small` is an envelope.** Each stored frame is the per-node maximum of the magnitude
   over 0.5 s, not a snapshot; the viewer shows "envelope (max over 0.50 s)". It shows where
   energy is and how it decays, not wave motion.

@@ -1850,3 +1850,211 @@ impl Renderer {
         gpu.queue.submit([enc.finish()]);
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// pieces (restructure Step 3a: built beside `slice_draws`, not yet drawn)
+// ---------------------------------------------------------------------------------------
+
+/// Where a texture sits in the scene: what its affine is built from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TexPlace {
+    /// A grid's whole volume at a level.
+    Volume {
+        /// Grid.
+        grid: u8,
+        /// Level.
+        level: u8,
+    },
+    /// An axis plane of a grid at a level, possibly cropped.
+    Plane {
+        /// Grid.
+        grid: u8,
+        /// Level.
+        level: u8,
+        /// Normal axis.
+        axis: Axis,
+        /// Node index at the level.
+        index: u32,
+        /// Level (i, j) of the first texel (the normal's entry 0).
+        offset: [u32; 2],
+    },
+    /// A surface frame at a level, possibly cropped.
+    Surface {
+        /// Level.
+        level: u8,
+        /// Level (i, j) of the first texel.
+        offset: [u32; 2],
+    },
+}
+
+/// A resident wave texture as the piece renderer needs it.
+#[derive(Debug, Clone)]
+pub struct PieceTexture {
+    /// The codes.
+    pub texture: wgpu::Texture,
+    /// The dataset's companding.
+    pub companding: Companding,
+    /// Where it sits.
+    pub place: TexPlace,
+}
+
+/// One resolved piece as the renderer draws it; `K` is the engine's texture key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawPiece<K> {
+    /// Normal axis.
+    pub axis: Axis,
+    /// The quad (flat km).
+    pub quad: geom::Quad,
+    /// Layer.
+    pub layer: SliceLayer,
+    /// The top face from the surface pyramid.
+    pub surface: bool,
+    /// The grid whose statics it samples.
+    pub grid: u8,
+    /// Samples the stored surface Vs (when resident) instead of grid 0's Vs.
+    pub surface_vs: bool,
+    /// The texture sampled (`None`: none).
+    pub tex: Option<K>,
+    /// Slab blend: partner texture, z (km) and whether this piece samples level 0.
+    pub blend: Option<(K, [f64; 2], bool)>,
+    /// The plane's outline, on its first piece.
+    pub outline: Option<[DVec3; 4]>,
+}
+
+/// One slice-pass draw, comparable (equivalence tests of the piece renderer).
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct SliceDrawRecord {
+    /// The slice uniform's bytes.
+    pub uniform: Vec<u8>,
+    /// Texture bound (identity).
+    pub texture: Option<wgpu::Texture>,
+    /// Blend texture bound (identity).
+    pub blend_texture: Option<wgpu::Texture>,
+    /// Statics grid.
+    pub grid: u8,
+    /// Top-of-grid-0 flag (surface Vs group).
+    pub top: bool,
+    /// Mesh cells.
+    pub cells: u32,
+    /// Outline vertices.
+    pub outline: Vec<DVec3>,
+}
+
+impl SliceDrawRecord {
+    fn of((d, outline): (SliceDraw, Vec<DVec3>)) -> Self {
+        SliceDrawRecord {
+            uniform: bytemuck::bytes_of(&d.uniform).to_vec(),
+            texture: d.texture,
+            blend_texture: d.blend_texture,
+            grid: d.grid,
+            top: d.top,
+            cells: d.cells,
+            outline,
+        }
+    }
+}
+
+impl Renderer {
+    /// The affine, companding and texture of a piece texture.
+    fn piece_source(&self, t: &PieceTexture) -> ([[f64; 4]; 3], Companding, wgpu::Texture) {
+        let dims = upload::texture_dims(&t.texture);
+        let m = match t.place {
+            TexPlace::Volume { grid, level } => {
+                upload::level_affine(&self.flat_level_grid(grid, level), dims)
+            }
+            TexPlace::Plane { grid, level, axis, index, offset } => {
+                let lg = self.flat_level_grid(grid, level);
+                upload::plane_affine(&shifted(&lg, offset), axis, index as usize, dims)
+            }
+            TexPlace::Surface { level, offset } => {
+                let g = self.surface_level_grid(level);
+                upload::plane_affine(&shifted(&g, offset), Axis::Z, 0, dims)
+            }
+        };
+        (upload::layout_affine(&t.texture, m), t.companding, t.texture.clone())
+    }
+
+    /// The slice-pass draws of resolved pieces, in order: what `slice_draws` makes from
+    /// the old inputs. The renderer applies no rules of its own.
+    pub(crate) fn draws_from_pieces<K: Eq + std::hash::Hash>(
+        &self,
+        state: &ViewState,
+        pieces: &[DrawPiece<K>],
+        textures: &std::collections::HashMap<K, PieceTexture>,
+    ) -> Vec<(SliceDraw, Vec<DVec3>)> {
+        let far = [-1e30f32, -1e30, -1e30, 0.0];
+        let far_hi = [1e30f32, 1e30, 1e30, 0.0];
+        let source = |k: Option<&K>| k.and_then(|k| textures.get(k)).map(|t| self.piece_source(t));
+        let mut out = Vec::with_capacity(pieces.len());
+        for p in pieces {
+            let (layer, opacity) = match (p.surface, p.layer) {
+                (true, _) | (false, SliceLayer::Wave) => (0u32, 0.0f32),
+                (false, SliceLayer::Vs) => (1, 0.0),
+                (false, SliceLayer::WaveOverVs { wave_opacity }) => (2, wave_opacity),
+                (false, SliceLayer::Relief) => (3, 0.0),
+            };
+            let src = source(p.tex.as_ref());
+            let mut d = self.slice_draw(
+                &p.quad,
+                (far, far_hi),
+                src,
+                [layer, u32::from(p.surface)],
+                opacity,
+            );
+            d.top = p.surface_vs;
+            d.grid = p.grid;
+            if let Some((k, zz, primary_l0)) = &p.blend
+                && let Some((m, c, t)) = source(Some(k))
+            {
+                let [a, b, max_code, _] = c.shader_params();
+                let r = rows_f32(m);
+                d.uniform.blend = [
+                    r[0],
+                    r[1],
+                    r[2],
+                    [a, b, max_code, 1.0],
+                    [zz[0] as f32, zz[1] as f32, 1.0, if *primary_l0 { 1.0 } else { 0.0 }],
+                ];
+                d.blend_texture = Some(t);
+            }
+            self.topo_mesh(&mut d, &p.quad, p.axis, state.display.relief_shading);
+            out.push((d, p.outline.map_or_else(Vec::new, |o| o.to_vec())));
+        }
+        out
+    }
+
+    /// Today's slice-pass draws (`slice_draws`) as comparable records, after setting
+    /// the frame's relief mesh step as [`Self::draw_clipped`] does.
+    #[doc(hidden)]
+    pub fn slice_draw_records(
+        &self,
+        view: &ViewInputs,
+        resident: &ResidentView,
+        clips: &DrawClips,
+    ) -> Vec<SliceDrawRecord> {
+        self.set_frame_step(view);
+        self.slice_draws(view.state, resident, clips).into_iter().map(SliceDrawRecord::of).collect()
+    }
+
+    /// [`Self::draws_from_pieces`] as comparable records (frame step set likewise).
+    #[doc(hidden)]
+    pub fn piece_draw_records<K: Eq + std::hash::Hash>(
+        &self,
+        view: &ViewInputs,
+        pieces: &[DrawPiece<K>],
+        textures: &std::collections::HashMap<K, PieceTexture>,
+    ) -> Vec<SliceDrawRecord> {
+        self.set_frame_step(view);
+        self.draws_from_pieces(view.state, pieces, textures)
+            .into_iter()
+            .map(SliceDrawRecord::of)
+            .collect()
+    }
+
+    fn set_frame_step(&self, view: &ViewInputs) {
+        if let Some(t) = &self.topo {
+            t.set_frame_step(view.camera, [view.size[0].max(1), view.size[1].max(1)]);
+        }
+    }
+}

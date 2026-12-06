@@ -262,7 +262,8 @@ fn sidecar_matches(name: &str) {
     check_context(&store, &exp["context"]);
     check_moment_rate(&store, &exp["moment_rate"]);
     assert!(matches!(store.read_grid_frame(n as u8, 0, 0), Err(StoreError::Absent(_))));
-    assert!(store.check(true).unwrap().is_empty(), "{:?}", store.check(true));
+    let problems = libhdf5_problems(&store, &path, true);
+    assert!(problems.is_empty(), "{problems:?}");
 }
 
 #[test]
@@ -538,7 +539,7 @@ fn rch_store_equals_python_reader() {
     assert!(!py["material"].is_null(), "the RCH store has material");
     assert!(m.vs_range_m_s.is_some());
     compare_with_python(&store, &py);
-    assert!(store.check(false).unwrap().is_empty());
+    assert!(libhdf5_problems(&store, &path, false).is_empty());
 }
 
 #[test]
@@ -548,7 +549,7 @@ fn rch_small_is_an_envelope() {
     let m = store.meta();
     assert_eq!(m.time_aggregate, "max");
     assert!(m.time_stride > 1);
-    assert!(store.check(false).unwrap().is_empty());
+    assert!(libhdf5_problems(&store, &path, false).is_empty());
 }
 
 /// `read_grid_plane` touches exactly the chunks the plane intersects; `read_grid_frame`
@@ -642,6 +643,91 @@ fn table_path(ds: &str) -> String {
     format!("/index{ds}")
 }
 
+/// Every coded dataset's chunk table (as the reader maps it) against libhdf5's own chunk
+/// index (16 chunks per dataset, every chunk with `deep`). With `deep`, also a decode of
+/// everything the reader serves (libhdf5 cannot decode the zstd chunks without the filter
+/// plugin, so the deep pass proves each chunk decodes to its full size rather than
+/// comparing bytes). Returns the problems found.
+fn libhdf5_problems(store: &Hdf5Store, path: &Path, deep: bool) -> Vec<String> {
+    fn tables(g: &hdf5::Group, out: &mut Vec<String>) {
+        out.extend(g.datasets().unwrap().iter().map(|d| d.name()));
+        for sub in g.groups().unwrap() {
+            tables(&sub, out);
+        }
+    }
+    let file = hdf5::File::open(path).unwrap();
+    let mut names = Vec::new();
+    tables(&file.group("/index").unwrap(), &mut names);
+    let mut problems = Vec::new();
+    let mut checked = 0;
+    for name in &names {
+        let ds_path = name.strip_prefix("/index").unwrap();
+        let Some((grid, chunk)) = store.chunk_layout_of(ds_path) else { continue };
+        checked += 1;
+        let timed = file.dataset(name).unwrap().shape()[0] > 1;
+        let ds = file.dataset(ds_path).unwrap();
+        // libhdf5 walks its chunk index per lookup: every chunk when deep, else 16 spread out.
+        let total = ds.num_chunks().unwrap();
+        let indices: Vec<usize> = if deep {
+            (0..total).collect()
+        } else {
+            (0..16).map(|n| n * (total - 1) / 15).collect()
+        };
+        for index in indices {
+            let info = ds.chunk_info(index).unwrap();
+            let off: Vec<usize> = info.offset.iter().map(|&o| o as usize).collect();
+            let t = usize::from(timed);
+            let frame = if timed { off[0] } else { 0 };
+            let mut cid = [0usize; 3];
+            for (a, &o) in off[t..].iter().enumerate() {
+                cid[a] = o / chunk[a];
+            }
+            let lin = (cid[0] * grid[1] + cid[1]) * grid[2] + cid[2];
+            let row = store.chunk_table_row(ds_path, frame, lin);
+            if row != Some([info.addr, info.size]) {
+                problems.push(format!(
+                    "{ds_path}: chunk {off:?}: table {row:?} != libhdf5 ({}, {})",
+                    info.addr, info.size
+                ));
+            }
+        }
+    }
+    assert!(checked > 0, "no coded dataset has a table under /index");
+    if deep {
+        let m = store.meta();
+        let (nt, nl) = (m.frame_times_s.len(), m.levels.len() as u8);
+        let mut note = |what: String, r: Result<TexFrame, StoreError>| match r {
+            Ok(_) | Err(StoreError::Absent(_) | StoreError::OutOfRange(_)) => {}
+            Err(e) => problems.push(format!("{what}: {e}")),
+        };
+        note("surface peak".into(), store.read_surface_peak());
+        for level in 0..nl {
+            for frame in 0..nt {
+                note(
+                    format!("surface L{level} frame {frame}"),
+                    store.read_surface(frame, level, None),
+                );
+            }
+        }
+        for (g, grid) in m.grids.iter().enumerate() {
+            let g = g as u8;
+            for level in 0..grid.levels.len() as u8 {
+                note(
+                    format!("grid {g} peak L{level}"),
+                    store.read_grid_static(g, StaticField::PeakMag, level),
+                );
+                for frame in 0..nt {
+                    note(
+                        format!("grid {g} L{level} frame {frame}"),
+                        store.read_grid_frame(g, level, frame),
+                    );
+                }
+            }
+        }
+    }
+    problems
+}
+
 fn open_err(p: &Path) -> StoreError {
     match Hdf5Store::open(p) {
         Ok(_) => panic!("{} opened", p.display()),
@@ -673,7 +759,7 @@ fn corrupt_missing_chunk_table() {
 
 /// Chunk tables are read from the map and checked on first use: a row outside the
 /// file does not fail the open, it fails the read that needs it (typed), other frames
-/// still read, and `check` (`svs check-store`) still reports it.
+/// still read, and the libhdf5 comparison reports it.
 #[test]
 fn corrupt_row_out_of_bounds() {
     let p = copy_fixture("oob");
@@ -696,8 +782,9 @@ fn corrupt_row_out_of_bounds() {
         store.read_grid_frame(0, 0, 6).unwrap().buf,
         clean.read_grid_frame(0, 0, 6).unwrap().buf
     );
-    let problems = store.check(false).unwrap();
+    let problems = libhdf5_problems(&store, &p, true);
     assert!(problems.iter().any(|m| m.contains("outside the file")), "{problems:?}");
+    assert!(problems.iter().any(|m| m.contains("libhdf5")), "{problems:?}");
 }
 
 /// The rows the reader uses (mapped from the file) are the table HDF5 holds.
@@ -718,7 +805,7 @@ fn mapped_chunk_tables_match_hdf5() {
             }
         }
     }
-    assert!(store.check(false).unwrap().is_empty());
+    assert!(libhdf5_problems(&store, &p, false).is_empty());
 }
 
 #[test]
@@ -828,7 +915,7 @@ fn corrupt_chunk_bytes() {
     assert!(matches!(store.read_grid_frame(0, 0, 5), Err(StoreError::Decode(_))));
     assert!(matches!(store.read_grid_plane(0, Axis::Z, 3, 5, 0, None), Err(StoreError::Decode(_))));
     assert!(store.read_grid_frame(0, 0, 6).is_ok());
-    let problems = store.check(true).unwrap();
+    let problems = libhdf5_problems(&store, &p, true);
     assert_eq!(problems.len(), 1, "{problems:?}");
 }
 

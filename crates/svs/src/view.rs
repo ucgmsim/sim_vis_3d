@@ -1,55 +1,39 @@
-//! `svs view`: an eframe window hosting `svs_gui::Gui` over an in-process engine, plus the
-//! same HTTP agent API as `svs serve` (token, discovery file, loopback by default), so an
-//! agent can drive the visible session.
+//! `svs view`: an eframe window hosting `svs_gui::Gui` over an in-process engine.
 //!
 //! Behaviour:
 //! - Device: eframe creates it (wgpu backend, Vulkan forced unless `WGPU_BACKEND`, the
 //!   adapter's limits requested as the engine does) and the engine is started on that
 //!   device from the creation context (`GpuContext::from_parts`, the fallback): the
 //!   window then shows the engine's colour target as a native egui texture, with no copy.
-//! - The engine ticks on its own driver thread (16 ms), so playback and API waits work
-//!   while the window is hidden; a waker task repaints the window only when the session's
-//!   snapshot or status changes (render on demand, no busy loop).
-//! - `--port` defaults to 0 (a free port; `svs ctl` finds the session through the
-//!   discovery file), unlike `serve`'s 7878, so a window never collides with a server.
-//! - Closing the window, SIGINT or SIGTERM stop the server (discovery file removed) and
-//!   the engine before the process exits.
+//! - The engine ticks on its own driver thread (16 ms), so playback continues while the
+//!   window is hidden. Each frame polls `Engine::status` and `Engine::snapshot`: a change
+//!   repaints at once, otherwise the next poll is [`POLL`] later (no busy loop).
+//! - `--state` takes the km/seconds view state `svs render` takes (a file or inline JSON).
+//! - Closing the window stops the engine before the process exits.
 
-use crate::serve::{load_view, open_store, parse_size, wait_for_signal};
+use crate::{open_store, parse_size};
 use clap::Args;
 use eframe::egui;
 use egui_wgpu::wgpu;
-use std::io::Write;
-use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use svs_engine::{Engine, EngineOptions};
+use svs_session::{Snapshot, Status};
 
 /// `svs view` arguments.
 #[derive(Debug, Args)]
 pub(crate) struct ViewArgs {
     /// Store (`*.svs.h5`).
     pub store: PathBuf,
-    /// Initial window size (logical points), `WxH`; also the API's default screenshot size.
+    /// Initial window size (logical points), `WxH`.
     #[arg(long, default_value = "1600x1000", value_parser = parse_size)]
     pub size: [u32; 2],
-    /// Do not start the HTTP agent API.
+    /// Initial view: a km/seconds state file or inline JSON (starting with `{`), as for
+    /// `svs render`.
     #[arg(long)]
-    pub no_api: bool,
-    /// API port (0 picks a free one; the discovery file records it).
-    #[arg(long, default_value_t = 0)]
-    pub port: u16,
-    /// API bind address (default loopback; anything else must be asked for).
-    #[arg(long, default_value = "127.0.0.1")]
-    pub bind: IpAddr,
-    /// API bearer token (default: a fresh random one).
-    #[arg(long)]
-    pub token: Option<String>,
-    /// Initial view (a `ViewState` JSON or a `GET /state` body).
-    #[arg(long)]
-    pub state: Option<PathBuf>,
+    pub state: Option<String>,
 }
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
@@ -57,12 +41,8 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// What must be stopped when the window closes.
-#[derive(Default)]
-struct Running {
-    engine: Option<Arc<Engine>>,
-    server: Option<svs_server::RunningServer>,
-}
+/// How long an idle window waits before polling the engine again.
+const POLL: Duration = Duration::from_millis(33);
 
 /// The engine's colour target as an egui texture.
 struct EngineHost {
@@ -107,11 +87,26 @@ impl svs_gui::ViewHost for EngineHost {
 struct ViewApp {
     gui: svs_gui::Gui,
     host: EngineHost,
+    /// What the last frame saw, to repaint when the engine moves on.
+    seen: Option<(Arc<Status>, Arc<Snapshot>)>,
 }
 
 impl eframe::App for ViewApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.gui.ui(ui, &mut self.host);
+        // The driver thread advances playback and residency on its own: repaint when its
+        // status or snapshot changed since the last frame, otherwise poll again later.
+        let now = (self.host.engine.status(), self.host.engine.snapshot());
+        let changed = self
+            .seen
+            .as_ref()
+            .is_none_or(|(s, n)| !Arc::ptr_eq(s, &now.0) || !Arc::ptr_eq(n, &now.1));
+        self.seen = Some(now);
+        if changed {
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().request_repaint_after(POLL);
+        }
     }
 }
 
@@ -121,15 +116,10 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
     // callback joins it.
     let path = args.store.clone();
     let opening = std::thread::spawn(move || open_store(&path));
-    let initial_view = match load_view(args.state.as_deref()) {
-        Ok(v) => v,
+    let state_json = match crate::render_cmd::read_state_arg(args.state.as_deref()) {
+        Ok(j) => (!j.is_null()).then_some(j),
         Err(e) => return fail(e),
     };
-    let rt =
-        match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
-            Ok(rt) => Arc::new(rt),
-            Err(e) => return fail(e),
-        };
     let p = args.store.as_path();
     let title = format!("svs: {}", p.file_name().unwrap_or(p.as_os_str()).to_string_lossy());
 
@@ -157,11 +147,9 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
         ..Default::default()
     };
 
-    let running = Arc::new(Mutex::new(Running::default()));
+    let running: Arc<Mutex<Option<Arc<Engine>>>> = Arc::default();
     let slot = running.clone();
-    let rt2 = rt.clone();
     let size = args.size;
-    let (no_api, listen, token) = (args.no_api, SocketAddr::new(args.bind, args.port), args.token);
     let result = eframe::run_native(
         &title.clone(),
         options,
@@ -169,6 +157,19 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
             let rs = cc.wgpu_render_state.clone().ok_or("eframe gave no wgpu render state")?;
             let store = opening.join().map_err(|_| "the store-opening thread panicked")??;
             let time_aggregate = store.meta().time_aggregate.clone();
+            let initial_view = match state_json {
+                Some(json) => {
+                    let scene = svs_store::scene_info(&*store);
+                    let (mut s, mut notes) = svs_session::spec::load(&scene, json)
+                        .map_err(|e| format!("--state: {e}"))?;
+                    notes.extend(s.clamp(&scene));
+                    for n in &notes {
+                        eprintln!("svs view: note: {n}");
+                    }
+                    Some(s.to_view_state(&scene))
+                }
+                None => None,
+            };
             let gpu = svs_render::GpuContext::from_parts(
                 rs.instance.clone(),
                 rs.adapter.clone(),
@@ -182,47 +183,7 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
                 ..EngineOptions::default()
             };
             let engine = Engine::start(store, Some(gpu), engine_opts)?;
-            slot.lock().unwrap_or_else(|e| e.into_inner()).engine = Some(engine.clone());
-            if !no_api {
-                let opts = svs_server::ServerOptions {
-                    listen,
-                    token: match token {
-                        Some(t) => svs_server::TokenMode::Given(t),
-                        None => svs_server::TokenMode::Generate,
-                    },
-                    default_size: size,
-                    discovery_dir: None,
-                };
-                let server = rt2.block_on(svs_server::serve(engine.clone(), opts))?;
-                let line = serde_json::json!({
-                    "url": server.url,
-                    "token": server.token,
-                    "discovery": server.discovery_path,
-                    "adapter": engine.gpu().map(|g| g.info.adapter.clone()),
-                });
-                println!("{line}");
-                let _ = std::io::stdout().flush();
-                slot.lock().unwrap_or_else(|e| e.into_inner()).server = Some(server);
-            }
-            // Repaint on session changes only; close on SIGINT/SIGTERM.
-            let ctx = cc.egui_ctx.clone();
-            let (mut snaps, mut status) = (engine.subscribe_snapshots(), engine.subscribe_status());
-            rt2.spawn(async move {
-                loop {
-                    tokio::select! {
-                        r = snaps.changed() => if r.is_err() { break },
-                        r = status.changed() => if r.is_err() { break },
-                    }
-                    ctx.request_repaint();
-                }
-            });
-            let ctx = cc.egui_ctx.clone();
-            rt2.spawn(async move {
-                let sig = wait_for_signal().await;
-                eprintln!("svs view: {sig}, closing the window");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                ctx.request_repaint();
-            });
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.clone());
             let gui = svs_gui::Gui::new(
                 engine.clone(),
                 svs_gui::GuiOptions {
@@ -232,20 +193,12 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
                 },
             );
             let host = EngineHost { engine, render: rs, texture: None };
-            Ok(Box::new(ViewApp { gui, host }))
+            Ok(Box::new(ViewApp { gui, host, seen: None }))
         }),
     );
-    // Window closed (or failed to open): stop the server, then the engine.
-    let r = std::mem::take(&mut *running.lock().unwrap_or_else(|e| e.into_inner()));
-    if let Some(server) = r.server {
-        rt.block_on(server.shutdown());
-    }
-    if let Some(engine) = r.engine {
+    // Window closed (or failed to open): stop the engine.
+    if let Some(engine) = running.lock().unwrap_or_else(|e| e.into_inner()).take() {
         engine.shutdown();
-    }
-    match Arc::try_unwrap(rt) {
-        Ok(rt) => rt.shutdown_timeout(Duration::from_secs(2)),
-        Err(rt) => drop(rt),
     }
     match result {
         Ok(()) => {

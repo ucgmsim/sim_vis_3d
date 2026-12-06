@@ -76,8 +76,6 @@ impl Counters {
 pub(crate) struct Coded {
     /// Dataset path.
     pub path: String,
-    /// Whether the dataset has a leading time axis.
-    pub timed: bool,
     /// Frames (1 for an untimed dataset).
     pub nt: usize,
     /// Spatial extents (ni, nj, nk); nk = 1 without a k axis.
@@ -105,7 +103,6 @@ pub(crate) enum Table {
     /// Rows read from the memory map on use (the table is a contiguous little-endian
     /// dataset at this file offset) and bounds-checked on first use: opening does not
     /// read and check every row of every table (≈ 80 MB for 1500 production frames).
-    /// `svs check-store` still checks them all.
     Mapped { offset: usize },
 }
 

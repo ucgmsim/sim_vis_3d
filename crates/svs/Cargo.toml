@@ -1,6 +1,6 @@
 [package]
 name = "svs"
-description = "The sim-vis-3d viewer: svs view | render | serve | ctl | check-store."
+description = "The sim-vis-3d viewer: svs view | render."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,12 +18,9 @@ svs-store.workspace = true
 svs-render.workspace = true
 svs-engine.workspace = true
 svs-gui.workspace = true
-svs-server.workspace = true
 eframe.workspace = true
 egui-wgpu.workspace = true
 clap.workspace = true
-ureq.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "signal"] }
 serde_json.workspace = true
 image.workspace = true
 

@@ -237,13 +237,6 @@ fn origins_errors_and_requests() {
         json!({"error": {"code": "not_found", "message": "no slice 9"}})
     );
     assert_eq!(ErrorCode::Invalid.http_status(), 422);
-    // POST /commands body with defaults.
-    let req: CommandsRequest = serde_json::from_str(
-        r#"{"commands": [{"op": "pause"}], "if_revision": 41, "wait": "ready"}"#,
-    )
-    .unwrap();
-    assert_eq!(req.wait, WaitMode::Ready);
-    assert_eq!(req.timeout_ms, 30_000);
     // screenshot body.
     let s: ScreenshotRequest = serde_json::from_str(
         r#"{"width": 1600, "height": 1000, "camera": null, "time_s": null,
@@ -252,14 +245,4 @@ fn origins_errors_and_requests() {
     )
     .unwrap();
     assert_eq!(s, ScreenshotRequest::default());
-}
-
-#[test]
-fn state_response() {
-    let resp =
-        StateResponse { state: ViewState::default(), revision: 7, status: Status::default() };
-    let v = serde_json::to_value(&resp).unwrap();
-    for k in ["revision", "state", "status"] {
-        assert!(v.get(k).is_some(), "GET /state lacks {k}");
-    }
 }

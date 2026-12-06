@@ -1,11 +1,11 @@
-//! `svs render`: one picture from a km/seconds view state, no window and no server.
+//! `svs render`: one picture from a km/seconds view state, no window.
 //!
 //! The state is built in this order: `--state` (a path, inline JSON starting with `{`, or
 //! `-` for stdin; loaded with [`svs_session::spec::load`]), then `--view`, then `--time`,
 //! then each `--set dotted.path=JSON`, then [`ViewState::clamp`]. Clamp notes go to
 //! stderr; `--print-state` writes the clamped canonical state to stdout. The engine starts
 //! headless without a driver thread, from [`ViewState::to_view_state`], while the store
-//! opens beside the GPU device as in `svs serve`; the screenshot has every overlay the
+//! opens beside the GPU device; the screenshot has every overlay the
 //! state's layers allow. Exit 1 on a bad state, store, GPU or timeout error.
 
 use clap::Args;
@@ -37,7 +37,7 @@ pub(crate) struct RenderArgs {
     #[arg(long = "set", value_name = "PATH=JSON")]
     pub set: Vec<String>,
     /// Image size, `WxH`.
-    #[arg(long, default_value = "1600x1000", value_parser = crate::serve::parse_size)]
+    #[arg(long, default_value = "1600x1000", value_parser = crate::parse_size)]
     pub size: [u32; 2],
     /// Give up after this many seconds waiting for the data.
     #[arg(long, default_value_t = 60.0)]
@@ -61,7 +61,7 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 }
 
 /// Reads `--state` as JSON (`null` when absent).
-fn read_state_arg(arg: Option<&str>) -> Result<serde_json::Value, String> {
+pub(crate) fn read_state_arg(arg: Option<&str>) -> Result<serde_json::Value, String> {
     let text = match arg {
         None => return Ok(serde_json::Value::Null),
         Some("-") => {
@@ -111,7 +111,7 @@ pub(crate) fn run(args: RenderArgs) -> ExitCode {
     };
     // Open the store while the device is created.
     let path = args.store.clone();
-    let opening = std::thread::spawn(move || crate::serve::open_store(&path));
+    let opening = std::thread::spawn(move || crate::open_store(&path));
     let gpu = match args.output {
         Some(_) => match svs_render::GpuContext::shared_headless() {
             Ok(g) => Some(g),

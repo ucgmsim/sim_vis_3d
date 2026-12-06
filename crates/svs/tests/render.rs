@@ -1,4 +1,5 @@
-//! `svs render` on both fixture stores (needs a GPU adapter, as the other screenshot tests).
+//! `svs render` on both fixture stores (needs a GPU adapter, as the other screenshot tests),
+//! and the two-command CLI.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -76,4 +77,90 @@ fn unknown_fields_and_bad_stores_are_errors() {
     assert_eq!(out.status.code(), Some(1));
     let out = render(&["/nonexistent.svs.h5", "-o", tmp("x.png").to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn state_from_a_file_or_stdin_matches_inline_and_changes_the_picture() {
+    use std::io::Write;
+    let s = store("fake_multigrid");
+    let state = r#"{"time_s":1.0,"view":"map","layers":{"labels":false}}"#;
+    let file = tmp("state.json");
+    std::fs::write(&file, state).unwrap();
+    let png = |tag: &str| tmp(&format!("state-{tag}.png"));
+    let (inline, from_file, from_stdin, other) =
+        (png("inline"), png("file"), png("stdin"), png("other"));
+    ok(render(&[&s, "--size", "240x160", "--state", state, "-o", inline.to_str().unwrap()]));
+    ok(render(&[
+        &s,
+        "--size",
+        "240x160",
+        "--state",
+        file.to_str().unwrap(),
+        "-o",
+        from_file.to_str().unwrap(),
+    ]));
+    let mut child = Command::new(SVS)
+        .args([
+            "render",
+            &s,
+            "--size",
+            "240x160",
+            "--state",
+            "-",
+            "-o",
+            from_stdin.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(state.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    ok(render(&[
+        &s,
+        "--size",
+        "240x160",
+        "--state",
+        state,
+        "--view",
+        "default",
+        "-o",
+        other.to_str().unwrap(),
+    ]));
+    let read = |p: &PathBuf| std::fs::read(p).unwrap();
+    assert_eq!(read(&inline), read(&from_file));
+    assert_eq!(read(&inline), read(&from_stdin));
+    assert_ne!(read(&inline), read(&other), "--view after --state changes the camera");
+}
+
+#[test]
+fn the_binary_has_exactly_view_and_render() {
+    let out = Command::new(SVS).arg("--help").output().unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8(out.stdout).unwrap();
+    let commands: Vec<&str> = help
+        .split("Commands:")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert_eq!(commands, ["view", "render", "help"], "{help}");
+    for gone in ["serve", "ctl", "check-store"] {
+        let out = Command::new(SVS).arg(gone).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{gone}");
+    }
+}
+
+#[test]
+fn view_refuses_a_bad_state_before_opening_a_window() {
+    let s = store("fake_single");
+    for state in ["{not json", "/nonexistent/state.json"] {
+        let out = Command::new(SVS).args(["view", &s, "--state", state]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{state}");
+        assert!(String::from_utf8_lossy(&out.stderr).starts_with("svs view: "), "{state}");
+    }
+    let out = Command::new(SVS).args(["view", &s, "--size", "0x10"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }

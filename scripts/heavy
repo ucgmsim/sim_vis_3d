@@ -2,7 +2,7 @@
 # Run a heavy job (`prepare` on a real case, tests reading sw4_case or a real store)
 # under a machine-wide lock, so at most one runs at a time.
 #   scripts/heavy uv run sim-vis-3d prepare ...
-#   scripts/heavy svs check-store /tmp/case.svs.h5 --deep
+#   scripts/heavy uv run sim-vis-3d verify /tmp/case.svs.h5
 [ $# -gt 0 ] || { echo "usage: scripts/heavy COMMAND [ARGS...]" >&2; exit 2; }
 command -v flock >/dev/null 2>&1 || { echo "scripts/heavy: flock (util-linux) not found" >&2; exit 127; }
 exec flock /tmp/sim-vis-3d-heavy.lock "$@"

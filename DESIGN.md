@@ -13,8 +13,8 @@ and moment rate, and geographic context. Two programs:
 
 - `sim-vis-3d` (Python) converts one SW4 run into a self-contained display store,
   `*.svs.h5`;
-- `svs` (Rust) reads only the store: a native window (`svs view`), the same session
-  headless (`svs serve`), and a local HTTP API driven by `svs ctl` or an agent.
+- `svs` (Rust) reads only the store: a native window (`svs view`) and one headless
+  PNG per call from a km/seconds view state (`svs render`, for scripts, agents and figures).
 
 **Display only.** The store keeps what is needed to draw pictures in the cheapest form that
 still looks right. It holds one field, the velocity magnitude `|v| = sqrt(vx² + vy² + vz²)`,
@@ -40,7 +40,7 @@ and the store must replay on a laptop.
 | `src/sim_vis_3d/rupture.py` | rupture products from a `rupture_generator` fields file |
 | `src/sim_vis_3d/context.py` | towns, stations, coast, lakes, rivers, roads, basins in world km |
 | `src/sim_vis_3d/geometry.py`, `colour.py` | world frame and georeference, the stored colour tables |
-| `crates/` | `svs` (CLI), `svs-store` (reader), `svs-engine` (residency, level of detail, playback), `svs-render` (wgpu), `svs-gui` (egui), `svs-server` (HTTP), `svs-session` (state and reducer), `svs-core` (geometry, camera, colour), `svs-schema` (constants from the schema JSON) |
+| `crates/` | `svs` (CLI), `svs-store` (reader), `svs-engine` (residency, level of detail, playback), `svs-render` (wgpu), `svs-gui` (egui), `svs-session` (state and reducer), `svs-core` (geometry, camera, colour), `svs-schema` (constants from the schema JSON) |
 | `schema/`, `testdata/stores/` | generated contract, the two fixture stores |
 | `data/context/` | bundled context tables (built by `scripts/build_context_data.py`) |
 | `sw4_case/` | the three SW4 test cases (local, rch, rch-allgrids with its parent stack) |
@@ -183,10 +183,10 @@ volimages and the fields file.
 
 ### 6.1 Architecture
 
-One process. Inside `svs view` / `svs serve` a session core owns the authoritative
-`ViewState`; the GUI and the HTTP server are two clients of it with the same command path.
-Volume data goes store → mmap → parallel decode → `queue.write_texture`, never through a
-socket. Threads: the GUI (eframe), HTTP (tokio), residency (plans what each view needs,
+One process. Inside `svs view` the engine owns the authoritative `ViewState` and the GUI
+applies commands to it; `svs render` starts the same engine headless for one picture.
+Volume data goes store → mmap → parallel decode → `queue.write_texture`. Threads: the GUI
+(eframe), residency (plans what each view needs,
 queues decodes, uploads, advances playback), a rayon decode pool, and a screenshot worker
 that renders offscreen on the same wgpu device, so screenshots never depend on the window
 being drawn. Vulkan is forced on Linux.
@@ -199,7 +199,7 @@ being drawn. Vulkan is forced on Linux.
 - `svs-engine`: residency, levels of detail, decode-ahead, playback and screenshots.
 - `svs-render`: plane quads textured with R8 codes, decoded by the inverse companding in the
   shader, then the normaliser and LUT; relief, rupture, overlays, CPU ray marching for hover.
-- `svs-session`: `ViewState`, commands, the reducer, status and API types.
+- `svs-session`: `ViewState`, commands, the reducer, status, the km/seconds state of `svs render` and `--state` (`spec`).
 
 ### 6.2 What is drawn
 
@@ -217,20 +217,18 @@ being drawn. Vulkan is forced on Linux.
   rupture (slip so far, isochrones, hypocentre), context labels and lines, colour bar,
   compass, and the moment-rate plot with the time cursor.
 
-### 6.3 Session model and agent API
+### 6.3 Session model and `svs render`
 
 `ViewState` holds time and playback, camera, cuts, slices, layers and display settings;
 every change is a `Command` applied by one reducer, which bumps the revision. Status
-reports the levels shown, decode and render times and memory against budgets. `--state FILE`
-seeds the session with a `ViewState` JSON (the body of `GET /state`).
+reports the levels shown, decode and render times and memory against budgets.
 
-The API is `http://127.0.0.1:<port>/api/v1`, loopback only unless `--bind`, a bearer token
-on every route but `/health`, and a discovery file under `$XDG_RUNTIME_DIR/sim-vis-3d/`:
-`GET /health`, `/info`, `/state`, `/status`, `/wait` (until the current revision is drawn),
-`/moment-rate`; `POST /commands`, `/screenshot`. `svs ctl` wraps them one verb per call
-(`time`, `cut`, `view`, `camera`, `layer`, `display`, `screenshot`, `cmd`, `status`,
-`wait-ready`, ...), with `--wait` to return once the change is on screen. `svs check-store
-[--deep]` is the reader's self-check (schema, chunk tables, Rust decode against libhdf5).
+There is no agent API: an open window cannot be driven from another terminal. Scripts and
+agents take pictures with `svs render STORE --state FILE|JSON|- -o OUT.png` (`--view`,
+`--time`, `--set path=JSON` overrides, `--print-state` for the clamped state). The state is
+in km and seconds (`svs_session::spec`, docs/viewer.md "State reference"); `svs view
+--state` takes the same state. Each call opens the store and renders one frame (about
+0.25 s).
 
 ## 7. Testing and CI
 
@@ -245,9 +243,9 @@ on every route but `/health`, and a discovery file under `$XDG_RUNTIME_DIR/sim-v
   top), have sidecars of decoded codes at points in every dataset, both sides of slab
   boundaries and interfaces, chunk-table rows, the depth map, context and moment rate.
 - **Rust** (`cargo test --workspace`): unit tests, the fixtures against their
-  sidecars, the reducer, the API on a headless server, golden screenshots on lavapipe.
+  sidecars, the reducer, `svs render` and the two-command CLI, golden screenshots on lavapipe.
 - `scripts/ci.sh` (in `nix develop '.#ci'`) runs the contract checks, `cargo fmt --check`,
-  clippy with `-D warnings` and the Rust tests. `scripts/gui-smoke.sh` drives `svs view` on
+  clippy with `-D warnings` and the Rust tests. `scripts/gui-smoke.sh` opens `svs view` on
   `testdata/stores/fake_multigrid.svs.h5` under Xvfb. Heavy jobs (real conversions, real-case tests) go through
   `scripts/heavy`, a machine-wide lock.
 
@@ -315,7 +313,10 @@ workstation). The compression ablation (2026-12-05; local case `vol_ref.ssi`, 25
     79 frames/s (3.0 M → 2.2 M values a frame, 148 → 9 MB/s read).
 15. **One store layout, one moment-rate curve** (2026-12-06): single-grid stores use
     `/grids/0` like any other; format 2, legacy codecs, the `predictor` attribute, float
-    material, the velocity pattern check, signed display kinds and the curve choice are gone.
+. **No agent API** (user decision, 2026-12-06): `svs serve`, `svs ctl`, `svs check-store`
+    and the HTTP server are gone. A stateless `svs render` call costs about 0.25 s, and a
+    server saved only about 0.3 s a picture while bringing back process lifetime, protocol
+    and state-sync code. An open window can no longer be driven from another terminal.
 
 ### Storage policy for the 200 m top grid
 

@@ -2,7 +2,7 @@
   # sim-vis-3d: development shells for the Rust viewer `svs`.
   #
   #   nix develop                 default: workstation, host NVIDIA driver via nix/hostgl.sh
-  #   nix develop '.#lavapipe'    Mesa lavapipe only, plus Xvfb and xdotool (GUI smoke test)
+  #   nix develop '.#lavapipe'    Mesa lavapipe only, plus Xvfb, xdotool and ImageMagick (GUI smoke test)
   #   nix develop '.#ci'          lavapipe without the GUI-only tools
   #
   # The runtime library path (vulkan-loader, wayland, X, libglvnd, hdf5, the hostgl dir)
@@ -103,6 +103,7 @@
           extra = [
             pkgs.xvfb
             pkgs.xdotool
+            pkgs.imagemagick
           ];
         };
         ci = mkSvsShell {

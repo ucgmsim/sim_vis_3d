@@ -1,6 +1,6 @@
 [package]
 name = "svs-session"
-description = "ViewState, Command, reducer, Status and the agent API types."
+description = "ViewState, Command, reducer, Status and the km/seconds view state."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

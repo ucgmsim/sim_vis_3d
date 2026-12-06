@@ -259,7 +259,6 @@ fn load_coded(
     };
     let coded = Coded {
         path: path.to_owned(),
-        timed,
         nt: frames,
         shape: s,
         chunk: c,
@@ -874,56 +873,6 @@ impl Hdf5Store {
     /// Chunk grid and chunk shape of any coded dataset (e.g. `/grids/{n}/vol{L}/mag`).
     pub fn chunk_layout_of(&self, dataset: &str) -> Option<([usize; 3], [usize; 3])> {
         self.all_coded().into_iter().find(|c| c.path == dataset).map(|c| (c.grid, c.chunk))
-    }
-
-    /// `svs check-store`: every coded dataset's chunk table against libhdf5's chunk index
-    /// (a sample of rows per dataset), and with `deep` the raw decode of every chunk.
-    /// Returns the problems found.
-    ///
-    /// Libhdf5 cannot decode the chunks itself without the zstd filter plugin, so the
-    /// deep check proves every chunk decodes to its full size rather than comparing bytes.
-    pub fn check(&self, deep: bool) -> Result<Vec<String>> {
-        let mut problems = Vec::new();
-        let all = self.all_coded();
-        for c in all {
-            let ds = dataset(&self.file, &c.path)?;
-            let total = c.nt * c.chunks_per_frame();
-            // Every row against the file (open checks rows lazily, on first use).
-            if let Some(e) = (0..total).find_map(|n| c.row(&self.map, n).err()) {
-                problems.push(e.to_string());
-            }
-            let samples: Vec<usize> = (0..16).map(|n| n * (total - 1) / 15).collect();
-            for index in samples {
-                let Some(info) = ds.chunk_info(index) else {
-                    problems.push(format!("{}: libhdf5 has no chunk {index}", c.path));
-                    continue;
-                };
-                // Linear (frame, chunk) of the chunk's logical offset.
-                let off: Vec<usize> = info.offset.iter().map(|&o| o as usize).collect();
-                let t = usize::from(c.timed);
-                let frame = if t == 1 { off[0] } else { 0 };
-                let mut cid = [0usize; 3];
-                for (a, &o) in off[t..].iter().enumerate() {
-                    cid[a] = o / c.chunk[a];
-                }
-                let lin = (cid[0] * c.grid[1] + cid[1]) * c.grid[2] + cid[2];
-                let [t_off, t_size] = c.raw_row(&self.map, frame * c.chunks_per_frame() + lin);
-                if (t_off, t_size) != (info.addr, info.size) {
-                    problems.push(format!(
-                        "{}: chunk {off:?}: table ({t_off}, {t_size}) != libhdf5 ({}, {})",
-                        c.path, info.addr, info.size
-                    ));
-                }
-            }
-            if deep {
-                for frame in 0..c.nt {
-                    if let Err(e) = c.read_box(&self.map, frame, [0; 3], c.shape, &self.counters) {
-                        problems.push(format!("{} frame {frame}: {e}", c.path));
-                    }
-                }
-            }
-        }
-        Ok(problems)
     }
 
     fn check_frame(&self, frame: usize) -> Result<()> {

@@ -1,8 +1,8 @@
-//! The session model and the agent API's types.
+//! The session model.
 //!
 //! One authoritative [`ViewState`] per session; every change is a [`CommandBatch`] applied
-//! by the pure [`reduce`]; residency is observed state ([`Status`]). The GUI and the HTTP
-//! server both talk to the session host, `svs_engine::Engine`.
+//! by the pure [`reduce`]; residency is observed state ([`Status`]). The GUI talks to the
+//! session host, `svs_engine::Engine`.
 //!
 //! JSON conventions: field names are the Rust names (snake_case); enums are externally
 //! tagged in snake_case (`{"depth": {"k": 10}}`, unit variants as plain strings such as

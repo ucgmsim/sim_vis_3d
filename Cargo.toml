@@ -13,7 +13,6 @@ members = [
     "crates/svs-render",
     "crates/svs-engine",
     "crates/svs-gui",
-    "crates/svs-server",
     "crates/svs",
 ]
 
@@ -33,7 +32,6 @@ svs-store = { path = "crates/svs-store" }
 svs-render = { path = "crates/svs-render" }
 svs-engine = { path = "crates/svs-engine" }
 svs-gui = { path = "crates/svs-gui" }
-svs-server = { path = "crates/svs-server" }
 
 # Graphics and UI: exact pins, upgraded together.
 wgpu = "=30.0.2"
@@ -49,12 +47,9 @@ memmap2 = "0.9"
 zstd = { version = "0.13", default-features = false }
 rayon = "1.12"
 
-# Server and clients.
-axum = "0.8.9"
+# Engine snapshots (tokio::sync::watch) and the CLI.
 tokio = "1.54"
-tower-http = "0.7.1"
 clap = { version = "4.6", features = ["derive"] }
-ureq = { version = "3.5.2", default-features = false, features = ["json"] }
 
 # Data and serialisation.
 serde = { version = "1", features = ["derive", "rc"] }

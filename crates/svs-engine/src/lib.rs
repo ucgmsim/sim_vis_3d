@@ -35,6 +35,7 @@ mod overlay_pass;
 mod plan;
 mod pool;
 
+pub use crop::{Chunks, CropId, apply as apply_crops};
 pub use faces::{
     BlockBox, FACE_ID_BASE, FRONT_EPS, Face, FacePlane, slice_hidden_by_block, visible_faces,
 };
@@ -42,7 +43,7 @@ pub use lod::{
     clip_to_frustum, coarser, level_for_pixel, pixel_km_at_nearest, select_level,
     select_level_shown,
 };
-pub use plan::{DataKey, Plan, PlaneKind, PlannedPlane, Source, plan, values_of};
+pub use plan::{DataKey, Plan, PlaneKind, PlannedPlane, Source, piece, plan, values_of};
 pub use pool::PoolCounters;
 pub use svs_store::scene_info;
 
