@@ -5,7 +5,8 @@
   #   nix develop '.#lavapipe'    Mesa lavapipe only, plus Xvfb, xdotool and ImageMagick (GUI smoke test)
   #   nix develop '.#ci'          lavapipe without the GUI-only tools
   #
-  # The runtime library path (vulkan-loader, wayland, X, libglvnd, hdf5, the hostgl dir)
+  # The runtime library path (vulkan-loader, wayland, X, libglvnd, libdrm, dbus, hdf5, the
+  # hostgl dir; the host NVIDIA driver dlopens libdrm.so.2 and libdbus-1.so.3 by soname)
   # is NOT exported as LD_LIBRARY_PATH: uv's Python runs in the same shell and must not
   # load Nix-glibc libraries. It goes into SVS_RUNTIME_LD_PATH; Rust processes get it
   # through nix/with-runtime (cargo's runner, the `svs` and `vulkaninfo` wrappers).
@@ -32,6 +33,8 @@
         libxext
         libxcb
         libglvnd
+        libdrm # dlopened by the host NVIDIA driver; without it no surface presents
+        dbus.lib # libdbus-1.so.3, optional for the NVIDIA driver
         hdf5
       ];
 

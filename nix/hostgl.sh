@@ -6,8 +6,10 @@
 # the library path wholesale (host libc would then mix with Nix's). So, for the RUNNING
 # driver version:
 #   1. read the version from /sys/module/nvidia/version;
-#   2. make ${XDG_CACHE_HOME:-~/.cache}/sim-vis-3d/hostgl-<version>/ with symlinks to only
-#      libGLX_nvidia.so.0, libEGL_nvidia.so.0, libnvidia-*.so.<version> and libnvidia-api.so.1;
+#   2. make ${XDG_CACHE_HOME:-~/.cache}/sim-vis-3d/hostgl-<version>-v2/ with symlinks to only
+#      libGLX_nvidia.so.0, libEGL_nvidia.so.0, libnvidia-*.so.<version>, libnvidia-api.so.1 and
+#      libnvidia-allocator.so.1 (the driver dlopens the last by soname); the -v2 suffix makes
+#      caches built before that link existed be rebuilt;
 #   3. write nvidia_icd.json there (absolute library_path, API version from the host's ICD);
 #   4. export VK_DRIVER_FILES to it and __EGL_VENDOR_LIBRARY_FILENAMES to NVIDIA's EGL vendor
 #      file (without it NVIDIA's ICD returns no vkCreateInstance), and append the directory
@@ -33,12 +35,12 @@ svs_hostgl() {
     return 0
   fi
 
-  dir="${XDG_CACHE_HOME:-$HOME/.cache}/sim-vis-3d/hostgl-$version"
+  dir="${XDG_CACHE_HOME:-$HOME/.cache}/sim-vis-3d/hostgl-$version-v2"
   if [ ! -f "$dir/nvidia_icd.json" ]; then
     mkdir -p "$(dirname "$dir")"
     tmp=$(mktemp -d "$dir.tmp.XXXXXX") || return 1
     for lib in "$libdir/libGLX_nvidia.so.0" "$libdir/libEGL_nvidia.so.0" \
-      "$libdir"/libnvidia-*.so."$version" "$libdir/libnvidia-api.so.1"; do
+      "$libdir"/libnvidia-*.so."$version" "$libdir/libnvidia-api.so.1" "$libdir/libnvidia-allocator.so.1"; do
       [ -e "$lib" ] && ln -s "$lib" "$tmp/$(basename "$lib")"
     done
     api=$(sed -n 's/.*"api_version"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' "$host_icd" 2>/dev/null | head -n 1)

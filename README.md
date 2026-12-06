@@ -39,8 +39,10 @@ nix develop --command svs render .scratch/stores/local.svs.h5 \
     --state '{"time_s":12,"view":"map","cuts":{"depth_km":[null,4]}}' -o shot.png --size 1600x1000
 ```
 
-Step 3 was checked on the local store; `svs view` has not yet
-been run on a real desktop session (see Known limitations). Run `prepare` for
+Steps 2 and 3 were checked on the local store (step 2 on KDE Wayland with an NVIDIA GPU).
+Launch `svs` through the dev shell (`nix develop --command svs ...`), whose wrapper sets the
+runtime library path; running `target/release/svs` directly fails with "wayland library could
+not be loaded". Run `prepare` for
 production-sized runs as a Slurm job, not on a login node (`--workers` defaults to
 `SLURM_CPUS_PER_TASK`, `--memory-gb` caps all processes, default 8).
 
@@ -123,9 +125,9 @@ on lavapipe and sets `RUST_TEST_THREADS=2` itself. Store check:
 
 ## Known limitations
 
-- **The window is unverified on a real desktop.** `svs view` (KDE Wayland, NVIDIA) has not
-  yet been opened on the user's session; everything above was checked headless
-  (`svs render`, tests).
+- **The window is checked on one desktop only.** `svs view` works on KDE Wayland (and X11)
+  with the proprietary NVIDIA driver through `nix develop --command svs view`; other desktops
+  and GPUs are untested.
 - **`small` is an envelope.** Each stored frame is the per-node maximum of the magnitude
   over 0.5 s, not a snapshot; the viewer shows "envelope (max over 0.50 s)". It shows where
   energy is and how it decays, not wave motion.
