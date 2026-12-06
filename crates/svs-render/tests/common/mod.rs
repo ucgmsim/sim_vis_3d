@@ -1,5 +1,7 @@
 //! Shared fixtures for the headless render tests: the device, a `SceneInfo` and
-//! `StaticScene` built from a committed fixture store (`testdata/stores`), uploads, a render-and-read-back helper, CPU expectations and pixel lookup.
+//! `StaticScene` built from a committed fixture store (`testdata/stores`), plan-driven
+//! renders (the engine's plan, its keys read from the store and uploaded, resolved on what
+//! is resident, drawn and read back), CPU expectations and pixel lookup.
 //!
 //! CPU expectations decode the stored code with `Companding::decode` (node centres)
 //! or [`decode_filtered`] (a linearly filtered code, as the shader does).
@@ -9,13 +11,12 @@
 pub(crate) mod watchdog;
 
 use glam::DVec3;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use svs_core::colour::{self, Lut, Luts, lut_index};
 use svs_core::{Camera, Companding, LevelInfo, Projection, SceneInfo};
-use svs_render::{
-    GpuContext, RenderTarget, Renderer, ResidentStatic, ResidentView, ResidentVolume, StaticScene,
-    ViewInputs,
-};
+use svs_engine::{DataKey, Owner, Plan, Source};
+use svs_render::{FrameView, GpuContext, GpuTex, RenderTarget, Renderer, StaticScene};
 use svs_session::{Layers, Orientation, Slice, SliceLayer, ViewState};
 use svs_store::{Hdf5Store, SceneStore, StaticField, TexBuf, TexFrame};
 
@@ -89,7 +90,8 @@ impl Fixture {
     }
 
     /// The single-grid store with the scene's levels replaced by `factors` (level l has
-    /// `factors[l]`): for textures built by a test at levels the store does not serve.
+    /// `factors[l]`) and level 0 a whole volume (no slab): for textures built by a test, or
+    /// read from the store, at levels the plan would not otherwise request.
     pub(crate) fn with_levels(factors: &[[u32; 3]]) -> Self {
         let store = single_store();
         let mut scene = svs_store::scene_info(&*store);
@@ -99,7 +101,25 @@ impl Fixture {
             .map(|(l, f)| LevelInfo::of(&scene.grid, l as u8, *f))
             .collect();
         scene.grids[0].levels = scene.levels.clone();
+        scene.grids[0].level0_nk = scene.grid.shape[2];
         Self::with_scene(store, scene)
+    }
+
+    /// The single-grid store whose only level is 0: every piece samples the level-0
+    /// volume (the store's slab), and the statics are level 0.
+    pub(crate) fn level0_only() -> Self {
+        Self::with_levels(&[[1, 1, 1]])
+    }
+
+    /// The single-grid store's levels plus one coarser level it does not serve: its
+    /// coarsest stored level is then not the scene's coarsest, so the plan requests its
+    /// planes (and the store's level 0 is a whole volume, see [`Self::with_levels`]).
+    pub(crate) fn with_unserved_level() -> Self {
+        let mut f: Vec<[u32; 3]> =
+            svs_store::scene_info(&*single_store()).levels.iter().map(|l| l.factors).collect();
+        let last = *f.last().unwrap();
+        f.push(last.map(|x| 2 * x));
+        Self::with_levels(&f)
     }
 
     /// A store drawn with a (possibly edited) scene.
@@ -121,40 +141,115 @@ impl Fixture {
         &self.statics.luts
     }
 
-    /// Store frame of `level` uploaded as a volume.
-    pub(crate) fn volume(&self, level: u8, frame: usize) -> (ResidentVolume, TexFrame) {
-        let f = self.store.read_grid_frame(0, level, frame).unwrap();
-        (upload_frame(&self.gpu, level, frame as u32, &f), f)
+    /// Store frame of `level`'s volume (grid 0).
+    pub(crate) fn volume(&self, level: u8, frame: usize) -> TexFrame {
+        self.store.read_grid_frame(0, level, frame).unwrap()
     }
 
-    /// A static field of `level` uploaded.
-    pub(crate) fn static_field(&self, what: StaticField, level: u8) -> (ResidentStatic, TexFrame) {
-        let f = self.store.read_grid_static(0, what, level).unwrap();
-        let r = ResidentStatic::upload(&self.gpu, level, &f).unwrap();
-        (r, f)
+    /// A static field of `level` (grid 0).
+    pub(crate) fn static_field(&self, what: StaticField, level: u8) -> TexFrame {
+        self.store.read_grid_static(0, what, level).unwrap()
     }
 
-    /// Renders and reads back.
+    /// The plan of `state` seen through `cam` at `size`: the block's faces and the free
+    /// slices it does not hide.
+    pub(crate) fn block_plan(&self, state: &ViewState, cam: &Camera, size: [u32; 2]) -> Plan {
+        svs_engine::plan(&self.scene, &seen(state, cam), size, None)
+    }
+
+    /// The plan of `state`'s free slices alone: planned in a one-node block (which hides
+    /// no slice), its faces dropped and the requests redone without them.
+    pub(crate) fn slices_plan(&self, state: &ViewState, cam: &Camera, size: [u32; 2]) -> Plan {
+        let mut s = seen(state, cam);
+        s.block.cuts = [[0, 0]; 3];
+        let mut plan = svs_engine::plan(&self.scene, &s, size, None);
+        plan.pieces.retain(|p| matches!(p.owner, Owner::Slice(_)));
+        plan.block = None;
+        plan.with_levels(&self.scene, &|p| p.level, None)
+    }
+
+    /// `t` uploaded as the texture of `key`.
+    pub(crate) fn upload(&self, key: &DataKey, t: &TexFrame) -> GpuTex {
+        match svs_engine::tex_place(key) {
+            Some(place) => GpuTex::wave(&self.gpu, place, t),
+            None => GpuTex::field(&self.gpu, key.level, t),
+        }
+        .unwrap()
+    }
+
+    /// The keys of `plan` that `keep` passes, read from the store and uploaded.
+    pub(crate) fn textures(
+        &self,
+        plan: &Plan,
+        keep: impl Fn(&DataKey) -> bool,
+    ) -> HashMap<DataKey, GpuTex> {
+        (plan.keys(plan.frame).into_iter().filter(|k| keep(k)))
+            .map(|k| (k, self.upload(&k, &svs_engine::fetch(&*self.store, &k).unwrap())))
+            .collect()
+    }
+
+    /// Draws `plan` resolved on what `textures` holds and reads back.
+    pub(crate) fn draw(
+        &self,
+        state: &ViewState,
+        cam: &Camera,
+        size: [u32; 2],
+        plan: &Plan,
+        textures: &HashMap<DataKey, GpuTex>,
+    ) -> Image {
+        let state = seen(state, cam);
+        let list = plan.resolve(&self.scene, &|k| textures.contains_key(k));
+        let target = RenderTarget::new(&self.gpu, size);
+        let view = FrameView { state: &state, size, block: plan.block };
+        self.renderer.draw(&self.gpu, &target, &view, &list, textures);
+        Image { w: size[0], h: size[1], rgba: target.read_rgba(&self.gpu) }
+    }
+
+    /// Renders `state`'s free slices alone ([`Self::slices_plan`]) with the plan's keys
+    /// that `keep` passes resident.
     pub(crate) fn render(
         &self,
         state: &ViewState,
-        camera: &Camera,
+        cam: &Camera,
         size: [u32; 2],
-        resident: &ResidentView,
+        keep: impl Fn(&DataKey) -> bool,
     ) -> Image {
-        let target = RenderTarget::new(&self.gpu, size);
-        self.renderer.draw(&self.gpu, &target, &ViewInputs { state, camera, size }, resident);
-        Image { w: size[0], h: size[1], rgba: target.read_rgba(&self.gpu) }
+        let plan = self.slices_plan(state, cam, size);
+        self.draw(state, cam, size, &plan, &self.textures(&plan, keep))
+    }
+
+    /// Renders `state` with its block ([`Self::block_plan`]), the plan's keys that `keep`
+    /// passes resident.
+    pub(crate) fn render_block(
+        &self,
+        state: &ViewState,
+        cam: &Camera,
+        size: [u32; 2],
+        keep: impl Fn(&DataKey) -> bool,
+    ) -> Image {
+        let plan = self.block_plan(state, cam, size);
+        self.draw(state, cam, size, &plan, &self.textures(&plan, keep))
     }
 }
 
-pub(crate) fn upload_frame(
-    gpu: &GpuContext,
-    level: u8,
-    frame: u32,
-    f: &TexFrame,
-) -> ResidentVolume {
-    ResidentVolume::upload(gpu, level, frame, f).unwrap()
+/// `state` seen through `cam`.
+fn seen(state: &ViewState, cam: &Camera) -> ViewState {
+    let mut s = state.clone();
+    s.camera = cam.clone();
+    s
+}
+
+/// Residency filters: every key, none, only the coarsest volumes.
+pub(crate) fn all(_: &DataKey) -> bool {
+    true
+}
+
+pub(crate) fn none(_: &DataKey) -> bool {
+    false
+}
+
+pub(crate) fn volumes(k: &DataKey) -> bool {
+    k.source == Source::Volume
 }
 
 /// Codes as f64 (for trilinear filtering on codes, as the GPU does).

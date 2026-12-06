@@ -31,6 +31,7 @@ use interact::{Face, Hit, Target};
 use std::sync::Arc;
 use svs_core::{Axis, Camera, Luts, SceneInfo};
 use svs_engine::Engine;
+use svs_engine::piece::Owner;
 use svs_render::overlay::{OverlayExtras, OverlayFlags};
 use svs_session::{
     CameraPatch, Command, CommandBatch, Origin, SlicePosition, SliceSpec, Snapshot, Status,
@@ -165,22 +166,20 @@ impl Gui {
     /// The hover / drag highlight as drawn (world km, true scale): the face or
     /// slice outline displaced by the relief ([`interact::shown_outline`]).
     pub fn highlight_outline_km(&self, state: &svs_session::ViewState) -> Option<Vec<DVec3>> {
-        let cam = &state.camera;
-        let outline = match self.drag.as_ref().map(|d| d.mode) {
-            Some(DragMode::Face { face, .. }) => {
-                interact::visible_faces(&self.scene().grid, &state.block, cam)
-                    .into_iter()
-                    .find(|f| f.face == face)
-                    .map(|f| f.corners)
+        let owner = match self.drag.as_ref().map(|d| d.mode) {
+            Some(DragMode::Face { face, .. }) => Some(Owner::Face(face)),
+            Some(DragMode::Slice { id, .. }) => {
+                state.slices.iter().position(|s| s.id == id).map(Owner::Slice)
             }
-            Some(DragMode::Slice { id, .. }) => state
-                .slices
-                .iter()
-                .find(|s| s.id == id)
-                .map(|s| interact::slice_outline(&self.scene().grid, &s.orientation)),
             Some(_) => None,
-            None => self.hover.map(|h| h.outline),
+            None => return self.hover.map(|h| interact::shown_outline(self.scene(), &h.outline)),
         };
+        let outline = owner.and_then(|o| {
+            interact::planes(self.scene(), state, self.view_px)
+                .into_iter()
+                .find(|p| p.owner == o)
+                .map(|p| p.outline)
+        });
         outline.map(|c| interact::shown_outline(self.scene(), &c))
     }
 
@@ -439,8 +438,9 @@ impl Gui {
         // Hover (not while dragging).
         if self.drag.is_none() {
             self.hover = if resp.hovered() {
-                hover_pos
-                    .and_then(|p| interact::hit_test(scene, state, &self.ray_at(&state.camera, p)))
+                hover_pos.and_then(|p| {
+                    interact::hit_test(scene, state, self.view_px, &self.ray_at(&state.camera, p))
+                })
             } else {
                 None
             };
@@ -492,7 +492,8 @@ impl Gui {
             && let Some(origin) = press_origin
         {
             let primary = resp.drag_started_by(egui::PointerButton::Primary);
-            let hit = interact::hit_test(scene, state, &self.ray_at(&state.camera, origin));
+            let hit =
+                interact::hit_test(scene, state, self.view_px, &self.ray_at(&state.camera, origin));
             let mode = match hit {
                 Some(h) if primary && !shift => match h.target {
                     Target::Face(face) => DragMode::Face { face, grab: h.point_km },

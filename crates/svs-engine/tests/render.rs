@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use std::sync::Arc;
 use std::time::Duration;
-use svs_render::{RenderTarget, Renderer, StaticScene, ViewInputs};
+use svs_render::{RenderTarget, Renderer, StaticScene};
 use svs_session::{Axis, Command, CutSide, SlicePosition};
 use svs_store::SceneStore;
 
@@ -40,8 +40,10 @@ fn screenshot_equals_a_direct_render_of_the_same_textures() {
     let rec = e.last_screenshot_draw().unwrap();
     assert_eq!(rec.size, [w, h]);
     // Each side face is two pieces: the level-0 slab and the level-1 rest.
-    assert_eq!(rec.clips.slices.len(), 4, "two side faces clipped to the cut block");
-    assert!(rec.clips.surface.is_some(), "the top face is the surface, clipped too");
+    let side = rec.plan.pieces.iter().filter(|p| !p.surface).count();
+    assert_eq!(side, 4, "two side faces clipped to the cut block");
+    assert!(rec.plan.block.is_some());
+    assert!(rec.plan.pieces.last().unwrap().surface, "the top face is the surface, clipped too");
     let scene = e.scene().clone();
     let statics = StaticScene {
         luts: store.meta().luts.clone(),
@@ -49,13 +51,7 @@ fn screenshot_equals_a_direct_render_of_the_same_textures() {
     };
     let r = Renderer::new(&gpu, &scene, &statics);
     let target = RenderTarget::new(&gpu, [w, h]);
-    r.draw_clipped(
-        &gpu,
-        &target,
-        &ViewInputs { state: &rec.state, camera: &rec.camera, size: [w, h] },
-        &rec.resident,
-        &rec.clips,
-    );
+    r.draw(&gpu, &target, &rec.view(), &rec.draw_list(&scene), &rec.textures);
     let direct = target.read_rgba(&gpu);
     let differ = direct.chunks(4).zip(rgba.chunks(4)).filter(|(a, b)| a != b).count();
     assert_eq!(differ, 0, "{differ} pixels differ from the direct render");
@@ -139,7 +135,7 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
     let (w, h) = (800u32, 500u32);
     let (rgba, _) = e.screenshot_rgba_with(w, h, None, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
-    let cam = &rec.camera;
+    let cam = &rec.state.camera;
     assert_eq!(cam.vertical_exaggeration, 2.0);
     let cuts = rec.state.block.clamped(g.shape);
     let (a, b) = (
@@ -194,7 +190,7 @@ fn face_layer_draws_the_faces_with_vs() {
     let store = Counting::single();
     let e = engine(store, Some(gpu()), options(2, [640, 400]));
     let (wave, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
-    assert!(e.last_screenshot_draw().unwrap().clips.surface.is_some());
+    assert!(e.last_screenshot_draw().unwrap().plan.pieces.iter().any(|p| p.surface));
     let layer = SliceLayer::WaveOverVs { wave_opacity: 0.3 };
     submit(
         &e,
@@ -204,10 +200,11 @@ fn face_layer_draws_the_faces_with_vs() {
     );
     let (vs, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
-    assert!(rec.clips.surface.is_none() && !rec.state.layers.surface);
+    assert!(rec.plan.pieces.iter().all(|p| !p.surface));
     // Two pieces (slab and rest) per side face and the top face.
-    assert!(rec.state.slices.len() == 5 && rec.state.slices.iter().all(|s| s.layer == layer));
-    assert!(rec.plan.statics.contains(&svs_store::StaticField::Vs));
+    assert!(rec.plan.pieces.len() == 5 && rec.plan.pieces.iter().all(|p| p.layer == layer));
+    let vs_key = svs_engine::Source::Static(svs_store::StaticField::Vs);
+    assert!(rec.plan.statics.iter().any(|k| k.source == vs_key));
     assert_ne!(wave, vs);
 }
 
@@ -232,11 +229,17 @@ fn top_face_draws_the_stored_surface_vs() {
     );
     let (with, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
-    assert!(rec.plan.statics.contains(&StaticField::SurfaceVs), "{:?}", rec.plan.statics);
-    let sv = rec.resident.surface_vs.as_ref().expect("surface Vs resident");
+    let has = |rec: &svs_engine::DrawRecord, f: StaticField| {
+        rec.plan.statics.iter().any(|k| k.source == svs_engine::Source::Static(f))
+    };
+    assert!(has(&rec, StaticField::SurfaceVs), "{:?}", rec.plan.statics);
+    let surface_vs = *(rec.textures.keys())
+        .find(|k| k.source == svs_engine::Source::Static(StaticField::SurfaceVs))
+        .expect("surface Vs resident");
     let [ni, nj, _] = e.scene().grid.shape;
-    assert_eq!(svs_render::upload::texture_dims(&sv.texture), [ni, nj, 1]);
-    let keys = rec.plan.keys(rec.frame);
+    let sv = rec.textures[&surface_vs].texture();
+    assert_eq!(svs_render::upload::texture_dims(sv), [ni, nj, 1]);
+    let keys = rec.plan.keys(rec.plan.frame);
     assert!(
         keys.iter()
             .filter(|k| k.source == svs_engine::Source::Static(StaticField::SurfaceVs))
@@ -244,15 +247,16 @@ fn top_face_draws_the_stored_surface_vs() {
     );
     // The same view sampling the volume's Vs (surface Vs withheld) looks different: the
     // volume's Vs is the coarsest level's, the surface's is level 0.
-    let mut volume_only = rec.resident.clone();
-    volume_only.surface_vs = None;
+    let mut volume_only = rec.clone();
+    volume_only.textures.remove(&surface_vs);
     let r = e.renderer().unwrap();
     let gpu = e.gpu().unwrap();
+    let scene = e.scene();
     let target = RenderTarget::new(gpu, [400, 300]);
-    let view = ViewInputs { state: &rec.state, camera: &rec.camera, size: [400, 300] };
-    r.draw_clipped(gpu, &target, &view, &rec.resident, &rec.clips);
+    r.draw(gpu, &target, &rec.view(), &rec.draw_list(scene), &rec.textures);
     let direct = target.read_rgba(gpu);
-    r.draw_clipped(gpu, &target, &view, &volume_only, &rec.clips);
+    let list = volume_only.draw_list(scene);
+    r.draw(gpu, &target, &volume_only.view(), &list, &volume_only.textures);
     let coarse = target.read_rgba(gpu);
     assert_eq!(direct, with, "the screenshot is the direct render");
     assert_ne!(direct, coarse, "surface Vs must change the top face");
@@ -268,5 +272,5 @@ fn top_face_draws_the_stored_surface_vs() {
     );
     e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
-    assert!(!rec.plan.statics.contains(&StaticField::SurfaceVs));
+    assert!(!has(&rec, StaticField::SurfaceVs));
 }

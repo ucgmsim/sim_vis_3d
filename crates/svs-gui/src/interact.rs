@@ -4,8 +4,8 @@
 
 use glam::DVec3;
 use svs_core::{Axis, Camera, NodeGrid, Projection, Ray, SceneInfo};
+use svs_engine::piece::{self, Owner, Plane};
 pub use svs_engine::{Face, visible_faces};
-use svs_render::geom;
 use svs_session::{BlockState, Orientation, ViewState};
 
 /// What an axis plane's user position means (§3).
@@ -79,15 +79,21 @@ fn hit_rect(ray: &Ray, c: &[DVec3; 4]) -> Option<f64> {
     ((-eps..=1.0 + eps).contains(&a) && (-eps..=1.0 + eps).contains(&b)).then_some(t)
 }
 
-/// The quad of a free slice (world km): its plane spans the cell box.
-pub(crate) fn slice_outline(grid: &NodeGrid, o: &Orientation) -> [DVec3; 4] {
-    let (axis, index) = o.axis_index();
-    geom::axis_quad(grid, axis, index as usize).corners()
+/// The planes of the view's piece plan (visible faces, then visible free slices, hidden
+/// ones included), in world km. The planes do not depend on the viewport.
+pub(crate) fn planes(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Vec<Plane> {
+    piece::plan(scene, state, viewport.map(|v| v.max(1)), None).planes
 }
 
-/// The nearest visible face or free slice under `ray`. Within a hair of each other (a
-/// slice lying on a face) the slice wins, so it can be dragged off the face.
-pub(crate) fn hit_test(scene: &SceneInfo, state: &ViewState, ray: &Ray) -> Option<Hit> {
+/// The nearest plane (visible face or free slice, hidden slices included) under `ray`.
+/// Within a hair of each other (a slice lying on a face) the slice wins, so it can be
+/// dragged off the face.
+pub(crate) fn hit_test(
+    scene: &SceneInfo,
+    state: &ViewState,
+    viewport: [u32; 2],
+    ray: &Ray,
+) -> Option<Hit> {
     let grid = &scene.grid;
     // On a curvilinear store faces and slices are drawn displaced by the relief;
     // hits are found by ray-marching the displaced surfaces (`svs_render::pick::march`)
@@ -109,21 +115,14 @@ pub(crate) fn hit_test(scene: &SceneInfo, state: &ViewState, ray: &Ray) -> Optio
             best = Some((t, prio, hit));
         }
     };
-    for f in visible_faces(grid, &state.block, &state.camera) {
-        if let Some(t) = hit_rect(ray, &f.corners) {
-            let hit = Hit {
-                target: Target::Face(f.face),
-                point_km: ray.origin_km + ray.dir * t,
-                outline: f.corners,
-            };
-            consider(t, 0, hit);
-        }
-    }
-    for s in state.slices.iter().filter(|s| s.visible) {
-        let outline = slice_outline(grid, &s.orientation);
-        if let Some(t) = hit_rect(ray, &outline) {
-            let p = ray.origin_km + ray.dir * t;
-            consider(t, 1, Hit { target: Target::Slice(s.id), point_km: p, outline });
+    for p in planes(scene, state, viewport) {
+        let (target, prio) = match p.owner {
+            Owner::Face(face) => (Target::Face(face), 0),
+            Owner::Slice(n) => (Target::Slice(state.slices[n].id), 1),
+        };
+        if let Some(t) = hit_rect(ray, &p.outline) {
+            let hit = Hit { target, point_km: ray.origin_km + ray.dir * t, outline: p.outline };
+            consider(t, prio, hit);
         }
     }
     best.map(|b| b.2)

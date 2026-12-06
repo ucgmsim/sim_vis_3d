@@ -21,6 +21,7 @@ egui.workspace = true
 pollster.workspace = true
 
 [dev-dependencies]
+svs-engine.workspace = true
 svs-store.workspace = true
 image.workspace = true
 libc = "0.2"

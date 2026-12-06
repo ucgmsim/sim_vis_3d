@@ -13,8 +13,8 @@
 //! The data arrive as svs-core's [`TexBuf`]. Wavefield textures are `R8Unorm` companded
 //! codes ([`TexBuf::Codes`]) with their [`Companding`]; static fields may be f16.
 
-use crate::{ResidentPlane, ResidentStatic, ResidentVolume, WAVE_FORMAT_F16, WAVE_FORMAT_U8};
-use svs_core::{Axis, Companding, NodeGrid, TexBuf, TexFrame};
+use crate::{WAVE_FORMAT_F16, WAVE_FORMAT_U8};
+use svs_core::{Axis, NodeGrid, TexBuf};
 
 fn format_of(data: &TexBuf) -> wgpu::TextureFormat {
     match data {
@@ -154,62 +154,6 @@ fn write(gpu: &crate::GpuContext, tex: &wgpu::Texture, dims: [usize; 3], data: &
         },
         extent(dims),
     );
-}
-
-/// A wavefield frame's companding, or [`UploadError::NotCodes`].
-fn codes_of(t: &TexFrame) -> Result<Companding, UploadError> {
-    t.buf.companding().ok_or(UploadError::NotCodes)
-}
-
-impl ResidentVolume {
-    /// Uploads a volume frame of `level` (dims `[ni_L, nj_L, nk_L]`, codes), or a surface
-    /// frame of the surface pyramid's `level` (dims `[ni_L, nj_L, 1]`).
-    pub fn upload(
-        gpu: &crate::GpuContext,
-        level: u8,
-        frame: u32,
-        t: &TexFrame,
-    ) -> Result<Self, UploadError> {
-        let companding = codes_of(t)?;
-        let texture = texture_3d(gpu, &format!("volume L{level} f{frame}"), t.dims, &t.buf)?;
-        Ok(ResidentVolume { level, frame, texture, companding, offset: [0; 2] })
-    }
-}
-
-impl ResidentPlane {
-    /// Uploads a plane of `level` as read by `SceneStore::read_plane`: dims
-    /// `[ni_L, nj_L, 1]` (depth), `[1, nj_L, nk_L]` (E–W) or `[ni_L, 1, nk_L]` (N–S); `index`
-    /// is the level-`level` index ([`plane_index_at_level`] of the slice's level-0 index).
-    pub fn upload(
-        gpu: &crate::GpuContext,
-        slice_id: u32,
-        level: u8,
-        index: u32,
-        frame: u32,
-        t: &TexFrame,
-    ) -> Result<Self, UploadError> {
-        let companding = codes_of(t)?;
-        let label = format!("plane {slice_id} L{level}@{index} f{frame}");
-        let texture = texture_3d(gpu, &label, t.dims, &t.buf)?;
-        Ok(ResidentPlane {
-            slice_id,
-            level,
-            index,
-            frame,
-            texture,
-            companding,
-            grid: 0,
-            offset: [0; 2],
-        })
-    }
-}
-
-impl ResidentStatic {
-    /// Uploads a static volume of `level` (peak codes, f16 Vs or mask).
-    pub fn upload(gpu: &crate::GpuContext, level: u8, t: &TexFrame) -> Result<Self, UploadError> {
-        let texture = texture_3d(gpu, &format!("static L{level}"), t.dims, &t.buf)?;
-        Ok(ResidentStatic { level, texture, decode: decode_params(&t.buf) })
-    }
 }
 
 /// `[ni, nj, nk]` of a 3D texture made by this module.

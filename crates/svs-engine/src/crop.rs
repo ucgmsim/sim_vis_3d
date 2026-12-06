@@ -5,7 +5,7 @@
 //! store calls after [`Chunks::of`], no clock, no GPU.
 
 use crate::lod;
-use crate::plan::{Plan, PlannedPlane, Source};
+use crate::plan::Source;
 use glam::{DMat4, DVec3, DVec4};
 use std::collections::HashMap;
 use svs_core::{Axis, Camera, SceneInfo};
@@ -43,10 +43,6 @@ impl Chunks {
         self.0.get(&(grid, level, surface)).copied().filter(|c| c[0] > 0 && c[1] > 0)
     }
 }
-
-/// The identity of a piece's crop across ticks: its draw id, grid, level and source
-/// without the crop.
-pub type CropId = (u32, u8, u8, Source);
 
 /// The world (x, y) box (km, flat) of the part of the plane `corners` (flat world km)
 /// inside the view; `None` if none of it is. With relief, the plane's displaced bounding
@@ -99,19 +95,9 @@ pub fn union_xy(a: Option<[[f64; 2]; 2]>, b: Option<[[f64; 2]; 2]>) -> Option<[[
     Some([[a0.min(b0), a1.max(b1)], [a2.min(b2), a3.max(b3)]])
 }
 
-/// A piece's chunk-aligned crop: the chunks its visible box touches (`margin` chunks more
-/// on each side), at its level. `None` when the piece has no plane source, the store
-/// offers no crops, nothing is known of the view, or the crop is the whole plane.
-pub(crate) fn crop_of(
-    scene: &SceneInfo,
-    chunks: &Chunks,
-    pl: &PlannedPlane,
-    margin: usize,
-) -> Option<Crop> {
-    crop_for(scene, chunks, pl.source?, pl.grid, pl.level, pl.view_xy, margin)
-}
-
-/// [`crop_of`] for a request `(source, grid, level)` seen over `view_xy`.
+/// A request's chunk-aligned crop: the chunks its visible box `view_xy` touches (`margin`
+/// chunks more on each side), at its level. `None` when it is not a plane or surface, the
+/// store offers no crops, nothing is known of the view, or the crop is the whole plane.
 pub(crate) fn crop_for(
     scene: &SceneInfo,
     chunks: &Chunks,
@@ -180,33 +166,4 @@ pub(crate) fn uncropped(s: Source) -> Source {
         Source::Surface { .. } => Source::Surface { crop: None },
         other => other,
     }
-}
-
-/// Sets every piece's crop. A piece keeps its previous crop (`prev`, by [`CropId`]) while
-/// the chunks its view needs (no margin) lie inside it; otherwise it takes the needed
-/// chunks plus one chunk of margin. `prev` is replaced by the crops of this plan.
-pub fn apply(
-    plan: &mut Plan,
-    scene: &SceneInfo,
-    chunks: &Chunks,
-    prev: &mut HashMap<CropId, Option<Crop>>,
-) {
-    let mut next = HashMap::new();
-    for pl in &mut plan.planes {
-        let Some(source) = pl.source else { continue };
-        if !matches!(source, Source::Plane { .. } | Source::Surface { .. }) {
-            continue;
-        }
-        let id: CropId = (pl.render_id, pl.grid, pl.level, uncropped(source));
-        let need = crop_of(scene, chunks, pl, 0);
-        let crop = match prev.get(&id) {
-            // A whole plane gives way to a crop (playback then decodes less); a crop is
-            // kept while it holds what the view needs.
-            Some(&Some(old)) if contains(Some(old), need) => Some(old),
-            _ => crop_of(scene, chunks, pl, 1),
-        };
-        set_crop(&mut pl.source, crop);
-        next.insert(id, crop);
-    }
-    *prev = next;
 }

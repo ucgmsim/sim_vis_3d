@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use glam::DVec3;
 use svs_core::{Camera, Projection};
-use svs_render::{BACKGROUND_RGB, DrawClips, RenderTarget, ResidentGrid, ResidentView, ViewInputs};
+use svs_render::BACKGROUND_RGB;
 use svs_session::{Orientation, SliceLayer, ViewState};
 
 fn hill() -> Fixture {
@@ -23,19 +23,6 @@ fn camera(target: DVec3, yaw: f64, pitch: f64, km_per_px: f64, size: [u32; 2], v
         projection: Projection::Orthographic { height_km: km_per_px * f64::from(size[1]) },
         vertical_exaggeration: ve,
     }
-}
-
-fn render_clipped(
-    fx: &Fixture,
-    state: &ViewState,
-    cam: &Camera,
-    size: [u32; 2],
-    clips: &DrawClips,
-) -> Image {
-    let target = RenderTarget::new(&fx.gpu, size);
-    let view = ViewInputs { state, camera: cam, size };
-    fx.renderer.draw_clipped(&fx.gpu, &target, &view, &ResidentView::default(), clips);
-    Image { w: size[0], h: size[1], rgba: target.read_rgba(&fx.gpu) }
 }
 
 fn is_bg(c: [u8; 3]) -> bool {
@@ -57,7 +44,7 @@ fn silhouette_height_matches_the_model_at_ve_1_and_3() {
     let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
     for ve in [1.0, 3.0] {
         let cam = camera(DVec3::new(centre.x, centre.y, 0.6), 30.0, 0.0, 0.025, size, ve);
-        let img = fx.render(&state, &cam, size, &ResidentView::default());
+        let img = fx.render(&state, &cam, size, none);
         img.save(&sample_path(&format!("topo_silhouette_ve{ve}.png")));
         // Expected: the highest projected point per pixel column of the drawn mesh: its
         // vertices are the model at the cell-box lattice (one level-0 cell apart), linear
@@ -121,23 +108,18 @@ fn top_and_side_faces_share_their_edge_without_cracks() {
     let a = g.node_world_km([0, 0, 0]);
     let b = g.node_world_km(last);
     let bx = [a.min(b).to_array(), a.max(b).to_array()];
-    // Top face (k = 0) and the i = last face (world Y = max), clipped to the node box as
-    // the engine's block faces are.
-    let mut state = bare_state(
-        &fx.scene,
-        &[
-            (Orientation::Depth { k: 0 }, SliceLayer::Relief),
-            (Orientation::EastWest { i: last[0] as u32 }, SliceLayer::Relief),
-        ],
-    );
+    // The block's faces as bare relief: the top face (k = 0) and the i = last face (world
+    // Y = max), clipped to the node box.
+    let mut state = bare_state(&fx.scene, &[]);
+    state.display.face_layer = SliceLayer::Relief;
     state.display.relief_shading = 0.0;
-    let clips = DrawClips { slices: vec![(1, bx), (2, bx)], surface: None };
     let size = [512u32, 400];
     let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
     for (yaw, ve) in [(0.0, 1.0), (20.0, 3.0), (-35.0, 3.0)] {
         // Looking from +Y (the side face's outward normal) and from above.
         let cam = camera(DVec3::new(centre.x, centre.y, -1.0), yaw, 35.0, 0.03, size, ve);
-        let img = render_clipped(&fx, &state, &cam, size, &clips);
+        assert_eq!(fx.block_plan(&state, &cam, size).block, Some(bx));
+        let img = fx.render_block(&state, &cam, size, none);
         img.save(&sample_path(&format!("topo_edge_yaw{yaw}_ve{ve}.png")));
         let mut checked = 0;
         // The sheet's corners (1 % at each end) are its silhouette, not the shared edge.
@@ -172,9 +154,9 @@ fn shading_changes_pixels_only_on_slopes() {
     let cam = map_camera(&fx.scene, 0.025, size);
     let mut state = relief_top(&fx);
     state.display.relief_shading = 0.0;
-    let flat = fx.render(&state, &cam, size, &ResidentView::default());
+    let flat = fx.render(&state, &cam, size, none);
     state.display.relief_shading = 1.0;
-    let shaded = fx.render(&state, &cam, size, &ResidentView::default());
+    let shaded = fx.render(&state, &cam, size, none);
     shaded.save(&sample_path("topo_shaded_map.png"));
     // Flat ground gets the uniform sky lift of Topography::shade_rgb with n = Z;
     // anything else is the slope term.
@@ -219,9 +201,9 @@ fn shading_changes_pixels_only_on_slopes() {
     // Flat stores ignore the setting.
     let fl = Fixture::new();
     let mut s = bare_state(&fl.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Relief)]);
-    let one = fl.render(&s, &map_camera(&fl.scene, 0.025, size), size, &ResidentView::default());
+    let one = fl.render(&s, &map_camera(&fl.scene, 0.025, size), size, none);
     s.display.relief_shading = 1.0;
-    let two = fl.render(&s, &map_camera(&fl.scene, 0.025, size), size, &ResidentView::default());
+    let two = fl.render(&s, &map_camera(&fl.scene, 0.025, size), size, none);
     assert_eq!(one.rgba, two.rgba);
     let _ = steep_unchanged_ok;
 }
@@ -233,11 +215,6 @@ fn relief_reads_on_dark_floor_colours() {
     let fx = hill();
     let size = [304u32, 336];
     let cam = map_camera(&fx.scene, 0.025, size);
-    let (vol, _) = fx.volume(0, 0);
-    let resident = ResidentView {
-        grids: vec![ResidentGrid { volume: Some(vol), ..Default::default() }],
-        ..Default::default()
-    };
     // The shading slope scales with VE: exaggerate this store's relief to ~1 km.
     let [lo_m, hi_m] = fx.scene.topography.as_ref().unwrap().elevation_range_m();
     let mut cam = cam;
@@ -260,9 +237,9 @@ fn relief_reads_on_dark_floor_colours() {
     // Floor: every node far below vmax / 10^decades.
     state.display.vmax = Some(1e12);
     state.display.relief_shading = 0.0;
-    let flat = fx.render(&state, &cam, size, &resident);
+    let flat = fx.render(&state, &cam, size, all);
     state.display.relief_shading = 1.0;
-    let shaded = fx.render(&state, &cam, size, &resident);
+    let shaded = fx.render(&state, &cam, size, all);
     shaded.save(&sample_path("topo_shaded_floor.png"));
     let (lf, ls) = (lumas(&flat), lumas(&shaded));
     assert!(lf.len() > 50_000 && lf.len() == ls.len());
@@ -271,12 +248,12 @@ fn relief_reads_on_dark_floor_colours() {
     assert!(spread > 25.0, "relief on the floor colour spans only {spread} luma codes");
     // Strength 0 equals a render with shading never requested (flag off): exact.
     state.display.relief_shading = 0.0;
-    assert_eq!(fx.render(&state, &cam, size, &resident).rgba, flat.rgba);
+    assert_eq!(fx.render(&state, &cam, size, all).rgba, flat.rgba);
     // Top of the LUT: the median pixel (flat ground) moves by at most a few codes.
     state.display.vmax = Some(1e-12);
-    let hi0 = lumas(&fx.render(&state, &cam, size, &resident));
+    let hi0 = lumas(&fx.render(&state, &cam, size, all));
     state.display.relief_shading = 1.0;
-    let hi1 = lumas(&fx.render(&state, &cam, size, &resident));
+    let hi1 = lumas(&fx.render(&state, &cam, size, all));
     let (m0, m1) = (hi0[hi0.len() / 2], hi1[hi1.len() / 2]);
     assert!(m0 > 200.0 && (m1 - m0).abs() <= 8.0, "bright median {m0} -> {m1}");
 }
@@ -331,15 +308,10 @@ fn zero_relief_draws_the_flat_pixels() {
     persp.yaw_deg = 200.0;
     for (name, cam) in [("perspective", persp), ("map", map_camera(&flat.scene, 0.025, size))] {
         let render = |fx: &Fixture| {
-            let (vol, _) = fx.volume(0, 20);
-            let (vs, _) = fx.static_field(svs_store::StaticField::Vs, 0);
-            let resident = ResidentView {
-                grids: vec![ResidentGrid { volume: Some(vol), vs: Some(vs), ..Default::default() }],
-                ..Default::default()
-            };
-            let state = bare_state(&fx.scene, &faces);
+            let mut state = bare_state(&fx.scene, &faces);
+            state.time.frame = 20;
             assert!(state.display.relief_shading > 0.0);
-            fx.render(&state, &cam, size, &resident)
+            fx.render(&state, &cam, size, all)
         };
         let (a, b) = (render(&flat), render(&zero));
         a.save(&sample_path(&format!("zero_relief_{name}_flat.png")));

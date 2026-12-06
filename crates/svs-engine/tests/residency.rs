@@ -27,12 +27,12 @@ fn back_faces_and_hidden_slices_are_never_requested() {
     );
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
-    let labels: Vec<String> = p.planes.iter().map(|p| p.label()).collect();
+    let labels: Vec<String> = p.pieces.iter().map(|p| p.label()).collect();
     // Each side face is two pieces: the level-0 slab and the level-1 rest below it.
     assert_eq!(labels, ["face:i_lo", "face:i_lo", "face:j_lo", "face:j_lo", "face:top"]);
     let slab = scene.grids[0].level0_nk as f64 - 0.5;
-    for pl in &p.planes {
-        let want = if pl.k_range[0] < slab { 0 } else { scene.volume_finest_level };
+    for pl in &p.pieces {
+        let want = if pl.part.k_range[0] < slab { 0 } else { scene.volume_finest_level };
         assert_eq!(pl.level, want, "a 4000 px view needs level 0 where it exists: {}", pl.label());
     }
     let calls = store.calls();
@@ -97,7 +97,7 @@ fn level_zero_is_not_requested_when_a_coarser_level_suffices() {
     let e = engine(store.clone(), None, options(2, [24, 16]));
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
-    assert!(p.planes.iter().all(|p| p.level == 1), "{p:?}");
+    assert!(p.pieces.iter().all(|p| p.level == 1), "{p:?}");
     let calls = store.calls();
     assert!(!calls.is_empty());
     assert!(calls.iter().all(|c| c.level == 1), "level 0 requested: {calls:?}");
@@ -252,7 +252,7 @@ fn absent_volume_levels_are_never_requested() {
     assert!(e.scene().levels.len() >= 2);
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
-    for pl in &p.planes {
+    for pl in &p.pieces {
         let want = if pl.surface { 0 } else { 1 };
         assert_eq!(pl.level, want, "{} at a 4000 px view", pl.label());
     }

@@ -2640,6 +2640,7 @@ dependencies = [
  "libc",
  "pollster",
  "svs-core",
+ "svs-engine",
  "svs-schema",
  "svs-session",
  "svs-store",

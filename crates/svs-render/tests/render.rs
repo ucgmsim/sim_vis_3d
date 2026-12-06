@@ -23,10 +23,12 @@ mod common;
 use common::*;
 use glam::DVec3;
 use half::f16;
+use std::collections::HashMap;
 use svs_core::colour::{self, display_spec, lut_index, vs_normaliser};
 use svs_core::{Axis, Companding, DisplayKind, Scale};
+use svs_engine::{DataKey, Source};
 use svs_render::upload::plane_index_at_level;
-use svs_render::{ResidentGrid, ResidentPlane, ResidentStatic, ResidentView, wave_normalisers};
+use svs_render::{GpuTex, TexPlace, wave_normalisers};
 use svs_session::{Orientation, SliceLayer};
 use svs_store::{SceneStore, StaticField, TexBuf, TexFrame};
 
@@ -72,20 +74,23 @@ fn filtered_s(
     norm.apply(decode_filtered(c, trilinear(v, dims, f)))
 }
 
+/// Whether level-0 fractional node (i, j) lies on the edge of the block's top face (the
+/// node box), where the top-left rasterisation rule fills the pixel centre or not.
+fn on_face_edge(g: &svs_core::NodeGrid, f: [f64; 2]) -> bool {
+    (0..2).any(|a| f[a] <= 0.0 || f[a] >= (g.shape[a] - 1) as f64)
+}
+
 fn lut(fx: &Fixture, kind: DisplayKind) -> &svs_core::Lut {
     fx.luts().get(display_spec(kind).lut)
 }
 
 #[test]
 fn depth_slice_probes_every_kind_and_scale() {
-    let fx = Fixture::new();
+    // Level 0 only: the slices sample the level-0 volume, the peak field is level 0.
+    let fx = Fixture::level0_only();
     let frame = 20;
-    let (vol, data) = fx.volume(0, frame);
-    let (peak, peak_data) = fx.static_field(StaticField::PeakMag, 0);
-    let resident = ResidentView {
-        grids: vec![ResidentGrid { volume: Some(vol), peak: Some(peak), ..Default::default() }],
-        ..Default::default()
-    };
+    let data = fx.volume(0, frame);
+    let peak_data = fx.static_field(StaticField::PeakMag, 0);
     let g = fx.scene.grid;
     let dims = data.dims;
     let (q, comp) = data.buf.codes().unwrap();
@@ -111,7 +116,8 @@ fn depth_slice_probes_every_kind_and_scale() {
             state.display.scale = scale;
             state.display.vmax = vmax;
             state.display.decades = decades;
-            let img = fx.render(&state, &cam, size, &resident);
+            state.time.frame = frame as u32;
+            let img = fx.render(&state, &cam, size, all);
             save(&format!("probe_depth_k{k}_{kind:?}_{scale:?}.png"), &img);
             let (norm, _) = wave_normalisers(&fx.scene, &state);
             let lut = lut(&fx, kind);
@@ -143,11 +149,8 @@ fn depth_slice_probes_every_kind_and_scale() {
 fn level_one_samples_its_own_node_centres() {
     let fx = Fixture::new();
     let frame = 20;
-    let (vol, data) = fx.volume(1, frame);
-    let resident = ResidentView {
-        grids: vec![ResidentGrid { volume: Some(vol), ..Default::default() }],
-        ..Default::default()
-    };
+    // Only the coarsest volume (level 1) resident: the level-0 slices fall back to it.
+    let data = fx.volume(1, frame);
     let g = fx.scene.grid;
     let f1 = fx.scene.levels[1].factors;
     let g1 = g.level_grid(f1);
@@ -162,10 +165,11 @@ fn level_one_samples_its_own_node_centres() {
     // What a renderer without the (f − 1)·h/2 level offset would sample, in level indices.
     let shift = f1.map(|f| (f64::from(f) - 1.0) / (2.0 * f64::from(f)));
     for k0 in [1usize, 6] {
-        let state =
+        let mut state =
             bare_state(&fx.scene, &[(Orientation::Depth { k: k0 as u32 }, SliceLayer::Wave)]);
+        state.time.frame = frame as u32;
         let (norm, _) = wave_normalisers(&fx.scene, &state);
-        let img = fx.render(&state, &cam, size, &resident);
+        let img = fx.render(&state, &cam, size, volumes);
         save(&format!("probe_L1_k{k0}.png"), &img);
         // Level index of the L0 layer along k (integer when f_k = 1).
         let kf = g1.fractional_index(Axis::Z, g.node_world_km([0, 0, k0]).to_array());
@@ -273,15 +277,23 @@ fn step_feature_lands_on_the_same_pixel_at_every_level() {
         for (level, factors) in LEVELS.iter().enumerate() {
             let dims = g.level_grid(*factors).shape;
             let fa = factors[a] as usize;
-            let frame = codes_frame(dims, comp, |n| if n[a] * fa <= 15 { LO } else { HI });
-            let resident = ResidentView {
-                grids: vec![ResidentGrid {
-                    volume: Some(upload_frame(&fx.gpu, level as u8, 0, &frame)),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            let img = fx.render(&state, &cam, size, &resident);
+            // The slice at `level`: its plane below the coarsest level, else the coarsest
+            // volume; the test's step data for that key (a plane: extent 1 along its normal).
+            let plan =
+                fx.slices_plan(&state, &cam, size).with_levels(&fx.scene, &|_| level as u8, None);
+            let textures: HashMap<DataKey, GpuTex> = (plan.keys(plan.frame).into_iter())
+                .filter(|k| usize::from(k.level) == level)
+                .map(|k| {
+                    let mut d = dims;
+                    if let Source::Plane { axis: normal, .. } = k.source {
+                        d[normal.index()] = 1;
+                    }
+                    let t = codes_frame(d, comp, |n| if n[a] * fa <= 15 { LO } else { HI });
+                    (k, fx.upload(&k, &t))
+                })
+                .collect();
+            assert_eq!(textures.len(), 1, "L{level}: {:?}", plan.keys(plan.frame));
+            let img = fx.draw(&state, &cam, size, &plan, &textures);
             save(&format!("step_{axis:?}_L{level}.png"), &img);
             // Scan through the projected centre of the view, across the step. For a step
             // in k (section rows) the code rises with depth, i.e. downwards on screen; for
@@ -306,8 +318,11 @@ fn step_feature_lands_on_the_same_pixel_at_every_level() {
 #[test]
 fn sections_east_west_and_north_south_at_every_level() {
     let fx = Fixture::new();
+    // The level-0 volume path; and every stored level's plane, requested by the plan
+    // when that level is not the scene's coarsest.
+    let (fx0, fxp) = (Fixture::level0_only(), Fixture::with_unserved_level());
     let frame = 20;
-    let (vol, data) = fx.volume(0, frame);
+    let data = fx.volume(0, frame);
     let g = fx.scene.grid;
     let kind = DisplayKind::Mag;
     let lut = lut(&fx, kind);
@@ -331,15 +346,13 @@ fn sections_east_west_and_north_south_at_every_level() {
             g.node_world_km(centre),
             KPP,
         );
-        let state = bare_state(&fx.scene, &[(orientation, SliceLayer::Wave)]);
+        let mut state = bare_state(&fx.scene, &[(orientation, SliceLayer::Wave)]);
+        state.time.frame = frame as u32;
         let (norm, _) = wave_normalisers(&fx.scene, &state);
-        // (name, resident, factors, data, index of the slice in the data along the normal)
+        // (name, image, factors, data, index of the slice in the data along the normal)
         let mut paths = vec![(
             "volume L0".to_owned(),
-            ResidentView {
-                grids: vec![ResidentGrid { volume: Some(vol.clone()), ..Default::default() }],
-                ..Default::default()
-            },
+            fx0.render(&state, &cam, size, all),
             [1u32; 3],
             data.clone(),
             index,
@@ -348,14 +361,16 @@ fn sections_east_west_and_north_south_at_every_level() {
             let f = fx.scene.levels[usize::from(level)].factors;
             let li = plane_index_at_level(&g, &g.level_grid(f), axis, index);
             let t = fx.store.read_grid_plane(0, axis, li, frame, level, None).unwrap();
-            let plane =
-                ResidentPlane::upload(&fx.gpu, 1, level, li as u32, frame as u32, &t).unwrap();
-            let resident = ResidentView { planes: vec![plane], ..Default::default() };
-            paths.push((format!("plane L{level} @{li}"), resident, f, t, 0));
+            let plan =
+                fxp.slices_plan(&state, &cam, size).with_levels(&fxp.scene, &|_| level, None);
+            let want = Source::Plane { axis, index: li as u32, crop: None };
+            assert!(plan.pieces.iter().all(|p| p.request.is_some_and(|k| k.source == want)));
+            let img =
+                fxp.draw(&state, &cam, size, &plan, &fxp.textures(&plan, |k| k.level == level));
+            paths.push((format!("plane L{level} @{li}"), img, f, t, 0));
         }
         assert!(paths.len() >= 3, "the fixture has a level 1");
-        for (path, resident, f, t, normal) in paths {
-            let img = fx.render(&state, &cam, size, &resident);
+        for (path, img, f, t, normal) in paths {
             save(&format!("section_{axis:?}_yaw{yaw}_{path}.png"), &img);
             let (q, c) = t.buf.codes().unwrap();
             let dims = t.dims;
@@ -424,7 +439,7 @@ fn rupture_slip_before_during_after() {
         let mut state = bare_state(&fx.scene, &[]);
         state.layers.rupture = true;
         state.time.time_s = t;
-        let img = fx.render(&state, &cam, size, &ResidentView::default());
+        let img = fx.render(&state, &cam, size, none);
         save(&format!("rupture_t{t:.2}.png"), &img);
         let mut tally = Tally::default();
         for cell in 0..seg.n_cells() {
@@ -466,18 +481,14 @@ fn markers_follow_the_camera_projection() {
     // Perspective with vertical exaggeration 2: the GPU's projection of the hypocentre must agree
     // with svs-core's `Camera::project` (the same matrices; the shader exaggerates Z).
     let fx = Fixture::new();
-    let (vol, _) = fx.volume(0, 10);
-    let resident = ResidentView {
-        grids: vec![ResidentGrid { volume: Some(vol), ..Default::default() }],
-        ..Default::default()
-    };
     let mut state = bare_state(&fx.scene, &[]);
+    state.time.frame = 10;
     // Markers are depth-tested, so no slice may hide them here.
     state.layers.hypocentre = true;
     let mut cam = state.camera.clone();
     cam.vertical_exaggeration = 2.0;
     let size = [800u32, 500u32];
-    let img = fx.render(&state, &cam, size, &resident);
+    let img = fx.render(&state, &cam, size, all);
     save("markers_perspective_ve2.png", &img);
     let (px, vis) = cam.project(size, fx.scene.rupture.as_ref().unwrap().hypocentre_km);
     assert!(vis);
@@ -486,10 +497,11 @@ fn markers_follow_the_camera_projection() {
 
 #[test]
 fn code_zero_draws_the_floor_colour() {
-    let fx = Fixture::new();
+    // Level 0 only: the slice samples the level-0 volume, given here with code 0 nodes.
+    let fx = Fixture::level0_only();
     let g = fx.scene.grid;
     let frame = 20;
-    let (_, data) = fx.volume(0, frame);
+    let data = fx.volume(0, frame);
     // Level 0 is a slab: its own nk, not the grid's.
     let dims = data.dims;
     let (q, comp) = data.buf.codes().unwrap();
@@ -497,13 +509,6 @@ fn code_zero_draws_the_floor_colour() {
     let floor_nodes = |n: [usize; 3]| (10..14).contains(&n[0]) && (8..12).contains(&n[1]);
     let with_floor =
         codes_frame(dims, comp, |n| if floor_nodes(n) { 0 } else { q[at(dims, n)].max(1) });
-    let resident = ResidentView {
-        grids: vec![ResidentGrid {
-            volume: Some(upload_frame(&fx.gpu, 0, frame as u32, &with_floor)),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
     let size = [304u32, 336u32];
     let cam = map_camera(&fx.scene, KPP, size);
     let k = 3;
@@ -512,9 +517,12 @@ fn code_zero_draws_the_floor_colour() {
     let mut state =
         bare_state(&fx.scene, &[(Orientation::Depth { k: k as u32 }, SliceLayer::Wave)]);
     state.display.scale = Some(Scale::Linear);
+    state.time.frame = frame as u32;
     let (norm, _) = wave_normalisers(&fx.scene, &state);
     let lut = lut(&fx, state.display.kind);
-    let img = fx.render(&state, &cam, size, &resident);
+    let plan = fx.slices_plan(&state, &cam, size);
+    let textures = plan.volumes.iter().map(|k| (*k, fx.upload(k, &with_floor))).collect();
+    let img = fx.draw(&state, &cam, size, &plan, &textures);
     save("floor.png", &img);
     let coded = with_floor.buf.codes().unwrap().0;
     let mut tally = Tally::default();
@@ -540,23 +548,15 @@ fn code_zero_draws_the_floor_colour() {
 
 #[test]
 fn vs_and_wave_over_vs() {
-    let fx = Fixture::new();
+    // Level 0 only: the slices sample the level-0 volume, Vs and peak fields.
+    let fx = Fixture::level0_only();
     let g = fx.scene.grid;
     let frame = 25;
-    let (vol, data) = fx.volume(0, frame);
-    let (peak, peak_data) = fx.static_field(StaticField::PeakMag, 0);
-    let (vs, vs_data) = fx.static_field(StaticField::Vs, 0);
+    let data = fx.volume(0, frame);
+    let peak_data = fx.static_field(StaticField::PeakMag, 0);
+    let vs_data = fx.static_field(StaticField::Vs, 0);
     let dims = data.dims;
     let vsv = f16_values(&vs_data);
-    let resident = ResidentView {
-        grids: vec![ResidentGrid {
-            volume: Some(vol),
-            peak: Some(peak),
-            vs: Some(vs),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
     let size = [304u32, 336u32];
     let cam = map_camera(&fx.scene, KPP, size);
     let [p1, p99] = fx.scene.vs_range_m_s.unwrap();
@@ -570,8 +570,9 @@ fn vs_and_wave_over_vs() {
         for layer in [SliceLayer::Vs, SliceLayer::WaveOverVs { wave_opacity: opacity }] {
             let mut state = bare_state(&fx.scene, &[(Orientation::Depth { k }, layer)]);
             state.display.kind = kind;
+            state.time.frame = frame as u32;
             let (norm, _) = wave_normalisers(&fx.scene, &state);
-            let img = fx.render(&state, &cam, size, &resident);
+            let img = fx.render(&state, &cam, size, all);
             save(&format!("vs_{kind:?}_{layer:?}.png"), &img);
             let mut tally = Tally::default();
             let mut max_diff = 0i32;
@@ -632,15 +633,16 @@ fn wavefield_uploads_take_codes() {
     let dims = fx.scene.grid.shape;
     let f16_frame = TexFrame { dims, buf: TexBuf::F16(vec![f16::ZERO; dims.iter().product()]) };
     assert!(matches!(
-        svs_render::ResidentVolume::upload(&fx.gpu, 0, 0, &f16_frame),
+        GpuTex::wave(&fx.gpu, TexPlace::Volume { grid: 0, level: 0 }, &f16_frame),
         Err(svs_render::UploadError::NotCodes)
     ));
     let mut pd = dims;
     pd[0] = 1;
     let plane = TexFrame { dims: pd, buf: TexBuf::F16(vec![f16::ZERO; pd.iter().product()]) };
-    assert!(ResidentPlane::upload(&fx.gpu, 1, 0, 0, 0, &plane).is_err());
+    let place = TexPlace::Plane { grid: 0, level: 0, axis: Axis::X, index: 0, offset: [0; 2] };
+    assert!(GpuTex::wave(&fx.gpu, place, &plane).is_err());
     // Statics take either (Vs and the mask are f16).
-    assert!(ResidentStatic::upload(&fx.gpu, 0, &f16_frame).is_ok());
+    assert!(GpuTex::field(&fx.gpu, 0, &f16_frame).is_ok());
 }
 
 #[test]
@@ -648,33 +650,31 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
     let fx = Fixture::new();
     let g = fx.scene.grid;
     let frame = 20;
-    let (vol, data) = fx.volume(0, frame);
+    let data = fx.volume(0, frame);
     let (qv, cv) = data.buf.codes().unwrap();
     let dims = data.dims;
     let size = [304u32, 336u32];
     let cam = map_camera(&fx.scene, KPP, size);
     let kind = DisplayKind::Mag;
     let lut = lut(&fx, kind);
+    // The surface is the block's top face.
     let mut state = bare_state(&fx.scene, &[]);
     state.layers.surface = true;
+    state.time.frame = frame as u32;
     state.display.vmax = Some(0.002); // the volume's range: the surface must ignore it
     let (vol_norm, surf_norm) = wave_normalisers(&fx.scene, &state);
     assert_ne!(vol_norm.vmax, surf_norm.vmax);
-    // Without a surface texture the surface samples the volume's top layer.
-    let img = fx.render(
-        &state,
-        &cam,
-        size,
-        &ResidentView {
-            grids: vec![ResidentGrid { volume: Some(vol.clone()), ..Default::default() }],
-            ..Default::default()
-        },
-    );
+    // Without a surface texture the surface samples the (coarsest) volume's top layer:
+    // with level 0 the only level, the level-0 volume.
+    let img = Fixture::level0_only().render_block(&state, &cam, size, volumes);
     save("surface_volume.png", &img);
     let mut tally = Tally::default();
     for i in 0..dims[0] {
         for j in 0..dims[1] {
             let n = [i, j, 0];
+            if on_face_edge(&g, [i as f64, j as f64]) {
+                continue;
+            }
             let got = img.at_px(node_pixel(&cam, size, g.node_world_km(n)));
             let s = node_s(&surf_norm, &cv, qv[at(dims, n)]);
             tally.add(classify(lut, s, got), || format!("{n:?}: s {s} got {got:?}"));
@@ -688,16 +688,17 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
         let sd = surf.dims;
         assert_eq!(sd, [g.shape[0].div_ceil(fi as usize), g.shape[1].div_ceil(fj as usize), 1]);
         let (qs, cs) = surf.buf.codes().unwrap();
-        let resident = ResidentView {
-            surface: Some(upload_frame(&fx.gpu, level, frame as u32, &surf)),
-            ..Default::default()
-        };
-        let img = fx.render(&state, &cam, size, &resident);
+        let plan = fx.block_plan(&state, &cam, size).with_levels(&fx.scene, &|_| level, None);
+        let surface = |k: &DataKey| matches!(k.source, Source::Surface { crop: None });
+        let img = fx.draw(&state, &cam, size, &plan, &fx.textures(&plan, surface));
         save(&format!("surface_L{level}.png"), &img);
         let mut tally = Tally::default();
         for i in 0..sd[0] {
             for j in 0..sd[1] {
                 let c = |m: usize, f: u32| m as f64 * f64::from(f) + (f64::from(f) - 1.0) / 2.0;
+                if on_face_edge(&g, [c(i, fi), c(j, fj)]) {
+                    continue;
+                }
                 let p = g.node_world_km_f64([c(i, fi), c(j, fj), 0.0]);
                 let got = img.at_px(node_pixel(&cam, size, p));
                 let s = node_s(&surf_norm, &cs, qs[at(sd, [i, j, 0])]);
@@ -708,15 +709,16 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
         }
         tally.check(&format!("surface texture L{level}"), 0);
     }
-    // A visible depth slice at k = 0 replaces the surface (and uses the volume's range).
+    // A visible depth slice at k = 0 replaces the surface (and uses the volume's range):
+    // the block cut along i so that it does not hide the slice.
     let mut top = bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Wave)]);
     top.layers.surface = true;
+    top.time.frame = frame as u32;
     top.display.vmax = Some(0.002);
-    let resident = ResidentView {
-        grids: vec![ResidentGrid { volume: Some(vol), ..Default::default() }],
-        ..Default::default()
-    };
-    let img = fx.render(&top, &cam, size, &resident);
+    top.block.cuts[0][1] = g.shape[0] as u32 - 2;
+    let plan = fx.block_plan(&top, &cam, size);
+    assert!(plan.pieces.iter().all(|p| !p.surface), "the surface is drawn");
+    let img = fx.draw(&top, &cam, size, &plan, &fx.textures(&plan, all));
     let mut tally = Tally::default();
     for i in 0..dims[0] {
         for j in 0..dims[1] {
@@ -732,18 +734,13 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
 #[test]
 fn default_view_is_deterministic_and_non_uniform() {
     let fx = Fixture::new();
-    let (vol, _) = fx.volume(0, 30);
-    let (vs, _) = fx.static_field(StaticField::Vs, 0);
-    let resident = ResidentView {
-        grids: vec![ResidentGrid { volume: Some(vol), vs: Some(vs), ..Default::default() }],
-        ..Default::default()
-    };
     let mut state = svs_session::ViewState::with_sections(&fx.scene);
     state.layers.isochrones = true;
     state.time.time_s = 0.9;
+    state.time.frame = 30;
     let size = [800u32, 500u32];
-    let a = fx.render(&state, &state.camera, size, &resident);
-    let b = fx.render(&state, &state.camera, size, &resident);
+    let a = fx.render_block(&state, &state.camera, size, all);
+    let b = fx.render_block(&state, &state.camera, size, all);
     save("default_view.png", &a);
     assert!(a.rgba == b.rgba, "two renders of one state differ");
     let n = a.distinct_colours();
@@ -761,7 +758,7 @@ fn missing_data_draws_masked_grey() {
     let cam = map_camera(&fx.scene, KPP, size);
     for layer in [SliceLayer::Wave, SliceLayer::Vs] {
         let state = bare_state(&fx.scene, &[(Orientation::Depth { k: 5 }, layer)]);
-        let img = fx.render(&state, &cam, size, &ResidentView::default());
+        let img = fx.render(&state, &cam, size, none);
         let px = node_pixel(&cam, size, g.node_world_km([20, 18, 5]));
         assert_eq!(img.at_px(px), colour::MASKED_RGB, "{layer:?}");
     }
@@ -787,7 +784,7 @@ fn markers_behind_surfaces_draw_in_the_occluded_style() {
             let mut state =
                 bare_state(&fx.scene, &[(Orientation::Depth { k }, SliceLayer::Relief)]);
             state.layers.hypocentre = true;
-            let img = fx.render(&state, &cam, size, &ResidentView::default());
+            let img = fx.render(&state, &cam, size, none);
             save(&format!("markers_occlusion_k{k}_hill{hill}.png"), &img);
             // The hypocentre's position as drawn (lifted with the relief).
             let shown = match &fx.scene.topography {
@@ -819,34 +816,30 @@ fn markers_behind_surfaces_draw_in_the_occluded_style() {
 /// steps) is within two Vs-LUT entries of the overlay from the float Vs, pixel by pixel.
 #[test]
 fn vs_overlay_from_codes_matches_the_float_path() {
-    let fx = Fixture::new();
+    // Level 0 only: the Vs field the plan asks for is level 0.
+    let fx = Fixture::level0_only();
     let g = fx.scene.grid;
-    let (vs, vs_data) = fx.static_field(StaticField::Vs, 0);
+    let vs_data = fx.static_field(StaticField::Vs, 0);
     let float = f16_values(&vs_data);
     let (lo, hi) = float.iter().fold((f64::MAX, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
     let lut16 = svs_store::vs_decode_lut(lo, hi);
     let coded: Vec<f16> =
         float.iter().map(|&v| lut16[usize::from(svs_store::vs_encode(v, lo, hi))]).collect();
     let coded_frame = TexFrame { dims: vs_data.dims, buf: TexBuf::F16(coded.clone()) };
-    let vs_coded = ResidentStatic::upload(&fx.gpu, 0, &coded_frame).unwrap();
     let size = [304u32, 336u32];
     let cam = map_camera(&fx.scene, KPP, size);
     let [p1, p99] = fx.scene.vs_range_m_s.unwrap();
     let vs_norm = vs_normaliser(p1, p99).unwrap();
     let k = 2;
     let state = bare_state(&fx.scene, &[(Orientation::Depth { k }, SliceLayer::Vs)]);
-    let render = |vs: ResidentStatic| {
-        fx.render(
-            &state,
-            &cam,
-            size,
-            &ResidentView {
-                grids: vec![ResidentGrid { vs: Some(vs), ..Default::default() }],
-                ..Default::default()
-            },
-        )
+    // The plan's Vs field alone resident, from `vs`.
+    let plan = fx.slices_plan(&state, &cam, size);
+    let [key] = plan.statics[..] else { panic!("{:?}", plan.statics) };
+    assert_eq!(key.source, Source::Static(StaticField::Vs));
+    let render = |vs: &TexFrame| {
+        fx.draw(&state, &cam, size, &plan, &HashMap::from([(key, fx.upload(&key, vs))]))
     };
-    let (a, b) = (render(vs), render(vs_coded));
+    let (a, b) = (render(&vs_data), render(&coded_frame));
     save("vs_float.png", &a);
     save("vs_codes.png", &b);
     let lut = &fx.luts().vs;
@@ -878,37 +871,35 @@ fn vs_overlay_from_codes_matches_the_float_path() {
 /// background pixel lies on the edge.
 #[test]
 fn level_one_side_face_meets_the_level_zero_surface() {
-    use svs_render::{BACKGROUND_RGB, DrawClips, RenderTarget, ViewInputs};
-    let fx = Fixture::new();
+    use svs_render::BACKGROUND_RGB;
+    // Level 1 is then not the coarsest: the side faces request level-1 planes.
+    let fx = Fixture::with_unserved_level();
     let g = fx.scene.grid;
-    let frame = 20;
     let last = g.shape.map(|n| n - 1);
     let (lo, hi) = (g.node_world_km([0, 0, 0]), g.node_world_km(last));
     let bx = [lo.min(hi).to_array(), lo.max(hi).to_array()];
     let f = fx.scene.levels[1].factors;
     assert!(f[0] > 1, "the fixture's level 1 is coarser along i");
-    let li = plane_index_at_level(&g, &g.level_grid(f), Axis::X, last[0]);
-    let t = fx.store.read_grid_plane(0, Axis::X, li, frame, 1, None).unwrap();
-    let plane = ResidentPlane::upload(&fx.gpu, 1, 1, li as u32, frame as u32, &t).unwrap();
-    let surface = fx.store.read_surface(frame, 0, None).unwrap();
-    let resident = ResidentView {
-        planes: vec![plane],
-        surface: Some(upload_frame(&fx.gpu, 0, frame as u32, &surface)),
-        ..Default::default()
-    };
-    let mut state =
-        bare_state(&fx.scene, &[(Orientation::EastWest { i: last[0] as u32 }, SliceLayer::Wave)]);
+    let li = plane_index_at_level(&g, &g.level_grid(f), Axis::X, last[0]) as u32;
+    // The block's faces: the top from the surface at level 0, the sides at level 1.
+    let mut state = bare_state(&fx.scene, &[]);
     state.layers.surface = true;
-    let clips = DrawClips { slices: vec![(1, bx)], surface: Some(bx) };
+    state.time.frame = 20;
     let size = [512u32, 400];
     let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
     for (yaw, pitch, ve) in [(0.0, 30.0, 1.0), (20.0, 35.0, 3.0), (-35.0, 20.0, 3.0)] {
         let mut cam = ortho_camera(centre, yaw, pitch, 0.03, size);
         cam.vertical_exaggeration = ve;
-        let target = RenderTarget::new(&fx.gpu, size);
-        let view = ViewInputs { state: &state, camera: &cam, size };
-        fx.renderer.draw_clipped(&fx.gpu, &target, &view, &resident, &clips);
-        let img = Image { w: size[0], h: size[1], rgba: target.read_rgba(&fx.gpu) };
+        let plan = (fx.block_plan(&state, &cam, size)).with_levels(
+            &fx.scene,
+            &|p| if p.surface { 0 } else { 1 },
+            None,
+        );
+        assert_eq!(plan.block, Some(bx));
+        let side = Source::Plane { axis: Axis::X, index: li, crop: None };
+        assert!(plan.pieces.iter().any(|p| p.request.is_some_and(|k| k.source == side)));
+        assert!(plan.pieces.iter().any(|p| p.surface));
+        let img = fx.draw(&state, &cam, size, &plan, &fx.textures(&plan, |k| k.level < 2));
         save(&format!("seam_L1_side_L0_top_yaw{yaw}_ve{ve}.png"), &img);
         let mut checked = 0;
         // The edge, its two ends (box corners, where background is adjacent) excluded.
@@ -967,8 +958,6 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
     let fx = Fixture::new();
     let g = fx.scene.grid;
     let frame = 20;
-    let coarse = (fx.scene.levels.len() - 1) as u8;
-    let (vol, _) = fx.volume(coarse, frame);
     let size = [304u32, 336u32];
     let cam = map_camera(&fx.scene, KPP, size);
     let crop = [[8, 24], [12, 28]];
@@ -979,6 +968,7 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
             bare_state(&fx.scene, &[])
         };
         state.layers.surface = !depth_plane;
+        state.time.frame = frame as u32;
         let whole_t = if depth_plane {
             fx.store.read_grid_plane(0, Axis::Z, 0, frame, 0, None).unwrap()
         } else {
@@ -990,32 +980,39 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
         let data = svs_store::sub_box(codes, whole_t.dims, lo, hi);
         let part_t = TexFrame { dims: [16, 16, 1], buf: TexBuf::Codes { data, companding } };
         assert_eq!(part_t.dims, [16, 16, 1]);
-        let id = state.slices.first().map_or(0, |s| s.id);
-        let resident = |t: Option<&TexFrame>, offset: [u32; 2]| {
-            let mut r = ResidentView {
-                grids: vec![ResidentGrid { volume: Some(vol.clone()), ..Default::default() }],
-                ..Default::default()
-            };
-            if let Some(t) = t {
-                if depth_plane {
-                    let mut p = ResidentPlane::upload(&fx.gpu, id, 0, 0, frame as u32, t).unwrap();
-                    p.offset = offset;
-                    r.planes.push(p);
-                } else {
-                    let mut s = upload_frame(&fx.gpu, 0, frame as u32, t);
-                    s.offset = offset;
-                    r.surface = Some(s);
+        // The level-0 depth plane (a free slice) or the level-0 surface (the block's top
+        // face) over the coarsest volume; then the same plan with its request cropped.
+        let plan = if depth_plane {
+            fx.slices_plan(&state, &cam, size)
+        } else {
+            fx.block_plan(&state, &cam, size)
+        }
+        .with_levels(&fx.scene, &|_| 0, None);
+        let mut cropped_plan = plan.clone();
+        for p in &mut cropped_plan.pieces {
+            let k = p.request.as_mut().expect("a level-0 request");
+            k.source = match k.source {
+                Source::Plane { axis, index, crop: None } => {
+                    Source::Plane { axis, index, crop: Some(crop) }
                 }
-            }
-            r
-        };
-        let whole = fx.render(&state, &cam, size, &resident(Some(&whole_t), [0, 0]));
-        let coarse_only = fx.render(&state, &cam, size, &resident(None, [0, 0]));
-        let cropped = fx.render(&state, &cam, size, &resident(Some(&part_t), [8, 12]));
+                Source::Surface { crop: None } => Source::Surface { crop: Some(crop) },
+                s => panic!("{s:?}"),
+            };
+        }
+        let key = cropped_plan.pieces[0].request.unwrap();
+        let mut part = fx.textures(&cropped_plan, volumes);
+        part.insert(key, fx.upload(&key, &part_t));
+        let whole = fx.draw(&state, &cam, size, &plan, &fx.textures(&plan, all));
+        let coarse_only = fx.draw(&state, &cam, size, &plan, &fx.textures(&plan, volumes));
+        let cropped = fx.draw(&state, &cam, size, &cropped_plan, &part);
         save(if depth_plane { "cropped_plane.png" } else { "cropped_surface.png" }, &cropped);
         let (mut inside, mut outside) = (0, 0);
         for i in 0..g.shape[0] {
             for j in 0..g.shape[1] {
+                // The surface is the block's top face, ending on the edge nodes.
+                if !depth_plane && on_face_edge(&g, [i as f64, j as f64]) {
+                    continue;
+                }
                 let px = node_pixel(&cam, size, g.node_world_km([i, j, 0]));
                 let got = cropped.at_px(px);
                 assert_ne!(got, BACKGROUND_RGB, "node ({i}, {j}) blank");

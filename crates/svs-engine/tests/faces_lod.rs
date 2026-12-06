@@ -271,17 +271,17 @@ fn level_selection_at_production_dimensions() {
     scene.grids = vec![svs_core::GridInfo::new(grid, scene.levels.clone(), 0, 18, None, false)];
     scene.topography = None;
     let state = svs_session::ViewState::initial(&scene);
-    let p = svs_engine::plan(&scene, &state, [1920, 1080]);
-    let table: Vec<(String, u8)> = p.planes.iter().map(|pl| (pl.label(), pl.level)).collect();
+    let p = svs_engine::plan(&scene, &state, [1920, 1080], None);
+    let table: Vec<(String, u8)> = p.pieces.iter().map(|pl| (pl.label(), pl.level)).collect();
     println!("default view at 1080p: {table:?}");
-    assert!(!p.planes.is_empty());
-    for pl in &p.planes {
+    assert!(!p.pieces.is_empty());
+    for pl in &p.pieces {
         assert!(pl.level >= 1, "the whole domain at 1080p needs no level 0: {table:?}");
         let shape = scene.levels[usize::from(pl.level)].shape;
-        let side = match pl.orientation {
-            Orientation::Depth { .. } => shape[0].max(shape[1]),
-            Orientation::EastWest { .. } => shape[1].max(shape[2]),
-            Orientation::NorthSouth { .. } => shape[0].max(shape[2]),
+        let side = match pl.axis {
+            Axis::Z => shape[0].max(shape[1]),
+            Axis::X => shape[1].max(shape[2]),
+            Axis::Y => shape[0].max(shape[2]),
         };
         assert!(side <= 2048, "{}: level {} is {side} texels wide", pl.label(), pl.level);
     }
@@ -290,7 +290,7 @@ fn level_selection_at_production_dimensions() {
     let c = grid.node_world_km([1630, 770, 0]);
     close.camera.target_km = [c.x, c.y, 0.0];
     close.camera.distance_km = 5.0;
-    let p = svs_engine::plan(&scene, &close, [1920, 1080]);
-    let top = p.planes.iter().find(|pl| pl.label() == "face:top").expect("top face");
+    let p = svs_engine::plan(&scene, &close, [1920, 1080], None);
+    let top = p.pieces.iter().find(|pl| pl.label() == "face:top").expect("top face");
     assert_eq!(top.level, 0);
 }

@@ -1,16 +1,17 @@
 //! Scene rendering on wgpu: pipelines and WGSL (`src/shaders/`), texture
 //! types and uploads, offscreen targets with readback, overlays, and CPU hit-testing.
 //!
-//! No threads and no file I/O here: data arrives as [`ResidentView`] textures uploaded
-//! by the engine. The same [`Renderer`] draws the window's 3D view and headless
-//! screenshots.
+//! No threads and no file I/O here: data arrives as [`GpuTex`] textures uploaded by the
+//! engine, keyed by the engine's request keys. The same [`Renderer`] draws the window's
+//! 3D view and headless screenshots.
 //!
 //! What a draw does (passes 1–7; overlays are the caller's, through [`overlay`]):
-//! clear; one quad per visible slice (axis slices sample their plane texture when one is
-//! resident at any level, the finest first, else the volume); the free surface unless a visible depth slice sits at k = 0; the
-//! rupture mesh, depth-biased away from the camera; isochrones; domain box and slice
-//! outlines; markers depth-tested, with an occluded style where hidden. Everything is opaque; the result depends only on
-//! the inputs (no hover, no animation, no MSAA).
+//! clear; one quad per [`DrawPiece`], in the given order, sampling the texture it names
+//! (the engine's plan decides parts, levels, crops and fallbacks; the renderer applies no
+//! rules of its own); the rupture mesh, depth-biased away from the camera; isochrones;
+//! domain box and plane outlines; markers depth-tested, with an occluded style where
+//! hidden. Everything is opaque; the result depends only on the inputs (no hover, no
+//! animation, no MSAA).
 //!
 //! Per-draw resources (uniform buffers, bind groups, line and marker buffers) are created
 //! inside [`Renderer::draw`], which takes `&self`: the GUI and the screenshot worker may
@@ -30,11 +31,10 @@ pub use upload::UploadError;
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 use svs_core::colour::{Luts, display_spec, normaliser_for, slip_normaliser};
-use svs_core::{
-    Axis, Camera, Companding, DisplayKind, LutName, NodeGrid, RuptureData, Scale, SceneInfo,
-};
+use svs_core::{Axis, Companding, DisplayKind, LutName, NodeGrid, RuptureData, Scale, SceneInfo};
 use svs_session::{SliceLayer, ViewState};
 use wgpu::util::DeviceExt;
 
@@ -234,14 +234,16 @@ pub fn wave_normalisers(
 // public types
 // ---------------------------------------------------------------------------------------
 
-/// Per-draw inputs.
-pub struct ViewInputs<'a> {
-    /// The session state (slices, layers, display, time).
+/// Per-frame inputs besides the pieces: the frame uniforms' sources and the block box.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameView<'a> {
+    /// Camera, layers, display and time (slices and cuts are not read: the pieces are).
     pub state: &'a ViewState,
-    /// The camera to draw with: the session's, or a screenshot override merged onto it.
-    pub camera: &'a Camera,
     /// Target size, physical pixels.
     pub size: [u32; 2],
+    /// The cut block's box (`[lo, hi]` km) when a face is drawn: the domain box, the grid
+    /// outlines and the context lattice follow it (`None`: the whole cell box).
+    pub block: Option<[[f64; 3]; 2]>,
 }
 
 /// Static scene content for drawing and picking.
@@ -255,28 +257,6 @@ pub struct StaticScene {
     pub rupture: Option<Arc<RuptureData>>,
 }
 
-/// Boxes (world km, `[lo, hi]`) that axis slices and the surface are shrunk to
-/// ([`Renderer::draw_clipped`]). Added for the block view's cut faces.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct DrawClips {
-    /// (slice id, box) per clipped axis slice.
-    pub slices: Vec<(u32, [[f64; 3]; 2])>,
-    /// Box of the surface quad.
-    pub surface: Option<[[f64; 3]; 2]>,
-}
-
-/// An axis-aligned quad shrunk to an axis-aligned box (componentwise clamp of its ends).
-fn clip_quad(q: &geom::Quad, b: [[f64; 3]; 2]) -> geom::Quad {
-    let (lo, hi) = (DVec3::from_array(b[0]), DVec3::from_array(b[1]));
-    let c = |p: DVec3| p.clamp(lo, hi);
-    let corner = c(q.corner);
-    geom::Quad {
-        corner,
-        edge_x: c(q.corner + q.edge_x) - corner,
-        edge_y: c(q.corner + q.edge_y) - corner,
-    }
-}
-
 /// `lg` with its first node moved to level (i, j) = `offset` (a cropped texture).
 fn shifted(lg: &NodeGrid, offset: [u32; 2]) -> NodeGrid {
     let mut g = *lg;
@@ -285,57 +265,6 @@ fn shifted(lg: &NodeGrid, offset: [u32; 2]) -> NodeGrid {
         g.shape[a] = g.shape[a].saturating_sub(o as usize);
     }
     g
-}
-
-/// The world (x, y) box (km) between the first and last node centres of a texture
-/// of `dims` starting at level (i, j) = `offset` of `lg`, on a plane normal to `axis`;
-/// `None` for a whole plane (nothing cropped).
-fn crop_xy(lg: &NodeGrid, offset: [u32; 2], dims: [usize; 3], axis: Axis) -> Option<[[f64; 2]; 2]> {
-    let lateral = |a: usize| a != axis.index();
-    let whole = (0..2).all(|a| !lateral(a) || (offset[a] == 0 && dims[a] >= lg.shape[a]));
-    if whole {
-        return None;
-    }
-    // World Y ↔ i, world X ↔ j (`upload::tex_from_world`).
-    let range = |a: usize| {
-        if !lateral(a) {
-            return [f64::NEG_INFINITY, f64::INFINITY];
-        }
-        let n0 = f64::from(offset[a]);
-        let n1 = n0 + dims[a].saturating_sub(1) as f64;
-        [(lg.origin_m[a] + n0 * lg.h_m[a]) / 1000.0, (lg.origin_m[a] + n1 * lg.h_m[a]) / 1000.0]
-    };
-    Some([range(1), range(0)])
-}
-
-/// The intersection of two crop boxes (`None` = uncropped).
-fn intersect_xy(a: Option<[[f64; 2]; 2]>, b: Option<[[f64; 2]; 2]>) -> Option<[[f64; 2]; 2]> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(std::array::from_fn(|n| {
-            [a[n][0].max(b[n][0]), a[n][1].min(b[n][1]).max(a[n][0].max(b[n][0]))]
-        })),
-        (x, None) | (None, x) => x,
-    }
-}
-
-/// A quad split at a crop box: the part inside (drawn from the cropped texture,
-/// `true`) and up to four strips around it (drawn from the coarse volume, `false`); the
-/// whole quad, `true`, without a crop. Empty parts are dropped.
-fn split_quad(q: &geom::Quad, crop: Option<[[f64; 2]; 2]>) -> Vec<(geom::Quad, bool)> {
-    let Some([[x0, x1], [y0, y1]]) = crop else { return vec![(*q, true)] };
-    const BIG: f64 = f64::INFINITY;
-    let boxes = [
-        ([x0, x1], [y0, y1], true),
-        ([-BIG, x0], [-BIG, BIG], false),
-        ([x1, BIG], [-BIG, BIG], false),
-        ([x0, x1], [-BIG, y0], false),
-        ([x0, x1], [y1, BIG], false),
-    ];
-    boxes
-        .iter()
-        .map(|&([a, b], [c, d], fine)| (clip_quad(q, [[a, c, -BIG], [b, d, BIG]]), fine))
-        .filter(|(p, _)| p.edge_x.cross(p.edge_y).length() > 1e-12)
-        .collect()
 }
 
 /// What a view draws of the geographic context ([`Renderer::context_draw_lists`]).
@@ -427,99 +356,6 @@ impl RenderTarget {
         buf.unmap();
         out
     }
-}
-
-/// What the engine has on the GPU for a draw. Textures are cheap clones of wgpu
-/// handles. Build the members with their `upload` constructors ([`upload`]).
-///
-/// names `ResidentView` without fields.
-#[derive(Debug, Clone, Default)]
-pub struct ResidentView {
-    /// Plane textures of axis slices, at any level. An axis slice uses the finest resident
-    /// plane whose `slice_id` matches and whose `index` is the slice's level-0 index mapped
-    /// to the plane's level ([`upload::plane_index_at_level`]), else the volume.
-    pub planes: Vec<ResidentPlane>,
-    /// The free surface frame from the surface pyramid (dims `[ni_L, nj_L, 1]`, factors
-    /// `[fi, fj, 1]` of level `L`); else the surface samples the volume's top layer.
-    pub surface: Option<ResidentVolume>,
-    /// The stored full-resolution surface Vs (f16 `[ni, nj, 1]`, level 0); the top
-    /// face samples it instead of the volume's Vs when present.
-    pub surface_vs: Option<ResidentStatic>,
-    /// Each shown grid's coarsest volume and statics, grid 0 first.
-    pub grids: Vec<ResidentGrid>,
-}
-
-impl ResidentView {
-    /// What is resident of grid `g`.
-    pub fn grid(&self, g: u8) -> Option<&ResidentGrid> {
-        self.grids.iter().find(|r| r.grid == g)
-    }
-}
-
-/// What is resident of one grid.
-#[derive(Debug, Clone, Default)]
-pub struct ResidentGrid {
-    /// Grid number.
-    pub grid: u8,
-    /// Its coarsest volume for the shown frame (always resident for grid 0).
-    pub volume: Option<ResidentVolume>,
-    /// Its static peak (codes).
-    pub peak: Option<ResidentStatic>,
-    /// Its static Vs (f16).
-    pub vs: Option<ResidentStatic>,
-}
-
-/// A resident wavefield volume (or surface frame): one `R8Unorm` 3D texture of codes
-/// (width nk_L, height nj_L, depth ni_L) and its companding.
-#[derive(Debug, Clone)]
-pub struct ResidentVolume {
-    /// Level.
-    pub level: u8,
-    /// Frame.
-    pub frame: u32,
-    /// The codes.
-    pub texture: wgpu::Texture,
-    /// The dataset's companding (shader uniforms).
-    pub companding: Companding,
-    /// The level (i, j) of the texture's first texel: a cropped surface frame
-    /// (`[0, 0]` for a whole one). The part outside is drawn from the volume.
-    pub offset: [u32; 2],
-}
-
-/// A resident plane of an axis slice at some level (codes in store order).
-///
-/// 3D textures with extent 1 along the normal (see [`upload`]), not 2D.
-#[derive(Debug, Clone)]
-pub struct ResidentPlane {
-    /// Slice id.
-    pub slice_id: u32,
-    /// Pyramid level of the plane.
-    pub level: u8,
-    /// Node index of the plane at that level.
-    pub index: u32,
-    /// Frame.
-    pub frame: u32,
-    /// The codes.
-    pub texture: wgpu::Texture,
-    /// The dataset's companding.
-    pub companding: Companding,
-    /// The grid the plane belongs to (`index` is a node index of that grid's level).
-    pub grid: u8,
-    /// The level (i, j) of the texture's first texel: a cropped plane (`[0, 0]` for a
-    /// whole one; the normal's entry is 0). The part outside is drawn from the volume.
-    pub offset: [u32; 2],
-}
-
-/// A resident single-component static volume.
-#[derive(Debug, Clone)]
-pub struct ResidentStatic {
-    /// Level.
-    pub level: u8,
-    /// The 3D texture.
-    pub texture: wgpu::Texture,
-    /// Shader decode vector ([`upload::decode_params`]): identity for f16, the inverse
-    /// companding for codes.
-    pub decode: [f32; 4],
 }
 
 // ---------------------------------------------------------------------------------------
@@ -720,11 +556,6 @@ struct SliceDraw {
     texture: Option<wgpu::Texture>,
     /// The other piece.s texture at a slab bottom (see `SliceU::blend`).
     blend_texture: Option<wgpu::Texture>,
-    /// The grid whose statics (Vs, peak) the draw samples.
-    grid: u8,
-    /// A depth plane at the top of grid 0 (k = 0), which samples the stored
-    /// full-resolution surface Vs when it is resident.
-    top: bool,
     /// Mesh cells (1 × 1 without relief).
     cells: u32,
 }
@@ -1059,12 +890,12 @@ impl Renderer {
         self.scene.grid.level_grid([fi, fj, 1])
     }
 
-    /// The display uniform with grid `grid`'s statics.
+    /// The display uniform with statics `(texture, level, decode)` on grid `grid`.
     fn display_uniform_of(
         &self,
         state: &ViewState,
-        peak: Option<&ResidentStatic>,
-        vs: Option<&ResidentStatic>,
+        peak: Option<(&wgpu::Texture, u8, [f32; 4])>,
+        vs: Option<(&wgpu::Texture, u8, [f32; 4])>,
         grid: u8,
     ) -> DisplayU {
         let scene = &self.scene;
@@ -1075,16 +906,16 @@ impl Renderer {
             Some([p1, p99]) if p1 > 0.0 && p99 > p1 => (p1.log10(), 1.0 / (p99 / p1).log10(), true),
             _ => (0.0, 1.0, false),
         };
-        let stat = |s: Option<&ResidentStatic>| match s {
-            Some(st) => (
+        let stat = |s: Option<(&wgpu::Texture, u8, [f32; 4])>| match s {
+            Some((texture, level, decode)) => (
                 rows_f32(upload::layout_affine(
-                    &st.texture,
+                    texture,
                     upload::level_affine(
-                        &self.flat_level_grid(grid, st.level),
-                        upload::texture_dims(&st.texture),
+                        &self.flat_level_grid(grid, level),
+                        upload::texture_dims(texture),
                     ),
                 )),
-                st.decode,
+                decode,
                 1u32,
             ),
             None => ([[0.0; 4]; 3], [0.0; 4], 0),
@@ -1102,208 +933,6 @@ impl Renderer {
             vs,
             vs_q,
         }
-    }
-
-    /// The slices (and surface) to draw, in state order then the surface. An axis
-    /// slice is drawn as one piece per part of the scene it crosses (`svs_core::stack`),
-    /// each sampling its own grid's plane or volume; vertical pieces are the slice's quad
-    /// cut at the parts' shared boundary depth, so they meet on the same edge; a depth
-    /// slice lies in one part.
-    fn slice_draws(
-        &self,
-        state: &ViewState,
-        resident: &ResidentView,
-        clips: &DrawClips,
-    ) -> Vec<(SliceDraw, Vec<DVec3>)> {
-        let grid = &self.scene.grid;
-        let grids = &self.scene.grids;
-        let parts = self.scene.parts();
-        let far = [-1e30f32, -1e30, -1e30, 0.0];
-        let far_hi = [1e30f32, 1e30, 1e30, 0.0];
-        let volume_source = |g: u8| {
-            resident.grid(g).and_then(|r| r.volume.as_ref()).map(|v| {
-                let dims = upload::texture_dims(&v.texture);
-                let m = upload::level_affine(&self.flat_level_grid(g, v.level), dims);
-                (upload::layout_affine(&v.texture, m), v.companding, v.texture.clone())
-            })
-        };
-        let mut out = Vec::new();
-        let mut depth_at_top = false;
-        for slice in state.slices.iter().filter(|s| s.visible) {
-            let (layer, opacity) = match slice.layer {
-                SliceLayer::Wave => (0u32, 0.0f32),
-                SliceLayer::Vs => (1, 0.0),
-                SliceLayer::WaveOverVs { wave_opacity } => (2, wave_opacity),
-                SliceLayer::Relief => (3, 0.0),
-            };
-            {
-                let (axis, index) = slice.orientation.axis_index();
-                let index = index as usize;
-                let index = index.min(grid.shape[axis.index()].saturating_sub(1));
-                if axis == Axis::Z && index == 0 {
-                    depth_at_top = true;
-                }
-                let mut quad = geom::axis_quad(grid, axis, index);
-                if let Some(c) = clips.slices.iter().find(|c| c.0 == slice.id) {
-                    quad = clip_quad(&quad, c.1);
-                }
-                let outline = quad.corners().to_vec();
-                let corners = quad.corners();
-                let zq = corners
-                    .iter()
-                    .fold([f64::MAX, f64::MIN], |a, c| [a[0].min(c.z), a[1].max(c.z)]);
-                let mut first = true;
-                for part in &parts {
-                    let g = &grids[usize::from(part.grid)];
-                    let piece = if axis == Axis::Z {
-                        // A depth slice lies in the first part whose range holds it.
-                        let k = index as f64;
-                        let owner = parts
-                            .iter()
-                            .find(|p| k > p.k_range[0] - 1e-9 && k <= p.k_range[1] + 1e-9);
-                        if owner != Some(part) {
-                            continue;
-                        }
-                        quad
-                    } else {
-                        let [zb, zt] = part.z_range_km(grid, zq[0], zq[1]);
-                        if zt - zb <= 1e-12 {
-                            continue;
-                        }
-                        if zb <= zq[0] && zt >= zq[1] {
-                            quad
-                        } else {
-                            clip_quad(&quad, [[-1e30, -1e30, zb], [1e30, 1e30, zt]])
-                        }
-                    };
-                    // The finest resident plane of this slice in this part whose level
-                    // index matches.
-                    let plane_of = |part: &svs_core::Part| {
-                        resident
-                            .planes
-                            .iter()
-                            .filter(|p| p.slice_id == slice.id && p.grid == part.grid)
-                            .filter(|p| part.allows(g, p.level))
-                            .filter(|p| {
-                                let lg = self.flat_level_grid(part.grid, p.level);
-                                p.index as usize
-                                    == upload::plane_index_at_level(grid, &lg, axis, index)
-                            })
-                            .min_by_key(|p| p.level)
-                            .map(|p| {
-                                let lg = self.flat_level_grid(part.grid, p.level);
-                                let dims = upload::texture_dims(&p.texture);
-                                // A cropped plane starts at its offset.
-                                let cropped = crop_xy(&lg, p.offset, dims, axis);
-                                let m = upload::plane_affine(
-                                    &shifted(&lg, p.offset),
-                                    axis,
-                                    p.index as usize,
-                                    dims,
-                                );
-                                let m = upload::layout_affine(&p.texture, m);
-                                (m, p.companding, p.texture.clone(), p.level, cropped)
-                            })
-                    };
-                    let plane = plane_of(part);
-                    // Across a slab's bottom, both pieces draw
-                    // `v1 · (v0 / v1(z_L))^w` (slices.wgsl): the level-1 field's vertical
-                    // course with the slab's lateral detail (v0 clamped at its last layer
-                    // z_L), faded out over one coarse cell; so the 200 m / 400 m boundary
-                    // shows neither a step nor a flat band (vertical slices only).
-                    let volume_level =
-                        |gn: u8| resident.grid(gn).and_then(|r| r.volume.as_ref()).map(|v| v.level);
-                    let blend = if axis != Axis::Z && g.has_slab() {
-                        let slab_part = parts.iter().find(|q| q.grid == part.grid && q.slab);
-                        let rest_part = parts.iter().find(|q| q.grid == part.grid && !q.slab);
-                        let slab_src = slab_part.and_then(plane_of).filter(|s0| s0.3 == 0);
-                        let rest_src = rest_part.and_then(plane_of).or_else(|| {
-                            volume_source(part.grid)
-                                .zip(volume_level(part.grid))
-                                .map(|((m, c, t), l)| (m, c, t, l, None))
-                        });
-                        match (slab_src, rest_src) {
-                            (Some(s0), Some(r1)) if r1.3 > 0 => {
-                                let fk =
-                                    g.levels.get(usize::from(r1.3)).map_or(2, |l| l.factors[2]);
-                                let kl = (g.k_offset + g.level0_nk) as f64 - 1.0;
-                                let z = |k: f64| -(grid.origin_m[2] + k * grid.h_m[2]) / 1000.0;
-                                let zz = [z(kl), z(kl + f64::from(fk.max(1)))];
-                                // The other piece's texture is the secondary one.
-                                Some(if part.slab { (r1, zz, true) } else { (s0, zz, false) })
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    // A cropped plane draws only the part its texture covers (with the
-                    // blend partner's crop too); the rest of the piece samples the coarse
-                    // volume, so nothing is blank while the crop follows the view.
-                    let crop = intersect_xy(
-                        plane.as_ref().and_then(|p| p.4),
-                        blend.as_ref().and_then(|b| (b.0).4),
-                    );
-                    let source = match &plane {
-                        Some((m, c, t, _, _)) => Some((*m, *c, t.clone())),
-                        None => volume_source(part.grid),
-                    };
-                    for (q, fine) in split_quad(&piece, crop) {
-                        let src = if fine { source.clone() } else { volume_source(part.grid) };
-                        let mut d = self.slice_draw(&q, (far, far_hi), src, [layer, 0], opacity);
-                        d.top = axis == Axis::Z && index == 0 && part.grid == 0;
-                        if fine && let Some(((m, c, t, _, _), zz, primary_l0)) = &blend {
-                            let [a, b, max_code, _] = c.shader_params();
-                            let r = rows_f32(*m);
-                            d.uniform.blend = [
-                                r[0],
-                                r[1],
-                                r[2],
-                                [a, b, max_code, 1.0],
-                                [
-                                    zz[0] as f32,
-                                    zz[1] as f32,
-                                    1.0,
-                                    if *primary_l0 { 1.0 } else { 0.0 },
-                                ],
-                            ];
-                            d.blend_texture = Some(t.clone());
-                        }
-                        d.grid = part.grid;
-                        self.topo_mesh(&mut d, &q, axis, state.display.relief_shading);
-                        out.push((d, if first { outline.clone() } else { Vec::new() }));
-                        first = false;
-                    }
-                }
-            }
-        }
-        if state.layers.surface && !depth_at_top {
-            let mut quad = geom::axis_quad(grid, Axis::Z, 0);
-            if let Some(b) = clips.surface {
-                quad = clip_quad(&quad, b);
-            }
-            let mut crop = None;
-            let source = match &resident.surface {
-                Some(s) => {
-                    let g = self.surface_level_grid(s.level);
-                    let dims = upload::texture_dims(&s.texture);
-                    crop = crop_xy(&g, s.offset, dims, Axis::Z);
-                    let m = upload::plane_affine(&shifted(&g, s.offset), Axis::Z, 0, dims);
-                    let m = upload::layout_affine(&s.texture, m);
-                    Some((m, s.companding, s.texture.clone()))
-                }
-                None => volume_source(0),
-            };
-            // A cropped surface frame covers part of the face; the coarse volume's top
-            // layer the rest.
-            for (q, fine) in split_quad(&quad, crop) {
-                let src = if fine { source.clone() } else { volume_source(0) };
-                let mut d = self.slice_draw(&q, (far, far_hi), src, [0, 1], 0.0);
-                self.topo_mesh(&mut d, &q, Axis::Z, state.display.relief_shading);
-                out.push((d, Vec::new()));
-            }
-        }
-        out
     }
 
     /// The level grid of grid `grid` at `level` in the flat scene space.
@@ -1347,7 +976,7 @@ impl Renderer {
     /// line kind (see [`context::draped_lines`]) and the visible places' marker positions.
     /// On a relief drawn with a mesh coarser than its elevation level the lines follow the
     /// mesh lattice of the top face. Empty without context, or with the block's top cut.
-    pub fn context_draw_lists(&self, view: &ViewInputs, clips: &DrawClips) -> ContextDrawLists {
+    pub fn context_draw_lists(&self, view: &FrameView) -> ContextDrawLists {
         let scene = &self.scene;
         let state = view.state;
         let (Some(ctx), Some(clip)) = (scene.context.as_deref(), context::clip_rect(scene, state))
@@ -1359,15 +988,20 @@ impl Renderer {
         if let Some(t) = &self.topo {
             ground.level = t.level;
             let size = [view.size[0].max(1), view.size[1].max(1)];
-            let step = t.step_for_view(view.camera, size);
+            let step = t.step_for_view(&state.camera, size);
             let g = &scene.grid;
             max_seg = g.h_m[0].min(g.h_m[1]) / 1000.0;
             if step > t.step {
-                let mut quad = geom::axis_quad(g, Axis::Z, 0);
-                if let Some(b) = clips.surface.or(clips.slices.first().map(|c| c.1)) {
-                    quad = clip_quad(&quad, b);
+                // The top quad shrunk to the block (corner and edges clamped).
+                let q = geom::axis_quad(g, Axis::Z, 0);
+                let (mut corner, mut ex, mut ey) = (q.corner, q.edge_x, q.edge_y);
+                if let Some([lo, hi]) = view.block {
+                    let c = |p: DVec3| p.clamp(DVec3::from_array(lo), DVec3::from_array(hi));
+                    corner = c(q.corner);
+                    ex = c(q.corner + q.edge_x) - corner;
+                    ey = c(q.corner + q.edge_y) - corner;
                 }
-                let (a, b) = (quad.corner, quad.corner + quad.edge_x + quad.edge_y);
+                let (a, b) = (corner, corner + ex + ey);
                 let cells = |len_km: f64, h: f64| {
                     ((len_km.abs() * 1000.0 / (h * f64::from(step)) - 1e-6).ceil().max(1.0) as u32)
                         .min(topo::MAX_SEGMENTS)
@@ -1423,44 +1057,32 @@ impl Renderer {
             texture,
             blend_texture: None,
             cells: 1,
-            grid: 0,
-            top: false,
         }
     }
 
-    /// Draws the scene (passes 1–7) into `target`. Overlays (pass 8) are painted by
-    /// the caller through [`overlay`].
-    pub fn draw(
+    /// Draws the scene (passes 1–7) into `target`: the resolved pieces in order, each
+    /// sampling the textures its keys name in `textures` (a missing key draws as absent),
+    /// then rupture, lines and markers. Overlays (pass 8) are painted by the caller through
+    /// [`overlay`].
+    pub fn draw<K: Copy + Eq + std::hash::Hash>(
         &self,
         gpu: &GpuContext,
         target: &RenderTarget,
-        view: &ViewInputs,
-        resident: &ResidentView,
-    ) {
-        self.draw_clipped(gpu, target, view, resident, &DrawClips::default());
-    }
-
-    /// [`Self::draw`] with axis slices and the surface shrunk to boxes (block faces):
-    /// an axis slice whose id is in `clips.slices`, and the surface if
-    /// `clips.surface` is set, draw only the part of their quad inside the box.
-    pub fn draw_clipped(
-        &self,
-        gpu: &GpuContext,
-        target: &RenderTarget,
-        view: &ViewInputs,
-        resident: &ResidentView,
-        clips: &DrawClips,
+        view: &FrameView,
+        list: &DrawList<K>,
+        textures: &HashMap<K, GpuTex>,
     ) {
         let device = &gpu.device;
         let state = view.state;
+        let camera = &state.camera;
         let size = [view.size[0].max(1), view.size[1].max(1)];
-        let m = view.camera.matrices(size);
+        let m = camera.matrices(size);
         let frame_u = FrameU {
             view_proj: m.view_proj.to_cols_array_2d().map(|c| c.map(|x| x as f32)),
             eye_km: v4(m.eye_km),
             viewport: [size[0] as f32, size[1] as f32, 1.0 / size[0] as f32, 1.0 / size[1] as f32],
             params: [
-                view.camera.exaggeration() as f32,
+                camera.exaggeration() as f32,
                 state.time.time_s as f32,
                 ((state.time.time_s - self.slip_t0_dt.0) / self.slip_t0_dt.1) as f32,
                 LINE_DEPTH_PULL,
@@ -1474,15 +1096,20 @@ impl Renderer {
             })
         };
         let frame_buf = uniform("svs frame", bytemuck::bytes_of(&frame_u));
-        let static_view =
-            |s: Option<&ResidentStatic>| s.map(|s| s.texture.create_view(&Default::default()));
-        // Group 0 of one grid: the frame, its display uniform (its statics' affines) and
-        // its static textures (one per grid drawn; grid 0's for everything else).
-        let make_group0 = |grid: u8, vs: Option<&ResidentStatic>| {
-            let peak = resident.grid(grid).and_then(|r| r.peak.as_ref());
-            let display_u = &self.display_uniform_of(state, peak, vs, grid);
+        let static_of = |k: Option<K>| match k.and_then(|k| textures.get(&k)) {
+            Some(GpuTex::Static { texture, level, decode }) => Some((texture, *level, *decode)),
+            _ => None,
+        };
+        // Group 0 of one statics choice: the frame, its display uniform (its statics'
+        // affines on its grid) and its static textures.
+        let make_group0 = |s: &GroupStatics<K>| {
+            let (peak, vs) = (static_of(s.peak), static_of(s.vs));
+            let display_u = &self.display_uniform_of(state, peak, vs, s.grid);
             let display_buf = uniform("svs display", bytemuck::bytes_of(display_u));
-            let (peak_v, vs_v) = (static_view(peak), static_view(vs));
+            let tex_view = |t: Option<(&wgpu::Texture, u8, [f32; 4])>| {
+                t.map(|t| t.0.create_view(&Default::default()))
+            };
+            let (peak_v, vs_v) = (tex_view(peak), tex_view(vs));
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("svs group 0"),
                 layout: &self.group0_layout,
@@ -1512,24 +1139,21 @@ impl Renderer {
                 ],
             })
         };
-        let vs_of = |g: u8| resident.grid(g).and_then(|r| r.vs.as_ref());
-        let group0 = make_group0(0, vs_of(0));
-        // The top face's statics with the surface Vs (its affine puts the surface at
-        // k = 0 of a one-layer block).
-        let surface_group = resident.surface_vs.as_ref().map(|s| make_group0(0, Some(s)));
-        let lower_groups: Vec<(u8, wgpu::BindGroup)> = resident
-            .grids
-            .iter()
-            .filter(|r| r.grid > 0)
-            .map(|r| (r.grid, make_group0(r.grid, r.vs.as_ref())))
-            .collect();
+        let group0 = make_group0(&list.base);
+        // One group per distinct statics choice of the pieces (the base's reused).
+        let mut groups: Vec<(GroupStatics<K>, wgpu::BindGroup)> = Vec::new();
+        for p in &list.pieces {
+            if p.statics != list.base && !groups.iter().any(|g| g.0 == p.statics) {
+                groups.push((p.statics, make_group0(&p.statics)));
+            }
+        }
 
         // The relief mesh resolution of this frame, from the screen.
         if let Some(t) = &self.topo {
-            t.set_frame_step(view.camera, size);
+            t.set_frame_step(camera, size);
         }
-        // Slices.
-        let draws = self.slice_draws(state, resident, clips);
+        // Pieces.
+        let draws = self.piece_draws(state, &list.pieces, textures);
         let mut slice_groups = Vec::with_capacity(draws.len());
         let mut lines: Vec<LineVertex> = Vec::new();
         for (d, outline) in &draws {
@@ -1584,7 +1208,7 @@ impl Renderer {
             // With block faces (clipped draws) the box is the cut block's box, the
             // faces' clip, so outline and faces agree in extent at any exaggeration and no
             // edge of the uncut domain floats in front of a cut face; otherwise the cell box.
-            let (lo, hi) = match clips.slices.first().map(|c| c.1).or(clips.surface) {
+            let (lo, hi) = match view.block {
                 Some([a, b]) => (DVec3::from_array(a), DVec3::from_array(b)),
                 None => geom::cell_box_km(&self.scene.grid),
             };
@@ -1602,7 +1226,7 @@ impl Renderer {
         }
         // Light outlines of each grid's depth range, so the stack is visible.
         if state.layers.grid_outlines && self.scene.multi_grid() {
-            let (lo, hi) = match clips.slices.first().map(|c| c.1).or(clips.surface) {
+            let (lo, hi) = match view.block {
                 Some([a, b]) => (DVec3::from_array(a), DVec3::from_array(b)),
                 None => geom::cell_box_km(&self.scene.grid),
             };
@@ -1700,7 +1324,7 @@ impl Renderer {
         }
         // Context places (normal style only: hidden ones are not drawn) and lines.
         let n_occludable = markers.len() as u32;
-        let ctx_lists = self.context_draw_lists(view, clips);
+        let ctx_lists = self.context_draw_lists(view);
         for (kind, p) in &ctx_lists.places {
             markers.push(match kind {
                 svs_core::PlaceKind::Town => marker(*p, context::TOWN_RGB, context::TOWN_PX, 0),
@@ -1779,33 +1403,18 @@ impl Renderer {
             pass.set_bind_group(0, &group0, &[]);
 
             pass.set_pipeline(&self.slice_pipeline);
-            // 0..: grid 0 / a lower grid's statics; u16::MAX: the top face's (surface Vs).
-            const SURFACE: u16 = u16::MAX;
-            let mut bound = 0u16;
-            for (g, (d, _)) in slice_groups.iter().zip(&draws) {
-                // A piece of a lower grid samples that grid's statics.
-                let want = if lower_groups.iter().any(|l| l.0 == d.grid) {
-                    u16::from(d.grid)
-                } else if surface_group.is_some() && d.grid == 0 && d.top {
-                    SURFACE
-                } else {
-                    0
-                };
+            // `None`: the base group; `Some(n)`: `groups[n]`.
+            let mut bound: Option<usize> = None;
+            for ((g, (d, _)), p) in slice_groups.iter().zip(&draws).zip(&list.pieces) {
+                let want = groups.iter().position(|q| q.0 == p.statics);
                 if want != bound {
-                    let g0 = match &surface_group {
-                        Some(sg) if want == SURFACE => sg,
-                        _ => lower_groups
-                            .iter()
-                            .find(|l| u16::from(l.0) == want)
-                            .map_or(&group0, |l| &l.1),
-                    };
-                    pass.set_bind_group(0, g0, &[]);
+                    pass.set_bind_group(0, want.map_or(&group0, |n| &groups[n].1), &[]);
                     bound = want;
                 }
                 pass.set_bind_group(1, g, &[]);
                 pass.draw(0..6 * d.cells, 0..1);
             }
-            if bound != 0 {
+            if bound.is_some() {
                 pass.set_bind_group(0, &group0, &[]);
             }
 
@@ -1852,7 +1461,7 @@ impl Renderer {
 }
 
 // ---------------------------------------------------------------------------------------
-// pieces (restructure Step 3a: built beside `slice_draws`, not yet drawn)
+// pieces
 // ---------------------------------------------------------------------------------------
 
 /// Where a texture sits in the scene: what its affine is built from.
@@ -1887,15 +1496,74 @@ pub enum TexPlace {
     },
 }
 
-/// A resident wave texture as the piece renderer needs it.
+/// A resident texture (cheap clones of wgpu handles), built by [`GpuTex::wave`] or
+/// [`GpuTex::field`].
 #[derive(Debug, Clone)]
-pub struct PieceTexture {
-    /// The codes.
-    pub texture: wgpu::Texture,
-    /// The dataset's companding.
-    pub companding: Companding,
-    /// Where it sits.
-    pub place: TexPlace,
+pub enum GpuTex {
+    /// Wavefield codes: a volume, plane or surface frame.
+    Wave {
+        /// The codes (3D, extent 1 along a plane's normal; see [`upload`]).
+        texture: wgpu::Texture,
+        /// The dataset's companding.
+        companding: Companding,
+        /// Where it sits.
+        place: TexPlace,
+    },
+    /// A static field (peak codes, f16 Vs) of one grid.
+    Static {
+        /// The 3D texture.
+        texture: wgpu::Texture,
+        /// Its level on its grid.
+        level: u8,
+        /// Shader decode vector ([`upload::decode_params`]).
+        decode: [f32; 4],
+    },
+}
+
+impl GpuTex {
+    /// Uploads a wavefield frame (codes) placed at `place`.
+    pub fn wave(
+        gpu: &GpuContext,
+        place: TexPlace,
+        t: &svs_core::TexFrame,
+    ) -> Result<Self, UploadError> {
+        let companding = t.buf.companding().ok_or(UploadError::NotCodes)?;
+        let texture = upload::texture_3d(gpu, &format!("svs {place:?}"), t.dims, &t.buf)?;
+        Ok(GpuTex::Wave { texture, companding, place })
+    }
+
+    /// Uploads a static field of `level`.
+    pub fn field(gpu: &GpuContext, level: u8, t: &svs_core::TexFrame) -> Result<Self, UploadError> {
+        let texture = upload::texture_3d(gpu, &format!("svs static L{level}"), t.dims, &t.buf)?;
+        Ok(GpuTex::Static { texture, level, decode: upload::decode_params(&t.buf) })
+    }
+
+    /// The texture.
+    pub fn texture(&self) -> &wgpu::Texture {
+        match self {
+            GpuTex::Wave { texture, .. } | GpuTex::Static { texture, .. } => texture,
+        }
+    }
+
+    /// Bytes on the GPU.
+    pub fn bytes(&self) -> u64 {
+        let t = self.texture();
+        let s = t.size();
+        let texel = if t.format() == WAVE_FORMAT_F16 { 2 } else { 1 };
+        u64::from(s.width) * u64::from(s.height) * u64::from(s.depth_or_array_layers) * texel
+    }
+}
+
+/// The statics (bind group 0) a piece samples: grid `grid`'s affine for the Vs and peak
+/// textures named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupStatics<K> {
+    /// The grid the statics' affines are built on.
+    pub grid: u8,
+    /// Vs (a grid's coarsest Vs, or the stored surface Vs).
+    pub vs: Option<K>,
+    /// Peak.
+    pub peak: Option<K>,
 }
 
 /// One resolved piece as the renderer draws it; `K` is the engine's texture key.
@@ -1909,10 +1577,8 @@ pub struct DrawPiece<K> {
     pub layer: SliceLayer,
     /// The top face from the surface pyramid.
     pub surface: bool,
-    /// The grid whose statics it samples.
-    pub grid: u8,
-    /// Samples the stored surface Vs (when resident) instead of grid 0's Vs.
-    pub surface_vs: bool,
+    /// Its statics.
+    pub statics: GroupStatics<K>,
     /// The texture sampled (`None`: none).
     pub tex: Option<K>,
     /// Slab blend: partner texture, z (km) and whether this piece samples level 0.
@@ -1921,45 +1587,21 @@ pub struct DrawPiece<K> {
     pub outline: Option<[DVec3; 4]>,
 }
 
-/// One slice-pass draw, comparable (equivalence tests of the piece renderer).
-#[doc(hidden)]
+/// What a frame draws: the pieces in order and the statics of everything else.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SliceDrawRecord {
-    /// The slice uniform's bytes.
-    pub uniform: Vec<u8>,
-    /// Texture bound (identity).
-    pub texture: Option<wgpu::Texture>,
-    /// Blend texture bound (identity).
-    pub blend_texture: Option<wgpu::Texture>,
-    /// Statics grid.
-    pub grid: u8,
-    /// Top-of-grid-0 flag (surface Vs group).
-    pub top: bool,
-    /// Mesh cells.
-    pub cells: u32,
-    /// Outline vertices.
-    pub outline: Vec<DVec3>,
-}
-
-impl SliceDrawRecord {
-    fn of((d, outline): (SliceDraw, Vec<DVec3>)) -> Self {
-        SliceDrawRecord {
-            uniform: bytemuck::bytes_of(&d.uniform).to_vec(),
-            texture: d.texture,
-            blend_texture: d.blend_texture,
-            grid: d.grid,
-            top: d.top,
-            cells: d.cells,
-            outline,
-        }
-    }
+pub struct DrawList<K> {
+    /// Pieces, in draw order (coplanar draws: the first wins).
+    pub pieces: Vec<DrawPiece<K>>,
+    /// Group 0 outside the pieces (grid 0's statics).
+    pub base: GroupStatics<K>,
 }
 
 impl Renderer {
-    /// The affine, companding and texture of a piece texture.
-    fn piece_source(&self, t: &PieceTexture) -> ([[f64; 4]; 3], Companding, wgpu::Texture) {
-        let dims = upload::texture_dims(&t.texture);
-        let m = match t.place {
+    /// The affine, companding and texture of a wave texture.
+    fn wave_source(&self, t: &GpuTex) -> Option<([[f64; 4]; 3], Companding, wgpu::Texture)> {
+        let GpuTex::Wave { texture, companding, place } = t else { return None };
+        let dims = upload::texture_dims(texture);
+        let m = match *place {
             TexPlace::Volume { grid, level } => {
                 upload::level_affine(&self.flat_level_grid(grid, level), dims)
             }
@@ -1972,20 +1614,20 @@ impl Renderer {
                 upload::plane_affine(&shifted(&g, offset), Axis::Z, 0, dims)
             }
         };
-        (upload::layout_affine(&t.texture, m), t.companding, t.texture.clone())
+        Some((upload::layout_affine(texture, m), *companding, texture.clone()))
     }
 
-    /// The slice-pass draws of resolved pieces, in order: what `slice_draws` makes from
-    /// the old inputs. The renderer applies no rules of its own.
-    pub(crate) fn draws_from_pieces<K: Eq + std::hash::Hash>(
+    /// The slice-pass draws of resolved pieces, in order, with their outlines.
+    fn piece_draws<K: Eq + std::hash::Hash>(
         &self,
         state: &ViewState,
         pieces: &[DrawPiece<K>],
-        textures: &std::collections::HashMap<K, PieceTexture>,
+        textures: &HashMap<K, GpuTex>,
     ) -> Vec<(SliceDraw, Vec<DVec3>)> {
         let far = [-1e30f32, -1e30, -1e30, 0.0];
         let far_hi = [1e30f32, 1e30, 1e30, 0.0];
-        let source = |k: Option<&K>| k.and_then(|k| textures.get(k)).map(|t| self.piece_source(t));
+        let source =
+            |k: Option<&K>| k.and_then(|k| textures.get(k)).and_then(|t| self.wave_source(t));
         let mut out = Vec::with_capacity(pieces.len());
         for p in pieces {
             let (layer, opacity) = match (p.surface, p.layer) {
@@ -2002,8 +1644,6 @@ impl Renderer {
                 [layer, u32::from(p.surface)],
                 opacity,
             );
-            d.top = p.surface_vs;
-            d.grid = p.grid;
             if let Some((k, zz, primary_l0)) = &p.blend
                 && let Some((m, c, t)) = source(Some(k))
             {
@@ -2022,39 +1662,5 @@ impl Renderer {
             out.push((d, p.outline.map_or_else(Vec::new, |o| o.to_vec())));
         }
         out
-    }
-
-    /// Today's slice-pass draws (`slice_draws`) as comparable records, after setting
-    /// the frame's relief mesh step as [`Self::draw_clipped`] does.
-    #[doc(hidden)]
-    pub fn slice_draw_records(
-        &self,
-        view: &ViewInputs,
-        resident: &ResidentView,
-        clips: &DrawClips,
-    ) -> Vec<SliceDrawRecord> {
-        self.set_frame_step(view);
-        self.slice_draws(view.state, resident, clips).into_iter().map(SliceDrawRecord::of).collect()
-    }
-
-    /// [`Self::draws_from_pieces`] as comparable records (frame step set likewise).
-    #[doc(hidden)]
-    pub fn piece_draw_records<K: Eq + std::hash::Hash>(
-        &self,
-        view: &ViewInputs,
-        pieces: &[DrawPiece<K>],
-        textures: &std::collections::HashMap<K, PieceTexture>,
-    ) -> Vec<SliceDrawRecord> {
-        self.set_frame_step(view);
-        self.draws_from_pieces(view.state, pieces, textures)
-            .into_iter()
-            .map(SliceDrawRecord::of)
-            .collect()
-    }
-
-    fn set_frame_step(&self, view: &ViewInputs) {
-        if let Some(t) = &self.topo {
-            t.set_frame_step(view.camera, [view.size[0].max(1), view.size[1].max(1)]);
-        }
     }
 }

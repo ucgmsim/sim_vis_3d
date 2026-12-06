@@ -13,7 +13,7 @@ use common::*;
 use glam::{DVec3, DVec4};
 use std::time::Duration;
 use svs_core::{Axis, Projection};
-use svs_engine::{PlaneKind, Source, plan};
+use svs_engine::{Owner, Piece, Source, plan};
 use svs_session::{
     CameraPatch, Command, CutSide, DisplayPatch, LayersPatch, SliceLayer, SlicePosition, ViewState,
 };
@@ -30,11 +30,14 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
     let scene = svs_store::scene_info(&*multigrid());
     assert_eq!(scene.grid.shape, [41, 37, 14]);
     let state = ViewState::initial(&scene);
+    // The scene-k range of a piece's part, within the block.
+    let k_range = |pc: &Piece| [pc.part.k_range[0].max(0.0), pc.part.k_range[1].min(BOTTOM)];
     // Close enough for level 0 everywhere it exists.
-    let p = plan(&scene, &state, [4000, 3000]);
+    let p = plan(&scene, &state, [4000, 3000], None);
     for face in ["face:i_lo", "face:j_lo"] {
-        let pieces: Vec<_> = p.planes.iter().filter(|pl| pl.label() == face).collect();
-        let summary: Vec<_> = pieces.iter().map(|pl| (pl.grid, pl.level, pl.k_range)).collect();
+        let pieces: Vec<_> = p.pieces.iter().filter(|pc| pc.label() == face).collect();
+        let summary: Vec<_> =
+            pieces.iter().map(|pc| (pc.part.grid, pc.level, k_range(pc))).collect();
         assert_eq!(pieces.len(), 4, "{face}: {summary:?}");
         assert_eq!(summary[0], (0, 0, [0.0, SLAB]), "{face}");
         assert_eq!(summary[1], (0, 1, [SLAB, INTERFACES[0]]), "{face}");
@@ -42,35 +45,42 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
         assert_eq!(summary[3], (2, 0, [INTERFACES[1], BOTTOM]), "{face}");
         // Level 0 of grid 0 is a plane request; grid 0's level 1 is its coarsest,
         // sampled from the resident volume.
-        assert!(matches!(pieces[0].source, Some(Source::Plane { .. })), "{face}");
-        assert_eq!(pieces[1].source, None, "{face}");
-        for p in &pieces[2..] {
-            assert!(matches!(p.source, None | Some(Source::Plane { .. })), "{face}");
+        let source = |pc: &Piece| pc.request.map(|k| k.source);
+        assert!(matches!(source(pieces[0]), Some(Source::Plane { .. })), "{face}");
+        assert_eq!(source(pieces[1]), None, "{face}");
+        for pc in &pieces[2..] {
+            assert!(matches!(source(pc), None | Some(Source::Plane { .. })), "{face}");
+        }
+        // Adjacent pieces meet on the part boundary.
+        for w in pieces.windows(2) {
+            let z = |pc: &Piece, f: fn(f64, f64) -> f64| {
+                pc.quad.corners().iter().map(|c| c.z).fold(pc.quad.corner.z, f)
+            };
+            assert_eq!(z(w[0], f64::min), z(w[1], f64::max), "{face}");
         }
     }
     // The top face is the surface; one piece.
-    let top: Vec<_> = p.planes.iter().filter(|pl| pl.label() == "face:top").collect();
+    let top: Vec<_> = p.pieces.iter().filter(|pc| pc.label() == "face:top").collect();
     assert_eq!(top.len(), 1);
-    assert!(top[0].surface && top[0].source == Some(Source::Surface { crop: None }));
+    assert!(
+        top[0].surface && top[0].request.map(|k| k.source) == Some(Source::Surface { crop: None })
+    );
     // Every grid's coarsest volume is wanted (the lower grids have one level).
-    assert_eq!(p.volumes[1..], [(1, 0), (2, 0)]);
+    let vols: Vec<(u8, u8)> = p.volumes[1..].iter().map(|k| (k.grid, k.level)).collect();
+    assert_eq!(vols, [(1, 0), (2, 0)]);
     let keys = p.keys(0);
     assert!(keys.iter().any(|k| k.grid == 1 && k.source == Source::Volume));
 
-    // Far away: grid 0's slab and rest both at level 1 merge into one piece.
-    let far = plan(&scene, &state, [16, 12]);
-    let j: Vec<_> = far.planes.iter().filter(|pl| pl.label() == "face:j_lo").collect();
-    assert!(
-        j.len() <= 3,
-        "{:?}",
-        j.iter().map(|p| (p.grid, p.level, p.k_range)).collect::<Vec<_>>()
-    );
-    assert_eq!(j[0].grid, 0);
-    assert_eq!(j[0].k_range[0], 0.0);
-    let last = j.last().unwrap();
-    assert_eq!(last.k_range[1], BOTTOM);
-    for w in j.windows(2) {
-        assert_eq!(w[0].k_range[1], w[1].k_range[0]);
+    // Far away: grid 0's slab and rest both at level 1, its coarsest: no plane request.
+    let far = plan(&scene, &state, [16, 12], None);
+    let j: Vec<_> = far.pieces.iter().filter(|pc| pc.label() == "face:j_lo").collect();
+    let summary: Vec<_> = j.iter().map(|pc| (pc.part.grid, pc.level, k_range(pc))).collect();
+    assert!(j.len() >= 2, "{summary:?}");
+    assert_eq!(summary[0], (0, 1, [0.0, SLAB]));
+    assert_eq!(summary[1], (0, 1, [SLAB, INTERFACES[0]]));
+    assert!(j[..2].iter().all(|pc| pc.request.is_none()), "{summary:?}");
+    for w in summary.windows(2) {
+        assert_eq!(w[0].2[1], w[1].2[0]);
     }
 }
 
@@ -87,11 +97,11 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
     assert_eq!(e.snapshot().state.block.cuts[2][0], 5);
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
-    let top: Vec<_> = p.planes.iter().filter(|pl| pl.label() == "face:top").collect();
+    let top: Vec<_> = p.pieces.iter().filter(|pl| pl.label() == "face:top").collect();
     assert_eq!(top.len(), 1);
-    assert_eq!((top[0].grid, top[0].level), (0, 1), "below the slab: level 1");
+    assert_eq!((top[0].part.grid, top[0].level), (0, 1), "below the slab: level 1");
     // Level 1 is grid 0's coarsest: drawn from its resident volume, no level-0 request.
-    assert_eq!(top[0].source, None);
+    assert_eq!(top[0].request, None);
     assert!(store.calls().iter().all(|c| !matches!(c.kind, Kind::Plane(Axis::Z, _))));
 
     // 1.01 km: owned by grid 1 (its first layer, k = 0 at 1.4 km).
@@ -100,12 +110,12 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
     assert_eq!(e.snapshot().state.block.cuts[2][0], 6);
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
-    let top: Vec<_> = p.planes.iter().filter(|pl| pl.label() == "face:top").collect();
+    let top: Vec<_> = p.pieces.iter().filter(|pl| pl.label() == "face:top").collect();
     assert_eq!(top.len(), 1);
-    assert_eq!((top[0].grid, top[0].level), (1, 0));
-    assert_eq!(top[0].k_range, [6.0, 6.0]);
+    assert_eq!((top[0].part.grid, top[0].level), (1, 0));
+    assert_eq!(top[0].index0, 6);
     // Grid 1 has one level: drawn from its (resident) volume.
-    assert_eq!(top[0].source, None);
+    assert_eq!(top[0].request, None);
     let keys = p.keys(e.snapshot().state.time.frame);
     assert!(keys.iter().any(|k| k.grid == 1 && k.source == Source::Volume), "{keys:?}");
     let calls = store.calls();
@@ -243,22 +253,22 @@ fn west_face(
     let rec = e.last_screenshot_draw().unwrap();
     // The face's pieces were drawn.
     let pieces =
-        rec.plan.planes.iter().filter(|p| p.kind == PlaneKind::Face(svs_engine::Face::JLo)).count();
+        rec.plan.pieces.iter().filter(|p| p.owner == Owner::Face(svs_engine::Face::JLo)).count();
     assert_eq!(
         pieces,
         4,
         "{:?}",
-        rec.plan.planes.iter().map(|p| (p.label(), p.grid, p.level)).collect::<Vec<_>>()
+        rec.plan.pieces.iter().map(|p| (p.label(), p.part.grid, p.level)).collect::<Vec<_>>()
     );
-    let a = pixel(&rec.camera, size, DVec3::new(x0, y0, -0.3));
-    let b = pixel(&rec.camera, size, DVec3::new(x0, y1, bottom_km + 0.05));
+    let a = pixel(&rec.state.camera, size, DVec3::new(x0, y0, -0.3));
+    let b = pixel(&rec.state.camera, size, DVec3::new(x0, y1, bottom_km + 0.05));
     let clamp = |lo: f64, hi: f64, n: u32| {
         ((lo.ceil().max(0.0) as usize) + 3, (hi.floor() as usize).min(n as usize - 1) - 3)
     };
     let (c0, c1) = clamp(a[0].min(b[0]), a[0].max(b[0]), size[0]);
     let (r0, r1) = clamp(a[1].min(b[1]), a[1].max(b[1]), size[1]);
     assert!(c1 > c0 + 100 && r1 > r0 + 100, "face rect {a:?} {b:?}");
-    (rgba, rec.camera.clone(), size, [c0, c1, r0, r1], x0)
+    (rgba, rec.state.camera.clone(), size, [c0, c1, r0, r1], x0)
 }
 
 /// Background pixels inside the west face, the whole face in view.

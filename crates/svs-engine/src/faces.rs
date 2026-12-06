@@ -9,10 +9,6 @@ use glam::DVec3;
 use svs_core::{Axis, Camera, NodeGrid, Projection};
 use svs_session::{BlockState, CutSide, Orientation};
 
-/// Render ids of block faces: `FACE_ID_BASE + face index` (free slices keep their own ids,
-/// which the reducer hands out from 1).
-pub const FACE_ID_BASE: u32 = 0xFFFF_FF00;
-
 /// A face is front-facing when (eye − p)·n exceeds this (km), or for orthographic
 /// views when −forward·n exceeds it, so a face seen exactly edge-on (map view, pitch 90°,
 /// where cos 90° rounds to 6e-17) is not drawn.
@@ -81,11 +77,6 @@ impl Face {
     /// The `set_cut` axis and side that move this face.
     pub fn cut(self) -> (Axis, CutSide) {
         (self.axis(), if self.is_hi() { CutSide::Hi } else { CutSide::Lo })
-    }
-
-    /// The id the face is drawn under.
-    pub(crate) fn render_id(self) -> u32 {
-        FACE_ID_BASE + self as u32
     }
 
     /// Outward unit normal (world).

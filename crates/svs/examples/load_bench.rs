@@ -14,7 +14,7 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use svs_engine::{Budgets, Engine, EngineOptions};
+use svs_engine::{Budgets, Engine, EngineOptions, Source};
 use svs_session::{Axis, CameraPatch, Command, CommandBatch, CutSide, Origin, SlicePosition};
 use svs_store::{Hdf5Store, SceneStore};
 
@@ -279,6 +279,52 @@ fn main() {
     let zoom_shown_ms = until_shown(&e, None);
     let zoom_in_ms = zoom_shown_ms + until_complete(&e, None);
 
+    // Crops while panning a 3 km close-up looking straight down (23 steps of 6 km, west to
+    // east across the centre): every frame presented on the way (coarse first, strips on
+    // the coarse volume around a resident crop) has exactly the background pixels of the
+    // step's complete frame, i.e. no blank strips.
+    let bg = svs_render::BACKGROUND_RGB;
+    let blank = |e: &Engine| {
+        e.read_frame_rgba().map_or(0, |(px, _)| px.chunks(4).filter(|p| p[..3] == bg).count())
+    };
+    let (mut crop_frames, mut crop_blank_diff) = (0usize, 0usize);
+    let mut crops_seen = std::collections::HashSet::new();
+    for n in -11..=11 {
+        let camera = CameraPatch {
+            target_km: Some([c.x + 6.0 * f64::from(n), c.y, 0.0]),
+            pitch_deg: Some(90.0),
+            ..Default::default()
+        };
+        let rev = submit(&e, vec![Command::SetCamera { camera }]);
+        let (t0, mut last, mut shown) = (Instant::now(), e.status().frame_stats.presented, vec![]);
+        loop {
+            e.tick(Instant::now());
+            let st = e.status();
+            let fs = &st.frame_stats;
+            if fs.presented != last && fs.revision >= rev {
+                last = fs.presented;
+                shown.push(blank(&e));
+                if fs.complete && st.ready && st.ready_revision >= rev {
+                    break;
+                }
+            }
+            assert!(t0.elapsed() < Duration::from_secs(120), "timed out");
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        for p in e.current_plan().map_or(vec![], |p| p.pieces) {
+            if let Some(Source::Surface { crop: Some(c) } | Source::Plane { crop: Some(c), .. }) =
+                p.request.map(|k| k.source)
+            {
+                crops_seen.insert(c);
+            }
+        }
+        let full = *shown.last().expect("a complete frame");
+        crop_frames += shown.len();
+        crop_blank_diff =
+            crop_blank_diff.max(shown.iter().map(|b| b.abs_diff(full)).max().unwrap());
+    }
+    assert_eq!(crop_blank_diff, 0, "blank pixels while crops update");
+
     let out = json!({
         "store": path, "adapter": adapter, "frames": nt,
         "open_ms": open_ms,
@@ -304,6 +350,8 @@ fn main() {
         "pan_ms": {"median": pan_med, "max": pan_max, "mb_read": pan_io.bytes as f64 / 1e6},
         "zoom_in_ms": zoom_in_ms,
         "zoom_in_shown_ms": zoom_shown_ms,
+        "crop_pan": {"frames": crop_frames, "max_blank_diff": crop_blank_diff,
+                     "crops": crops_seen.len()},
         "drag_ms": {"median": drag_med, "max": drag_max},
         "closeup_first_ms": close_first_ms,
         "play_closeup": close_play,

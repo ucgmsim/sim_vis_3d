@@ -35,16 +35,21 @@ mod overlay_pass;
 mod plan;
 mod pool;
 
-pub use crop::{Chunks, CropId, apply as apply_crops};
-pub use faces::{
-    BlockBox, FACE_ID_BASE, FRONT_EPS, Face, FacePlane, slice_hidden_by_block, visible_faces,
-};
+pub use crop::Chunks;
+pub use faces::{BlockBox, FRONT_EPS, Face, FacePlane, slice_hidden_by_block, visible_faces};
 pub use lod::{
     clip_to_frustum, coarser, level_for_pixel, pixel_km_at_nearest, select_level,
     select_level_shown,
 };
-pub use plan::{DataKey, Plan, PlaneKind, PlannedPlane, Source, piece, plan, values_of};
-pub use pool::PoolCounters;
+pub use plan::{
+    CropMemory, DataKey, Owner, Piece, Plan, Plane, Source, Statics, Xy, plan, split_quad,
+    tex_place, values_of,
+};
+/// The piece model (`plan`), under the name the GUI uses.
+pub mod piece {
+    pub use crate::plan::*;
+}
+pub use pool::{PoolCounters, fetch};
 pub use svs_store::scene_info;
 
 use pool::{Decoded, Done, Pool};
@@ -52,20 +57,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
+use svs_core::SceneInfo;
 use svs_core::colour::Luts;
-use svs_core::{Camera, SceneInfo};
 use svs_render::overlay::OverlayFlags;
-use svs_render::{
-    DrawClips, GpuContext, GpuError, RenderTarget, Renderer, ResidentPlane, ResidentStatic,
-    ResidentView, ResidentVolume, StaticScene, ViewInputs, upload,
-};
+use svs_render::{FrameView, GpuContext, GpuError, GpuTex, RenderTarget, Renderer, StaticScene};
 use svs_session::{
     ApiError, Applied, CameraPatch, Command, CommandBatch, CommandError, ErrorCode, FrameStats,
     LevelStatus, MemoryStatus, MomentRate, Origin, Pending, PlaneLevel, PlaybackStatus,
-    ScreenshotMeta, ScreenshotRequest, Slice, SliceSource, SliceStatus, Snapshot, Status,
-    ViewState,
+    ScreenshotMeta, ScreenshotRequest, SliceSource, SliceStatus, Snapshot, Status, ViewState,
 };
-use svs_store::{SceneStore, StaticField};
+use svs_store::SceneStore;
 use tokio::sync::{oneshot, watch};
 
 /// Default decode-ahead ring cap: 1 GiB.
@@ -179,23 +180,30 @@ pub struct StartTimings {
     pub total_ms: f64,
 }
 
-/// Exactly what a draw was given, so a test (or a GUI) can redraw it with svs-render.
+/// Exactly what a draw was given, so a test can redraw it with svs-render
+/// (`plan.resolve` over `textures`, then `Renderer::draw`).
 #[derive(Debug, Clone)]
 pub struct DrawRecord {
-    /// The state passed to the renderer (block faces as synthetic slices).
+    /// The state drawn (camera overrides applied).
     pub state: ViewState,
-    /// Camera.
-    pub camera: Camera,
     /// Target size (px).
     pub size: [u32; 2],
-    /// Face clips.
-    pub clips: DrawClips,
-    /// Textures.
-    pub resident: ResidentView,
-    /// The plan drawn.
+    /// The plan drawn, at the frame drawn.
     pub plan: Plan,
-    /// Frame drawn.
-    pub frame: u32,
+    /// The textures resident for it.
+    pub textures: HashMap<DataKey, GpuTex>,
+}
+
+impl DrawRecord {
+    /// The draw list as drawn: resolved against `textures`.
+    pub fn draw_list(&self, scene: &SceneInfo) -> svs_render::DrawList<DataKey> {
+        self.plan.resolve(scene, &|k| self.textures.contains_key(k))
+    }
+
+    /// The frame inputs as drawn.
+    pub fn view(&self) -> FrameView<'_> {
+        FrameView { state: &self.state, size: self.size, block: self.plan.block }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -205,27 +213,6 @@ struct Presented {
     resident: usize,
     complete: bool,
     viewport: [u32; 2],
-}
-
-#[derive(Debug, Clone)]
-enum GpuTex {
-    Volume(ResidentVolume),
-    Static(ResidentStatic),
-    /// A plane texture, its companding and its crop's level (i, j) offset.
-    Plane(wgpu::Texture, svs_store::Companding, [u32; 2]),
-}
-
-impl GpuTex {
-    fn bytes(&self) -> u64 {
-        let t = match self {
-            GpuTex::Volume(v) => &v.texture,
-            GpuTex::Static(s) => &s.texture,
-            GpuTex::Plane(t, _, _) => t,
-        };
-        let s = t.size();
-        let texel = if t.format() == svs_render::WAVE_FORMAT_F16 { 2 } else { 1 };
-        u64::from(s.width) * u64::from(s.height) * u64::from(s.depth_or_array_layers) * texel
-    }
 }
 
 struct Core {
@@ -248,15 +235,13 @@ struct Core {
     discarded: u64,
     last_record: Option<DrawRecord>,
     plan: Option<Plan>,
-    /// The crop each visible piece last asked for (hysteresis, [`crop::apply`]).
-    crops: HashMap<crop::CropId, Option<svs_store::Crop>>,
+    /// The crop each request last read (hysteresis) over the store's chunk extents.
+    crops: CropMemory,
 }
 
 struct Inner {
     store: Arc<dyn SceneStore>,
     scene: SceneInfo,
-    /// The store's lateral chunk extents, for cropped plane reads.
-    chunks: crop::Chunks,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
     luts: Luts,
@@ -296,32 +281,6 @@ fn next_frame(frame: u32, direction: i8, nt: usize, looping: bool) -> Option<u32
     } else {
         None
     }
-}
-
-/// The state handed to the renderer: block faces as synthetic axis slices (ids from
-/// [`FACE_ID_BASE`]) clipped to the block, the top face as the surface, free slices kept.
-pub(crate) fn render_state(state: &ViewState, plan: &Plan) -> (ViewState, DrawClips) {
-    let mut rs = state.clone();
-    let mut clips = DrawClips::default();
-    rs.slices = Vec::new();
-    for p in &plan.planes {
-        if p.surface {
-            clips.surface = p.clip;
-            continue;
-        }
-        rs.slices.push(Slice {
-            id: p.render_id,
-            orientation: p.orientation,
-            visible: true,
-            layer: p.layer,
-            label: None,
-        });
-        if let Some(c) = p.clip {
-            clips.slices.push((p.render_id, c));
-        }
-    }
-    rs.layers.surface = plan.planes.iter().any(|p| p.surface);
-    (rs, clips)
 }
 
 impl Inner {
@@ -431,40 +390,25 @@ impl Inner {
 
     fn upload(&self, gpu: &GpuContext, key: &DataKey, dec: &Decoded) -> Option<GpuTex> {
         let t = &*dec.frame;
-        let r = match key.source {
-            Source::Volume | Source::Surface { .. } => {
-                ResidentVolume::upload(gpu, key.level, key.frame, t).map(|mut v| {
-                    v.offset = crop_offset(key.source);
-                    GpuTex::Volume(v)
-                })
-            }
-            Source::Static(_) => ResidentStatic::upload(gpu, key.level, t).map(GpuTex::Static),
-            Source::Plane { .. } => {
-                upload::texture_3d(gpu, "svs plane", t.dims, &t.buf).map(|tex| {
-                    GpuTex::Plane(
-                        tex,
-                        t.buf.companding().unwrap_or(placeholder_companding()),
-                        crop_offset(key.source),
-                    )
-                })
-            }
+        let r = match tex_place(key) {
+            Some(place) => GpuTex::wave(gpu, place, t),
+            None => GpuTex::field(gpu, key.level, t),
         };
         r.map_err(|e| log::warn!("upload failed for {key:?}: {e}")).ok()
     }
 
-    /// Uploads what `plan` needs at `frame` and draws it into `target`. Returns (upload ms,
-    /// render ms, record).
+    /// Uploads what `p` (planned at the frame drawn) needs and draws it into `target`.
+    /// Returns (upload ms, render ms, record).
     fn draw(
         &self,
         core: &mut Core,
         state: &ViewState,
         p: &Plan,
-        frame: u32,
         target: &RenderTarget,
     ) -> (f64, f64, DrawRecord) {
         let gpu = self.gpu.as_ref().expect("draw needs a GPU");
         let renderer = self.renderer.as_ref().expect("renderer with GPU");
-        let keys = p.keys(frame);
+        let keys = p.keys(p.frame);
         let t0 = Instant::now();
         for k in &keys {
             if !core.gpu_tex.contains_key(k)
@@ -475,67 +419,12 @@ impl Inner {
             }
         }
         let upload_ms = t0.elapsed().as_secs_f64() * 1e3;
-        let get = |k: &DataKey| core.gpu_tex.get(k);
-        let mut resident = ResidentView::default();
-        // The shown grids' coarsest volumes and statics.
-        for &(grid, level) in &p.volumes {
-            let mut r = svs_render::ResidentGrid { grid, ..Default::default() };
-            if let Some(GpuTex::Volume(v)) =
-                get(&DataKey { grid, source: Source::Volume, level, frame })
-            {
-                r.volume = Some(v.clone());
-            }
-            for s in &p.statics {
-                let key = DataKey { grid, source: Source::Static(*s), level, frame: 0 };
-                if let Some(GpuTex::Static(st)) = get(&key) {
-                    match s {
-                        StaticField::Vs => r.vs = Some(st.clone()),
-                        StaticField::PeakMag => r.peak = Some(st.clone()),
-                        StaticField::SurfaceVs => resident.surface_vs = Some(st.clone()),
-                    }
-                }
-            }
-            resident.grids.push(r);
-        }
-        for pl in &p.planes {
-            let Some(source) = pl.source else { continue };
-            let key = DataKey { grid: pl.grid, source, level: pl.level, frame };
-            match (source, get(&key)) {
-                (Source::Surface { .. }, Some(GpuTex::Volume(v))) => {
-                    resident.surface = Some(v.clone())
-                }
-                (Source::Plane { index, .. }, Some(GpuTex::Plane(t, c, offset))) => {
-                    let dup = resident.planes.iter().any(|r| {
-                        r.slice_id == pl.render_id
-                            && r.grid == pl.grid
-                            && r.level == pl.level
-                            && r.index == index
-                    });
-                    if !dup {
-                        resident.planes.push(ResidentPlane {
-                            slice_id: pl.render_id,
-                            level: pl.level,
-                            index,
-                            frame,
-                            texture: t.clone(),
-                            companding: *c,
-                            grid: pl.grid,
-                            offset: *offset,
-                        })
-                    }
-                }
-                _ => {}
-            }
-        }
-        let (rs, clips) = render_state(state, p);
+        let textures: HashMap<DataKey, GpuTex> =
+            (keys.iter()).filter_map(|k| core.gpu_tex.get(k).map(|t| (*k, t.clone()))).collect();
+        let list = p.resolve(&self.scene, &|k| textures.contains_key(k));
         let t1 = Instant::now();
-        renderer.draw_clipped(
-            gpu,
-            target,
-            &ViewInputs { state: &rs, camera: &state.camera, size: target.size },
-            &resident,
-            &clips,
-        );
+        let view = FrameView { state, size: target.size, block: p.block };
+        renderer.draw(gpu, target, &view, &list, &textures);
         // Wait for the frame on the device. Without a poll nothing in the headless
         // engine (serve, benchmarks) ever reclaims finished submissions, so textures
         // replaced every frame and their staging buffers piled up until wgpu ran out of
@@ -547,15 +436,8 @@ impl Inner {
         let keep: HashSet<DataKey> =
             keys.iter().chain(&core.pinned).chain(&core.tick_wanted).copied().collect();
         core.gpu_tex.retain(|k, _| keep.contains(k));
-        let record = DrawRecord {
-            state: rs,
-            camera: state.camera.clone(),
-            size: target.size,
-            clips,
-            resident,
-            plan: p.clone(),
-            frame,
-        };
+        let record =
+            DrawRecord { state: state.clone(), size: target.size, plan: p.clone(), textures };
         (upload_ms, render_ms, record)
     }
 
@@ -579,13 +461,11 @@ impl Inner {
         let interacting =
             core.last_interaction.is_some_and(|t| now.duration_since(t) < INTERACTION_HOLD);
         let playing = snap.state.time.playing;
-        let mut p = plan(&self.scene, &snap.state, core.viewport);
-        // Each piece reads only the chunks its view needs (before the budget test,
+        // Each request reads only the chunks its view needs (before the budget test,
         // which then counts the cropped values).
-        crop::apply(&mut p, &self.scene, &self.chunks, &mut core.crops);
+        let mut p = plan(&self.scene, &snap.state, core.viewport, Some(&mut core.crops));
         if (playing || interacting) && self.over_budget(core, &p, &snap.state, playing) {
-            p = p.coarsened(&self.scene);
-            crop::apply(&mut p, &self.scene, &self.chunks, &mut core.crops);
+            p = p.coarsened(&self.scene, Some(&mut core.crops));
         }
         core.tick_wanted = self.wanted_for(&p, &snap.state, playing);
         self.request(core);
@@ -668,7 +548,12 @@ impl Inner {
                 Some(t) if t.size == size => t,
                 _ => RenderTarget::new(gpu, size),
             };
-            let (u, r, _) = self.draw(core, &snap.state, p, frame, &target);
+            // Playback may have advanced since `p` was planned.
+            let (u, r, _) = if p.frame == frame {
+                self.draw(core, &snap.state, p, &target)
+            } else {
+                self.draw(core, &snap.state, &p.at_frame(frame), &target)
+            };
             (upload_ms, render_ms) = (u, r);
             core.target = Some(target);
         }
@@ -690,28 +575,19 @@ impl Inner {
         }
         stats.levels.push(PlaneLevel {
             plane: "volume".into(),
-            level: p.volumes[0].1,
-            shown: Some(p.volumes[0].1),
+            level: p.volumes[0].level,
+            shown: Some(p.volumes[0].level),
         });
-        for pl in &p.planes {
-            // A plane not yet resident is drawn from its grid's coarsest volume.
-            let coarsest = |g: u8| p.volumes.iter().find(|l| l.0 == g).map(|l| l.1);
-            let shown = match pl.source {
-                Some(source) => {
-                    if core.cache.contains_key(&DataKey {
-                        grid: pl.grid,
-                        source,
-                        level: pl.level,
-                        frame,
-                    }) {
-                        Some(pl.level)
-                    } else {
-                        coarsest(pl.grid)
-                    }
+        for pc in &p.pieces {
+            // A piece whose texture is not yet resident is drawn from its grid's coarsest
+            // volume.
+            let shown = match pc.request {
+                Some(k) if !core.cache.contains_key(&DataKey { frame, ..k }) => {
+                    Some(pc.fallback.level)
                 }
-                None => Some(pl.level),
+                _ => Some(pc.level),
             };
-            stats.levels.push(PlaneLevel { plane: pl.label(), level: pl.level, shown });
+            stats.levels.push(PlaneLevel { plane: pc.label(), level: pc.level, shown });
         }
         log::debug!(
             "frame {frame} rev {} complete {complete}: {} values, {} bytes, decode {:.2} ms, upload {:.2} ms, render {:.2} ms, levels {:?}",
@@ -740,23 +616,18 @@ impl Inner {
             .state
             .slices
             .iter()
-            .map(|s| {
-                let pl =
-                    p.and_then(|p| p.planes.iter().find(|pl| pl.kind == PlaneKind::Slice(s.id)));
-                match pl {
-                    Some(pl) => {
-                        let plane = pl.source.is_some_and(|source| {
-                            core.cache.contains_key(&DataKey {
-                                grid: pl.grid,
-                                source,
-                                level: pl.level,
-                                frame: shown_frame,
-                            })
+            .enumerate()
+            .map(|(n, s)| {
+                let pc = p.and_then(|p| p.pieces.iter().find(|pc| pc.owner == Owner::Slice(n)));
+                match pc {
+                    Some(pc) => {
+                        let plane = pc.request.is_some_and(|k| {
+                            core.cache.contains_key(&DataKey { frame: shown_frame, ..k })
                         });
                         SliceStatus {
                             id: s.id,
-                            shown_level: Some(if plane { pl.level } else { coarse }),
-                            target_level: pl.level,
+                            shown_level: Some(if plane { pc.level } else { coarse }),
+                            target_level: pc.level,
                             source: if plane { SliceSource::Plane } else { SliceSource::Volume },
                             frame: core.presented.map(|q| q.frame),
                         }
@@ -867,13 +738,13 @@ impl Inner {
             }
             let f = state.time.frame;
             let mut core = lock(&self.core);
-            let p = plan(&self.scene, &state, size);
+            let p = plan(&self.scene, &state, size, None);
             let keys = p.keys(f);
             core.pinned = keys.clone();
             self.request(&mut core);
             if keys.iter().all(|k| core.cache.contains_key(k)) {
                 let target = RenderTarget::new(gpu, size);
-                let (_, _, record) = self.draw(&mut core, &state, &p, f, &target);
+                let (_, _, record) = self.draw(&mut core, &state, &p, &target);
                 core.pinned.clear();
                 core.last_record = Some(record);
                 drop(core);
@@ -897,7 +768,13 @@ impl Inner {
                 let meta = ScreenshotMeta {
                     revision: snap.revision,
                     frame: f,
-                    levels: p.planes.iter().map(|pl| (pl.render_id, pl.level)).collect(),
+                    // Per drawn plane (its index in `planes`): its finest piece's level.
+                    levels: (p.planes.iter().enumerate())
+                        .filter_map(|(n, pl)| {
+                            let pieces = p.pieces.iter().filter(|pc| pc.owner == pl.owner);
+                            pieces.map(|pc| pc.level).min().map(|l| (n as u32, l))
+                        })
+                        .collect(),
                     adapter: gpu.info.adapter.clone(),
                 };
                 return Ok((rgba, meta));
@@ -916,21 +793,6 @@ impl Inner {
             self.pool.wait_progress((deadline - now).min(Duration::from_millis(50)));
         }
     }
-}
-
-/// The level (i, j) of a cropped texture's first texel (`[0, 0]` uncropped).
-fn crop_offset(source: Source) -> [u32; 2] {
-    match source {
-        Source::Surface { crop: Some(c) } => [c[0][0], c[1][0]],
-        Source::Plane { axis, crop: Some(c), .. } => {
-            std::array::from_fn(|a| if a == axis.index() { 0 } else { c[a][0] })
-        }
-        _ => [0; 2],
-    }
-}
-
-fn placeholder_companding() -> svs_store::Companding {
-    svs_store::Companding::standard(1.0, 1.0).expect("valid companding")
 }
 
 fn overlay_flags(o: &svs_session::Overlays) -> OverlayFlags {
@@ -1021,9 +883,8 @@ impl Engine {
                 discarded: 0,
                 last_record: None,
                 plan: None,
-                crops: HashMap::new(),
+                crops: CropMemory::new(chunks),
             }),
-            chunks,
             scene,
             gpu,
             renderer,

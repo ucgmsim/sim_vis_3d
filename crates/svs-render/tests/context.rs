@@ -6,8 +6,8 @@ mod common;
 use common::*;
 use glam::DVec3;
 use svs_core::{LineKind, PlaceKind};
+use svs_render::FrameView;
 use svs_render::context::{self as cx, LIFT_KM};
-use svs_render::{DrawClips, ResidentView, ViewInputs};
 use svs_session::{Orientation, SliceLayer, ViewState};
 use svs_store::SceneStore;
 
@@ -38,7 +38,8 @@ fn lists(
     cam: &svs_core::Camera,
     size: [u32; 2],
 ) -> svs_render::ContextDrawLists {
-    fx.renderer.context_draw_lists(&ViewInputs { state, camera: cam, size }, &DrawClips::default())
+    let state = ViewState { camera: cam.clone(), ..state.clone() };
+    fx.renderer.context_draw_lists(&FrameView { state: &state, size, block: None })
 }
 
 /// The labels the overlay would place (egui's fonts, as `overlay::paint_context`).
@@ -109,7 +110,7 @@ fn town_marker_lands_on_its_pixel_with_a_clear_label() {
         let size = [400u32, 400];
         let cam = map_camera(&fx.scene, 0.025, size);
         state.camera = cam.clone();
-        let img = fx.render(&state, &cam, size, &ResidentView::default());
+        let img = fx.render(&state, &cam, size, none);
         save_sample(&format!("context_map_hill{hill}.png"), &img);
         let ctx = context(&fx);
         let wanaka = ctx.places.iter().find(|p| p.rank == 0 && p.kind == PlaceKind::Town).unwrap();

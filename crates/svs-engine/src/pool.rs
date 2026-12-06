@@ -63,7 +63,8 @@ pub(crate) struct Pool {
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
-fn fetch(store: &dyn SceneStore, key: &DataKey) -> Result<TexFrame, StoreError> {
+/// Reads one request from the store (what a worker does; tests use it directly).
+pub fn fetch(store: &dyn SceneStore, key: &DataKey) -> Result<TexFrame, StoreError> {
     let (l, f, g) = (key.level, key.frame as usize, key.grid);
     match key.source {
         Source::Volume => store.read_grid_frame(g, l, f),
