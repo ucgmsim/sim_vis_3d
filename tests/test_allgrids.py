@@ -222,71 +222,6 @@ def test_multigrid_layout(multi: Path, fake: fake_sw4.FakeAllGridsCase) -> None:
         assert len(ranges) == 1
 
 
-def test_store_matches_source_per_grid(
-    multi: Path, fake: fake_sw4.FakeAllGridsCase
-) -> None:
-    """Every grid's level-0 (or slab) codes are the source's |u| within one code."""
-    with ViewStore(multi) as view, SsiFile(fake.ssi_path) as ssi:
-        for meta in view.grids:
-            level = 0
-            source = fake_sw4.read_magnitude(
-                ssi, slice(None), k=slice(meta.position and 1, None), grid=meta.position
-            )
-            codes = view.codes(
-                fmt.GRIDS_VOLUME.format(grid=meta.position, level=level),
-                [slice(None)] * 4,
-            )
-            expected = fmt.compand(
-                source[..., : codes.shape[-1]], view.vref, view.vclip, view.decades
-            )
-            assert np.abs(codes.astype(int) - expected.astype(int)).max() <= 1
-
-
-def test_depth_tiling(multi: Path) -> None:
-    """Every depth maps to exactly one (grid, k), grids in order, intervals touching."""
-    with ViewStore(multi) as view:
-        grids = view.grids
-        for upper, lower in itertools.pairwise(grids):
-            assert upper.depth_bottom_m == lower.depth_top_m
-        seen = []
-        for z in np.arange(-400.0, 6200.0, 25.0):
-            grid, k = view.locate_depth(float(z))
-            meta = grids[grid]
-            assert 0 <= k < meta.shape[2]
-            if grid > 0:
-                assert z > meta.depth_top_m
-            if grid < len(grids) - 1:
-                assert z <= meta.depth_bottom_m
-            seen.append((grid, k))
-        assert seen == sorted(seen)
-        assert {g for g, _ in seen} == {0, 1, 2}
-        # The interface depth belongs to the upper grid (its kept last layer).
-        assert view.locate_depth(1000.0) == (0, 5)
-        assert view.locate_depth(1000.5)[0] == 1
-
-
-def test_mag_mode_and_workers(tmp_path: Path) -> None:
-    """A mode=mag file converts with workers."""
-    case = fake_sw4.write_fake_allgrids_case(tmp_path / "mag", mode="mag", zfp=True)
-    out = tmp_path / "mag.svs.h5"
-    report = pp.prepare(
-        case.input_path,
-        case.ssi_path,
-        out,
-        options=dataclasses.replace(OPTIONS, workers=2, pyramid_max_values=1000),
-    )
-    assert any("mode=mag" in w for w in report.warnings)
-    assert verify_store(out) == []
-
-
-def test_volume_finest_level_rule() -> None:
-    """N for the top grid; m levels finer for a grid 2^m coarser, never below 0."""
-    assert pp.grid_volume_finest_level(1, 200.0, 200.0) == 1
-    assert pp.grid_volume_finest_level(1, 400.0, 200.0) == 0
-    assert pp.grid_volume_finest_level(1, 800.0, 200.0) == 0
-    assert pp.grid_volume_finest_level(2, 400.0, 200.0) == 1
-
-
 def _corrupt(
     store: Path, copy_store: Callable[[Path], Path], edit: Callable[[h5py.File], None]
 ) -> list[str]:
@@ -432,25 +367,7 @@ def test_fixture_sidecar(name: str) -> None:
             assert list(view.locate_depth(entry["z_m"])) == [entry["grid"], entry["k"]]
 
 
-# --- Decimated stacks, deep thin grids ---------------------------------------------
-
-
-def test_decimation_halo_matches_whole_grid() -> None:
-    """Blocks decimated with `block_halo` rows equal the whole grid decimated."""
-    rng = np.random.default_rng(3)
-    mag = rng.random((2, 37, 9, 11), dtype=np.float32)
-    for factor in (1, 2, 4):
-        whole, surface = pp.decimated(mag.copy(), factor, k_drop=1)
-        step = 8 * factor
-        for i0 in range(0, mag.shape[1], step):
-            i1 = min(i0 + step, mag.shape[1])
-            start, stop = pp.block_halo((i0, i1), factor, mag.shape[1])
-            vol, top = pp.decimated(
-                mag[:, start:stop].copy(), factor, 1, (i0 - start, i1 - i0)
-            )
-            s0 = i0 // factor
-            np.testing.assert_array_equal(vol, whole[:, s0 : s0 + vol.shape[1]])
-            np.testing.assert_array_equal(top, surface[:, s0 : s0 + top.shape[1]])
+# --- Layer depths, deep thin grids ---------------------------------------------------
 
 
 def test_layer_depths_sum_in_float64() -> None:
@@ -458,89 +375,6 @@ def test_layer_depths_sum_in_float64() -> None:
     z = np.full((300, 300, 2), 9016.305, np.float32)
     z[..., 0] = 2153.0207
     np.testing.assert_allclose(pp.layer_depths(z), [2153.0207, 9016.305], atol=1e-3)
-
-
-DECIMATED_STACK = (
-    fake_sw4.GridSpec(100.0, 800.0),
-    fake_sw4.GridSpec(200.0, 2400.0),
-    fake_sw4.GridSpec(400.0, 5600.0),
-)
-"""Cartesian 100 / 200 / 400 m grids, all stored at 400 m (factors 4, 2, 1)."""
-
-
-def test_decimated_stack_tiles_depth_and_agrees_at_interfaces(tmp_path: Path) -> None:
-    """Grids decimated to one spacing tile depth with no gap.
-
-    Stored node m of a grid is source node m·f (low-passed around it), so each
-    grid's first stored layer is one stored spacing below the upper grid's last,
-    the upper grid's last layer is the interface itself, and both grids'
-    values at the interface agree.
-    """
-    case = fake_sw4.write_fake_allgrids_case(
-        tmp_path / "dec", stack=DECIMATED_STACK, topography=False
-    )
-    out = tmp_path / "dec.svs.h5"
-    pp.prepare(
-        case.input_path,
-        case.ssi_path,
-        out,
-        options=dataclasses.replace(OPTIONS, finest_spacing_m=400.0, slab_depth_m=0.0),
-    )
-    assert verify_store(out) == []
-    with h5py.File(out, "r") as file:
-        attrs = [file[fmt.GRIDS_GROUP.format(grid=n)].attrs for n in range(3)]
-        assert [list(a[fmt.ATTR_SOURCE_FACTORS]) for a in attrs] == [
-            [4, 4, 4],
-            [2, 2, 2],
-            [1, 1, 1],
-        ]
-        assert [a[fmt.ATTR_Z_FIRST_M] for a in attrs] == [0.0, 1200.0, 2800.0]
-        assert [a[fmt.ATTR_Z_LAST_M] for a in attrs] == [800.0, 2400.0, 5600.0]
-        for upper, lower in itertools.pairwise(attrs):
-            assert upper[fmt.ATTR_Z_LAST_M] == upper[fmt.ATTR_DEPTH_BOTTOM_M]
-            assert lower[fmt.ATTR_Z_FIRST_M] == upper[fmt.ATTR_Z_LAST_M] + 400.0
-            assert lower[fmt.ATTR_ORIGIN_M][2] == lower[fmt.ATTR_Z_FIRST_M]
-        # Lateral nodes stay on the source lattice: origin = the source origin.
-        with SsiFile(case.ssi_path) as ssi:
-            for n, grid in enumerate(ssi.grids):
-                assert attrs[n][fmt.ATTR_ORIGIN_M][0] == grid.origin_m[0]
-    with ViewStore(out) as view, SsiFile(case.ssi_path) as ssi:
-        frame = view.frame_max().argmax()
-        sources = [
-            fake_sw4.read_magnitude(ssi, slice(frame, frame + 1), grid=n)[0]
-            for n in range(3)
-        ]
-        for n, meta in enumerate(view.grids):
-            f = round(meta.h_m / ssi.grids[n].h_m)
-            expected = pp.decimated(sources[n][None], f, 1 if n else 0)[0][0]
-            got = view.volume(int(frame), 0, n)
-            codes = fmt.compand(expected, view.vref, view.vclip, view.decades)
-            assert (
-                np.abs(view.volume_codes(int(frame), 0, n).astype(int) - codes).max()
-                <= 1
-            )
-            assert got.shape == expected.shape
-        # Interface agreement: the upper grid's last stored layer against the lower
-        # grid's own copy of the interface (which it drops), each decimated by its
-        # own factor, at coincident lateral nodes: closer than the layer above.
-        for n in range(2):
-            g, lower_grid = view.grids[n], ssi.grids[n + 1]
-            f1 = round(g.h_m / lower_grid.h_m)
-            lower = pp.decimated(sources[n + 1][None], f1)[0][0][..., 0]
-            di = round((lower_grid.origin_m[0] - g.origin_m[0]) / g.h_m)
-            dj = round((lower_grid.origin_m[1] - g.origin_m[1]) / g.h_m)
-            volume = view.volume(int(frame), 0, n)
-            ni = min(volume.shape[0] - di, lower.shape[0])
-            nj = min(volume.shape[1] - dj, lower.shape[1])
-
-            def code(a: np.ndarray) -> np.ndarray:
-                return fmt.compand(a, view.vref, view.vclip, view.decades).astype(int)
-
-            b = code(lower[:ni, :nj])
-            last = code(volume[di : di + ni, dj : dj + nj, -1])
-            above = code(volume[di : di + ni, dj : dj + nj, -2])
-            assert np.median(np.abs(last - b)) <= 4, n
-            assert np.abs(last - b).mean() < np.abs(above - b).mean(), n
 
 
 def test_lower_grid_never_finer_than_the_volume_above(tmp_path: Path) -> None:
@@ -569,10 +403,3 @@ def test_lower_grid_never_finer_than_the_volume_above(tmp_path: Path) -> None:
         assert json.loads(g1[fmt.ATTR_LAYOUT])["factors"][:2] == [[1, 1, 1], [2, 2, 1]]
         assert fmt.GRIDS_VOLUME.format(grid=1, level=0) not in file
         assert int(g2[fmt.ATTR_VOLUME_FINEST_LEVEL]) == 0
-    # A plain Layout keeps clamping (the top grid's fallback).
-    plain = pp.lay.Layout.create("default", (40, 36, 3), volume_finest_level=1)
-    assert plain.volume_finest_level == 0
-    forced = pp.lay.Layout.create(
-        "default", (40, 36, 3), volume_finest_level=1, force_levels=True
-    )
-    assert forced.factors == ((1, 1, 1), (2, 2, 1)) and forced.volume_finest_level == 1

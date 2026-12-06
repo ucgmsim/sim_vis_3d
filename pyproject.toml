@@ -24,6 +24,7 @@ sim-vis-3d = "sim_vis_3d:main"
 
 [project.optional-dependencies]
 test = [
+    "hypothesis>=6",
     "pytest>=8",
     "pytest-cov>=5",
     "pytest-timeout>=2.3",

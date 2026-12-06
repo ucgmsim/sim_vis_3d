@@ -13,8 +13,24 @@ from typing import Any
 import fake_rupture
 import fake_sw4
 import pytest
+from hypothesis import HealthCheck, settings
 
 from sim_vis_3d.store import prepare as pp
+
+# Reproducible property runs: no example database (nothing written to the
+# tree), derandomized, so every run draws the same examples.
+settings.register_profile(
+    "ci",
+    database=None,
+    derandomize=True,
+    max_examples=100,
+    print_blob=True,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+settings.load_profile("ci")
+
+STORE_PROPERTY = settings(max_examples=15, deadline=None)
+"""Settings of the properties that write a store per example."""
 
 SW4_CASE = Path(__file__).resolve().parents[1] / "sw4_case"
 """The real SW4 test case, read-only."""

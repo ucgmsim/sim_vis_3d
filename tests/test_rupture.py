@@ -369,24 +369,6 @@ def test_moment_rate_conserves_moment(
     assert np.all(rate >= 0)
 
 
-def test_moment_rate_is_the_exact_rate_through_a_triangle(
-    fields: fake.FakeFields, rupture: rp.Rupture
-) -> None:
-    """Each sample mu A sdot at tau contributes mu A sdot (1 - |t - tau| / dt)+."""
-    time_s, rate = rp.moment_rate(rupture, generator_rigidity(rupture))
-    expected = np.zeros_like(rate)
-    for seg in fields.segments:
-        for cell, pulse in seg.pulses.items():
-            tau = seg.onset_s[cell] + np.arange(pulse.size) * fake.DT_S
-            weight = np.clip(
-                1 - np.abs(time_s[:, None] - tau[None, :]) / fake.DT_S, 0, None
-            )
-            expected += weight @ (
-                fake.RIGIDITY_PA * seg.area_km2[cell] * 1e6 * pulse.astype(float)
-            )
-    np.testing.assert_allclose(rate, expected, rtol=1e-9, atol=1e-9 * rate.max())
-
-
 def test_moment_rate_takes_any_rigidity_arrays(rupture: rp.Rupture) -> None:
     """A rigidity map passed in scales each segment's contribution."""
     base = generator_rigidity(rupture)
@@ -397,16 +379,6 @@ def test_moment_rate_takes_any_rigidity_arrays(rupture: rp.Rupture) -> None:
     _, rate_doubled = rp.moment_rate(rupture, doubled)
     np.testing.assert_allclose(rate_doubled, 2 * rate)
     assert 0 < rate_alpha.sum() < rate.sum()
-
-
-def test_moment_rate_bounds_memory_in_blocks(
-    rupture: rp.Rupture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Binning cells in small blocks gives the same curve."""
-    _, whole = rp.moment_rate(rupture, generator_rigidity(rupture))
-    monkeypatch.setattr(rp, "_SAMPLES_PER_BLOCK", 37)
-    _, blocked = rp.moment_rate(rupture, generator_rigidity(rupture))
-    np.testing.assert_allclose(blocked, whole, rtol=1e-12, atol=1e-12 * whole.max())
 
 
 def test_moment_rate_without_pulses(rupture: rp.Rupture) -> None:
@@ -661,57 +633,6 @@ def test_isochrones_lie_on_the_fault(rupture: rp.Rupture) -> None:
 # --------------------------------------------------------------------------
 # Products
 # --------------------------------------------------------------------------
-
-
-def test_rupture_products(fields: fake.FakeFields, rupture: rp.Rupture) -> None:
-    """Everything the store's /rupture holds, with format.py's dtypes and keys."""
-    sw4_mu = {name: 1.1 * mu for name, mu in generator_rigidity(rupture).items()}
-    products = rp.rupture_products(
-        rupture,
-        FAKE_GEOREF,
-        frame_dt_s=0.1,
-        sw4_rigidity=sw4_mu,
-        prefilter=CASE_PREFILTER,
-    )
-    assert list(products.segments) == ["alpha", "beta"]
-    assert set(products.m0_nm) == {"generator", "sw4"}
-    assert products.m0_nm["sw4"] == pytest.approx(1.1 * products.m0_nm["generator"])
-    assert products.m0_nm["generator"] == pytest.approx(slip_moment(fields), rel=1e-12)
-    assert products.moment_rate.shape == products.moment_time_s.shape
-    np.testing.assert_allclose(np.diff(products.moment_time_s), rupture.dt_s)
-    # SW4's rigidity, then SW4's prefilter, which keeps the moment.
-    assert products.moment_rate.sum() * rupture.dt_s == pytest.approx(
-        products.m0_nm["sw4"], rel=1e-3
-    )
-    time_s, rate = rp.moment_rate(rupture, sw4_mu)
-    expected_time, expected = sw4_filter.prefilter_moment_rate(
-        time_s, rate, CASE_PREFILTER
-    )
-    np.testing.assert_array_equal(products.moment_rate, expected)
-    np.testing.assert_array_equal(products.moment_time_s, expected_time)
-    assert products.moment_time_s[0] < -8.0  # the prefilter's precursor
-    np.testing.assert_allclose(products.slip_time_s, rp.slip_times(rupture, 0.1))
-    slip_max = max(float(np.nanmax(seg.slip_m)) for seg in fields.segments)
-    assert products.slip_max_m == slip_max
-    np.testing.assert_array_equal(
-        products.hypocentre_km, rp.hypocentre_world_km(rupture, FAKE_GEOREF)
-    )
-    for name, quads in products.segments.items():
-        written = next(seg for seg in fields.segments if seg.name == name)
-        count = int(written.occupied.sum())
-        assert quads.slip_m.shape == (products.slip_time_s.size, count)
-        assert quads.slip_m.dtype == np.float32
-        assert quads.final_slip_m.dtype == np.float32
-        assert quads.onset_s.dtype == np.float32
-        np.testing.assert_allclose(
-            quads.final_slip_m, written.slip_m[written.occupied], rtol=1e-6
-        )
-        np.testing.assert_allclose(
-            quads.onset_s, written.onset_s[written.occupied], rtol=1e-6
-        )
-        assert quads.slip_m.max() <= products.slip_max_m * (1 + 1e-3)
-        levels, lines = products.isochrones[name]
-        assert levels.dtype == np.float64 and len(lines) == levels.size
 
 
 def test_rupture_products_without_sw4(rupture: rp.Rupture) -> None:

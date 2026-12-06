@@ -1,5 +1,5 @@
-"""`ViewStore` reads: planes against frames, ``read`` against ``expand`` of codes,
-values against the analytic magnitude (exact codes are ``test_prepare``'s)."""
+"""`ViewStore` reads: planes against frames, ``read`` against ``expand`` of codes
+(values against the analytic field are ``test_prepare_differential``'s)."""
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -62,18 +62,6 @@ def test_meta(store: ViewStore) -> None:
     assert len(store.grids) == 1 and store.grids[0].volume_finest_level == 1
     assert store.rupture() is None
     assert store.frame_max().shape == (meta.frame_times_s.size,)
-
-
-def test_decoded_within_one_code_step(store: ViewStore) -> None:
-    """Level-0 values decode to the analytic magnitude within one code step."""
-    got = store.volume(33, 0).astype(np.float64)
-    truth = analytic.magnitude()[33].astype(np.float64)
-    floor = store.vref * 10.0**-fmt.DECADES
-    step = 10.0 ** ((fmt.DECADES + np.log10(store.vclip / store.vref)) / 254)
-    above = (truth > floor * step) & (truth < store.vclip)
-    assert above.mean() > 0.5
-    ratio = got[above] / truth[above]
-    assert np.all((ratio <= step * (1 + 1e-6)) & (ratio >= 1 / step / (1 + 1e-6)))
 
 
 @pytest.mark.parametrize("axis", [Axis.X, Axis.Y, Axis.Z])

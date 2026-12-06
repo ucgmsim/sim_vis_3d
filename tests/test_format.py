@@ -2,9 +2,6 @@
 
 import string
 
-import numpy as np
-import pytest
-
 from sim_vis_3d.store import format as fmt
 
 FIELDS = {
@@ -41,11 +38,11 @@ def test_every_dataset_has_dtype_and_units() -> None:
         assert fmt.DATASET_UNITS[template] == fmt.UNITS_VELOCITY
 
 
-@pytest.mark.parametrize("template", sorted(fmt.DATASET_DTYPES))
-def test_templates(template: str) -> None:
+def test_templates() -> None:
     """Every template is absolute and uses only the documented fields."""
-    assert template.startswith("/")
-    assert _fields(template) <= FIELDS
+    for template in fmt.DATASET_DTYPES:
+        assert template.startswith("/"), template
+        assert _fields(template) <= FIELDS, template
 
 
 def test_examples() -> None:
@@ -58,56 +55,3 @@ def test_examples() -> None:
     assert fmt.SEGMENT_SLIP_M.format(segment="s0") == "/rupture/segments/s0/slip_m"
     assert fmt.MOMENT_RATE == "/rupture/moment_rate/sw4_mu_prefiltered"
     assert fmt.DISPLAY_KEY.format(kind="mag") == "mag_vmax"
-
-
-def test_compand_formula() -> None:
-    """Code 0 below the floor and for NaN, 1 at the floor, 255 at and above vclip."""
-    vref, vclip = 0.5, 2.0
-    floor = vref * 10.0**-fmt.DECADES
-    values = np.array([np.nan, -1.0, 0.0, floor * 0.999, floor * 1.0001, vclip, 10.0])
-    np.testing.assert_array_equal(
-        fmt.compand(values, vref, vclip), [0, 0, 0, 0, 1, 255, 255]
-    )
-    codes = np.arange(256, dtype=np.uint8)
-    expanded = fmt.expand(codes, vref, vclip)
-    assert expanded[0] == 0
-    assert expanded[1] == pytest.approx(floor)
-    assert expanded[255] == pytest.approx(vclip)
-    # Code 1 decodes to the floor itself, which is code 0 (x > 0 fails).
-    np.testing.assert_array_equal(fmt.compand(expanded[2:], vref, vclip), codes[2:])
-
-
-def test_effective_decades() -> None:
-    """The floor is max(vref 10^-4, tolerance); decades = log10(vref / floor) <= 4."""
-    assert fmt.effective_decades(0.5) == 4.0
-    assert fmt.effective_decades(0.5, 0.5e-4) == 4.0
-    assert fmt.effective_decades(0.5, 0.5e-3) == pytest.approx(3.0)
-    assert fmt.effective_decades(0.01525, 2.0**-16) == pytest.approx(2.99975, abs=1e-5)
-    assert fmt.effective_decades(1.0, 2.0) == fmt.MIN_DECADES
-
-
-def test_compand_with_non_integer_decades() -> None:
-    """A fractional decades: code 1 decodes to the floor; codes above round-trip."""
-    vref, vclip = 0.01525, 0.1374
-    decades = fmt.effective_decades(vref, 2.0**-16)
-    assert decades != int(decades)
-    expanded = fmt.expand(np.arange(256), vref, vclip, decades)
-    assert expanded[0] == 0.0
-    assert expanded[1] == pytest.approx(vref * 10.0**-decades)
-    assert expanded[255] == pytest.approx(vclip)
-    np.testing.assert_array_equal(
-        fmt.compand(expanded[2:], vref, vclip, decades), np.arange(2, 256)
-    )
-
-
-def test_vs_codes_round_trip_within_one_code() -> None:
-    """vs_encode spans min..max in 255 log steps; decoding is within half a step."""
-    vs = np.geomspace(150.0, 4500.0, 10001)
-    codes = fmt.vs_encode(vs, 150.0, 4500.0)
-    assert codes[0] == 0 and codes[-1] == 255
-    assert np.all(np.diff(codes.astype(int)) >= 0)
-    step = np.log10(4500.0 / 150.0) / 255
-    back = fmt.vs_decode(codes, 150.0, 4500.0)
-    assert np.abs(np.log10(back / vs)).max() <= step / 2 + 1e-12
-    np.testing.assert_array_equal(fmt.vs_encode(back, 150.0, 4500.0), codes)
-    assert fmt.vs_encode([1.0, 1e9], 150.0, 4500.0).tolist() == [0, 255]

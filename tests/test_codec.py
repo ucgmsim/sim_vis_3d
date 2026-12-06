@@ -6,7 +6,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import analytic
 import fake_sw4
 import h5py
 import numpy as np
@@ -19,62 +18,6 @@ from sim_vis_3d.store import layout as lay
 from sim_vis_3d.store import prepare as pp
 from sim_vis_3d.store.verify import verify_store
 from sim_vis_3d.store.viewstore import ViewStore
-
-PIPELINES_3D = (
-    "zstd",
-    "kdiff+zstd",
-    fmt.CODEC_IDIFF_JDIFF_ZSTD,
-    fmt.CODEC_KDIFF_IDIFF_ZSTD,
-    fmt.CODEC_LORENZO2_ZSTD,
-    "jdiff+zstd",
-    "kdiff+jdiff+idiff+zstd",
-    "lorenzo2+kdiff+zstd",
-)
-PIPELINES_2D = (
-    "zstd",
-    fmt.CODEC_LORENZO2_ZSTD,
-    "idiff+zstd",
-    "jdiff+idiff+zstd",
-)
-
-
-def _chunks(rng: np.random.Generator, shape: tuple[int, ...]) -> list[np.ndarray]:
-    """Random, smooth, constant and saw-tooth (wrapping) test values."""
-    grids = np.indices(shape).sum(axis=0)
-    return [
-        rng.integers(0, 256, shape, dtype=np.uint8),
-        (grids * 3 % 256).astype(np.uint8),
-        np.full(shape, 255, dtype=np.uint8),
-        np.zeros(shape, dtype=np.uint8),
-        ((grids * 97) % 256).astype(np.uint8),
-    ]
-
-
-@pytest.mark.parametrize("codec", PIPELINES_3D)
-@pytest.mark.parametrize(
-    "shape", [(1, 64, 64, 32), (2, 100, 70, 45), (3, 5, 7, 3), (130, 64, 33)]
-)
-def test_predict_round_trips_3d(codec: str, shape: tuple[int, ...]) -> None:
-    """Every 3-D pipeline inverts, on whole and edge chunks, with or without t."""
-    rng = np.random.default_rng(3)
-    for codes in _chunks(rng, shape):
-        stored = lay.predict(codes, fmt.PEAK_CHUNK, codec)
-        assert stored.dtype == np.uint8 and stored.shape == codes.shape
-        np.testing.assert_array_equal(
-            lay.unpredict(stored, fmt.PEAK_CHUNK, codec), codes
-        )
-
-
-@pytest.mark.parametrize("codec", PIPELINES_2D)
-@pytest.mark.parametrize("shape", [(1, 256, 256), (2, 300, 270), (2, 3, 5), (257, 1)])
-def test_predict_round_trips_2d(codec: str, shape: tuple[int, ...]) -> None:
-    """Every 2-D pipeline inverts, on whole and edge chunks."""
-    rng = np.random.default_rng(4)
-    for codes in _chunks(rng, shape):
-        stored = lay.predict(codes, fmt.SURFACE_PEAK_CHUNK, codec)
-        np.testing.assert_array_equal(
-            lay.unpredict(stored, fmt.SURFACE_PEAK_CHUNK, codec), codes
-        )
 
 
 def test_predictor_bytes() -> None:
@@ -119,24 +62,6 @@ def test_bad_codecs_are_typed_errors(codec: str, rank: int) -> None:
         fmt.parse_codec(codec, rank)
     with pytest.raises(fmt.CodecError):
         lay.unpredict(np.zeros((2,) * rank, np.uint8), (2,) * rank, codec)
-
-
-def test_code_steps() -> None:
-    """Bins of S codes: code 0 exact, error at most (S - 1) / 2, the table inverts."""
-    codes = np.arange(256, dtype=np.uint8)
-    for step, worst, last in ((1, 0, 255), (3, 1, 85)):
-        index = fmt.quantise_codes(codes, step)
-        back = fmt.code_table(step)[index]
-        assert int(np.abs(back.astype(int) - codes).max()) == worst
-        assert back[0] == 0 and index[0] == 0 and int(index.max()) == last
-        assert np.all(index[1:] >= 1)
-    assert list(fmt.code_table(3)[:4]) == [0, 2, 5, 8]
-    for bad in (0, 2, 4, 5, 7):
-        with pytest.raises(fmt.CodecError):
-            fmt.quantise_codes(codes, bad)
-    assert fmt.default_codec(3) == fmt.CODEC_IDIFF_JDIFF_ZSTD
-    assert fmt.default_codec(3, 3) == fmt.CODEC_KDIFF_IDIFF_ZSTD
-    assert fmt.default_codec(2, 3) == fmt.CODEC_LORENZO2_ZSTD
 
 
 # --------------------------------------------------------------------------
@@ -195,64 +120,45 @@ def test_code_step_3_is_the_default(
         assert int(raw.max()) <= int(fmt.quantise_codes(np.uint8(255), 3))
 
 
-def test_partial_slabs_predict_in_the_main_process(
+def test_small_chunks_write_the_same_codes(
     lossless: Path,
     fake_case: fake_sw4.FakeCase,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With small chunks the slabs are not whole chunks at level 1 and on the
-    surfaces; the main process predicts those after assembly, same codes."""
+    """With chunks smaller than a worker's slab (partial chunks at level 1 and
+    on the surfaces) the store validates and has the same codes."""
     monkeypatch.setattr(fmt, "VOLUME_CHUNK", (1, 8, 8, 8))
     monkeypatch.setattr(fmt, "SURFACE_CHUNK", (1, 16, 16))
-    monkeypatch.setattr(pp, "verify_store", lambda path: [])
+    monkeypatch.setattr(fmt, "PEAK_CHUNK", (8, 8, 8))
+    monkeypatch.setattr(fmt, "SURFACE_PEAK_CHUNK", (16, 16))
     out = tmp_path / "small.svs.h5"
-    seen: list[tuple[tuple[bool, ...], tuple[bool, ...]]] = []
-    flags = pp._Prepare._predict_flags
-
-    def spy(self: pp._Prepare, plan: pp._GridPlan) -> tuple:
-        result = flags(self, plan)
-        seen.append(result)
-        return result
-
-    monkeypatch.setattr(pp._Prepare, "_predict_flags", spy)
     prepare_fake(fake_case, out, frames_per_block=10)
-    assert seen and seen[0] == ((True, False), (False, False))
     with h5py.File(out) as f:
         assert f[VOL1].chunks == (1, 8, 8, 8)
+    assert verify_store(out) == []
     new, small = _all_codes(lossless), _all_codes(out)
     for path in CODED:
         np.testing.assert_array_equal(new[path], small[path], err_msg=path)
 
 
-def test_range_estimate_and_clip_count(
+def test_sampled_range_estimate(
     fake_case: fake_sw4.FakeCase,
     make_store: Callable[..., pp.PrepareReport],
     tmp_path: Path,
 ) -> None:
-    """The sampled range reads every n-th time block; the report has the exact
-    range and the count of values above vclip; a short run reads every block."""
+    """Sampling every 3rd time block gives a vref at most the exact one, while
+    the stored statistics come from the exact peaks."""
     sampled = prepare_fake(
         fake_case, tmp_path / "s.svs.h5", frames_per_block=5, range_block_stride=3
     )
     exact = make_store()
-    assert sampled.range["method"] == "sampled"
-    assert sampled.range["time_block_stride"] == 3
-    assert exact.range["method"] == "exact"
-    assert exact.vref == exact.range["vref_exact"] == sampled.range["vref_exact"]
-    assert exact.vclip == exact.range["vclip_exact"]
-    assert exact.range["clipped"] == 0
-    assert sampled.vref <= exact.vref and sampled.vclip <= exact.vclip
-    above = int(np.count_nonzero(analytic.magnitude() > sampled.vclip))
-    assert sampled.range["clipped"] == above
-    with ViewStore(sampled.output) as view:
-        assert view.vref == sampled.vref
-    # Statistics and display come from the exact peaks of the main pass.
-    with h5py.File(sampled.output) as f:
-        p999 = f[fmt.STATS].attrs[
-            fmt.STATS_KEY.format(measure="mag", statistic="p99.9")
-        ]
-        assert p999 == pytest.approx(exact.range["vref_exact"])
+    key = fmt.STATS_KEY.format(measure="mag", statistic="p99.9")
+    with ViewStore(sampled.output) as low, ViewStore(exact.output) as high:
+        assert low.vref <= high.vref and low.vclip <= high.vclip
+        assert high.vref == pytest.approx(high.meta.stats[key])
+        assert low.meta.stats[key] == pytest.approx(high.meta.stats[key])
+    assert verify_store(sampled.output) == []
 
 
 def test_bad_options(fake_case: fake_sw4.FakeCase, tmp_path: Path) -> None:

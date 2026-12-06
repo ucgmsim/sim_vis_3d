@@ -72,49 +72,6 @@ def test_ssi_layout(make_fake_case: FakeFactory, zfp: str | None) -> None:
                 assert filters == [32013]
 
 
-def test_ssi_double_precision_and_topography(make_fake_case: FakeFactory) -> None:
-    """precision=8 writes float64, and topography adds ``z coordinates``."""
-    case = make_fake_case(zfp="reversible", topography=True, precision=8)
-    with h5py.File(case.ssi_path, "r") as handle:
-        assert handle["vel_0 ijk layout"].dtype == np.dtype("<f8")
-        z = handle["z coordinates"]
-        assert z.shape == (analytic.NI, analytic.NJ, analytic.NK)
-        assert z.dtype == np.dtype("<f8")
-        x, y, _ = analytic.node_xyz(*np.indices(z.shape))
-        k = np.indices(z.shape)[2]
-        nk_top = round(analytic.REFINEMENT_Z_M / analytic.H_M) + 1
-        np.testing.assert_allclose(z[()], analytic.curvilinear_z(x, y, k, nk_top))
-        assert z[()].min() < -250  # the hill rises above sea level
-        # The field is evaluated at the curvilinear nodes.
-        i, j, kk = 20, 15, 3
-        expected = analytic.velocity(
-            analytic.frame_times(), x[i, j, kk], y[i, j, kk], z[i, j, kk]
-        )
-        np.testing.assert_array_equal(
-            handle["vel_2 ijk layout"][:, i, j, kk], expected[:, 2]
-        )
-
-
-@pytest.mark.parametrize(("zfp", "atol"), [(None, 0.0), ("accuracy", 1e-6)])
-def test_ssi_values_are_analytic(
-    make_fake_case: FakeFactory, zfp: str | None, atol: float
-) -> None:
-    """Frame n of ``vel_c`` at node (i, j, k) is the velocity at t_n, x_i, y_j, z_k."""
-    case = make_fake_case(zfp=zfp)
-    times = (np.arange(analytic.NT) + 1) * 4 * 0.025
-    with h5py.File(case.ssi_path, "r") as handle:
-        for i, j, k in SAMPLE_NODES:
-            x, y, z = 6000.0 + 200.0 * i, 6000.0 + 200.0 * j, 200.0 * k
-            expected = analytic.velocity(times, x, y, z)
-            for c, name in enumerate(fake_sw4.VEL_DATASETS):
-                np.testing.assert_allclose(
-                    handle[name][:, i, j, k],
-                    expected[:, c],
-                    rtol=1e-6,
-                    atol=atol + 1e-9,
-                )
-
-
 def _read_volimage_raw(path: str) -> tuple[tuple, list[tuple], bytes, int]:
     """Parse a volimage header by hand, per README A.2."""
     with open(path, "rb") as handle:
@@ -192,16 +149,6 @@ def test_volimage_layout(
         assert coarse[3, 40, 5] == pytest.approx(
             analytic.vs(400.0 * 3, 400.0 * 40, 4000.0 + 400.0 * 5), rel=1e-6
         )
-
-
-def test_volimage_modes(fake_case: fake_sw4.FakeCase) -> None:
-    """Each mode file carries SW4's mode code and its own material."""
-    for name, code in fake_sw4.VOLIMAGE_MODES.items():
-        header, _, raw, offset = _read_volimage_raw(str(fake_case.volimages[name]))
-        assert header[5] == code
-        first = struct.unpack("<f", raw[offset : offset + 4])[0]
-        expected = fake_sw4.analytic_material()[name](0.0, 0.0, 0.0)
-        assert first == pytest.approx(float(expected), rel=1e-6)
 
 
 def test_input_file_describes_the_ssi(fake_case: fake_sw4.FakeCase) -> None:

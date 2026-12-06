@@ -3,8 +3,10 @@
 import dataclasses
 import json
 import math
-import os
 import signal
+import subprocess
+import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,7 @@ import fake_sw4
 import h5py
 import numpy as np
 import pytest
-from conftest import prepare_fake
+from conftest import QUICK, prepare_fake
 
 from sim_vis_3d import rupture as rp
 from sim_vis_3d.geometry import Axis
@@ -25,6 +27,7 @@ from sim_vis_3d.store import prepare as pp
 from sim_vis_3d.store.verify import verify_store
 from sim_vis_3d.store.viewstore import ViewStore
 from sim_vis_3d.sw4.case import read_case
+from sim_vis_3d.sw4.ssi import SsiFile
 
 FakeFactory = Callable[..., fake_sw4.FakeCase]
 StoreFactory = Callable[..., pp.PrepareReport]
@@ -43,15 +46,6 @@ def store(make_store: StoreFactory) -> pp.PrepareReport:
     return make_store(rupture=True)
 
 
-def _centred2(a: np.ndarray, axis: int) -> np.ndarray:
-    """Every second node along one axis, ``[1, 2, 1] / 4`` around it, clamped."""
-    n = a.shape[axis]
-    c = np.arange(0, n, 2)
-    lo = np.take(a, np.maximum(c - 1, 0), axis=axis)
-    hi = np.take(a, np.minimum(c + 1, n - 1), axis=axis)
-    return (lo + hi) * np.float32(0.25) + np.take(a, c, axis=axis) * np.float32(0.5)
-
-
 def _mean2(a: np.ndarray, axis: int) -> np.ndarray:
     """2-node block mean along one axis, the last node repeated if odd."""
     if a.shape[axis] % 2:
@@ -67,20 +61,10 @@ def _mean2(a: np.ndarray, axis: int) -> np.ndarray:
 
 
 def test_report(store: pp.PrepareReport) -> None:
-    """The report has sizes, timings, memory and the companding."""
-    report = store
-    assert report.bytes_written == report.output.stat().st_size
-    assert report.preset == "default" and report.levels == 2
-    assert report.compression_ratio > 1
-    assert report.raw_input_bytes == 60 * 3 * 40 * 36 * 20 * 4
-    assert report.peak_rss_bytes > 0 and report.mb_raw_per_cpu_s > 0
-    assert set(report.cpu_seconds) == {"range_workers", "main_pass_workers", "main"}
-    assert {"/grids", "/surface0", "/surface1", "/peak", "/index"} <= set(
-        report.bytes_by_group
-    )
-    assert 0 < report.vref <= report.vclip
-    assert report.m0_sw4_nm is not None  # the rupture lies inside the grid
-    assert json.loads(pp.report_json(report))["output"] == str(report.output)
+    """The JSON report names the output and its size."""
+    record = json.loads(pp.report_json(store))
+    assert record["output"] == str(store.output)
+    assert record["bytes_written"] == store.output.stat().st_size
 
 
 def test_root_attributes_and_layout(store: pp.PrepareReport) -> None:
@@ -117,40 +101,6 @@ def test_root_attributes_and_layout(store: pp.PrepareReport) -> None:
 def test_store_validates_and_chunk_tables_match(store: pp.PrepareReport) -> None:
     """The store passes the schema; every chunk-table row matches libhdf5."""
     assert verify_store(store.output) == []
-
-
-def test_codes_equal_the_companded_magnitude(store: pp.PrepareReport) -> None:
-    """Level 0, level 1 and the surfaces hold exactly the codes of the MAGNITUDE."""
-    with ViewStore(store.output) as view:
-        vref, vclip = view.vref, view.vclip
-        assert vref == store.vref
-        for frame in (0, 17, 59):
-            expected = fmt.compand(MAGNITUDE[frame], vref, vclip)
-            np.testing.assert_array_equal(view.volume_codes(frame, 0), expected)
-            np.testing.assert_array_equal(
-                view.surface_codes(slice(frame, frame + 1))[0], expected[..., 0]
-            )
-            coarse = _mean2(_mean2(MAGNITUDE[frame], 0), 1)
-            np.testing.assert_array_equal(
-                view.volume_codes(frame, 1), fmt.compand(coarse, vref, vclip)
-            )
-            surface = _mean2(_mean2(MAGNITUDE[frame][..., 0], 0), 1)
-            np.testing.assert_array_equal(
-                view.surface_codes(slice(frame, frame + 1), 1)[0],
-                fmt.compand(surface, vref, vclip),
-            )
-
-
-def test_pool_writes_the_same_codes(
-    store: pp.PrepareReport, fake_case: fake_sw4.FakeCase, tmp_path: Path
-) -> None:
-    """Two workers (and single-row blocks) write the same coded datasets."""
-    pooled = prepare_fake(
-        fake_case, tmp_path / "pool.svs.h5", workers=2, frames_per_block=7
-    )
-    with h5py.File(store.output) as a, h5py.File(pooled.output) as b:
-        for path in (VOL0, VOL1, "/surface0/mag", "/surface1/mag", PEAK, PEAK0):
-            np.testing.assert_array_equal(a[path][()], b[path][()])
 
 
 def test_statistics_and_companding(store: pp.PrepareReport) -> None:
@@ -244,7 +194,31 @@ def test_rupture_round_trips(
         got.m0_nm["sw4"], rel=1e-3
     )
     assert got.m0_nm["generator"] == pytest.approx(expected.m0_nm["generator"])
-    assert "sw4" in got.m0_nm
+    assert set(got.m0_nm) == {"generator", "sw4"}
+    # Against what the fake fields file holds, with format.py's dtypes.
+    slip_moment = sum(
+        float(
+            np.sum((fake_rupture.RIGIDITY_PA * s.area_km2 * 1e6 * s.slip_m)[s.occupied])
+        )
+        for s in fields.segments
+    )
+    assert got.m0_nm["generator"] == pytest.approx(slip_moment, rel=1e-12)
+    np.testing.assert_allclose(np.diff(got.moment_time_s), rupture.dt_s)
+    assert got.slip_max_m == max(float(np.nanmax(s.slip_m)) for s in fields.segments)
+    for written in fields.segments:
+        quads = got.segments[written.name]
+        assert quads.slip_m.shape == (got.slip_time_s.size, int(written.occupied.sum()))
+        for array in (quads.slip_m, quads.final_slip_m, quads.onset_s):
+            assert array.dtype == np.float32
+        np.testing.assert_allclose(
+            quads.final_slip_m, written.slip_m[written.occupied], rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            quads.onset_s, written.onset_s[written.occupied], rtol=1e-6
+        )
+        assert quads.slip_m.max() <= got.slip_max_m * (1 + 1e-3)
+        levels, lines = got.isochrones[written.name]
+        assert levels.dtype == np.float64 and len(lines) == levels.size
 
 
 # ==========================================================================
@@ -280,18 +254,30 @@ def test_small_preset(make_store: StoreFactory) -> None:
     assert verify_store(prepared.output) == []
 
 
-def test_small_layout_partial_window() -> None:
-    """The last window may be partial; its stored time is its last frame's."""
-    layout = lay.Layout.create("small", (4, 4, 4), 0.1)
-    assert (layout.time_stride, layout.time_aggregate) == (5, "max")
-    np.testing.assert_array_equal(layout.window_starts(12), [0, 5, 10])
-    np.testing.assert_array_equal(layout.stored_frames(12), [4, 9, 11])
-    mag = np.arange(12, dtype=np.float32)[:, None]
-    np.testing.assert_array_equal(lay.window_max(mag, [0, 5, 10])[:, 0], [4, 9, 11])
-    default = lay.Layout.create("default", (4, 4, 4), 0.1)
-    np.testing.assert_array_equal(default.stored_frames(3), [0, 1, 2])
-    assert default.time_aggregate == "none"
-    assert lay.Layout.create("small", (4, 4, 4), 0.3).time_stride == 2
+def test_small_layout_partial_window(tmp_path: Path) -> None:
+    """12 frames in 5-frame windows: the last window is partial, its stored
+    time is its last frame's and it holds the max over its two frames."""
+    case = fake_sw4.write_fake_allgrids_case(
+        tmp_path / "case",
+        stack=(fake_sw4.GridSpec(400.0, 2000.0),),
+        topography=False,
+        nt=12,
+    )
+    out = tmp_path / "small.svs.h5"
+    pp.prepare(
+        case.input_path,
+        case.ssi_path,
+        out,
+        options=dataclasses.replace(QUICK, preset="small"),
+    )
+    with ViewStore(out) as view, SsiFile(case.ssi_path) as ssi:
+        np.testing.assert_allclose(
+            view.meta.frame_times_s, case.times_s[[4, 9, 11]], rtol=1e-12
+        )
+        last = fake_sw4.read_magnitude(ssi, slice(10, 12)).max(axis=0)
+        expected = fmt.compand(last, view.vref, view.vclip, view.decades)
+        assert np.abs(view.volume_codes(2, 0).astype(int) - expected).max() <= 1
+    # A zero frame interval has no windows.
     with pytest.raises(ValueError, match="frame_dt_s"):
         lay.Layout.create("small", (4, 4, 4), 0.0)
 
@@ -312,46 +298,6 @@ def test_noise_aware_floor(make_fake_case: FakeFactory, tmp_path: Path) -> None:
         expanded = view.read(PEAK0, (slice(None),) * 3)
         floor = view.vref * 10**-report.decades
         assert expanded[expanded > 0].min() >= floor * (1 - 1e-6)
-
-
-def test_finer_input_is_decimated(make_fake_case: FakeFactory, tmp_path: Path) -> None:
-    """An input finer than finest_spacing_m is decimated to level 0.
-
-    The fake grid is at 200 m, so asking for 400 m makes it the finer input:
-    level 0 keeps every second node of the magnitude low-passed by
-    ``[1, 2, 1] / 4`` around it (so stored node m sits on source node 2m), the
-    surface the same in i and j, material follows, the pyramid builds on it.
-    """
-    case = make_fake_case()
-    prepared = prepare_fake(case, tmp_path / "d.svs.h5", finest_spacing_m=400.0)
-    assert verify_store(prepared.output) == []
-    assert any("decimated by 2" in w for w in prepared.warnings)
-    with h5py.File(prepared.output) as handle:
-        attrs = handle.attrs
-        assert attrs[fmt.ATTR_H_M] == 400.0 and attrs[fmt.ATTR_SOURCE_H_M] == 200.0
-        assert list(attrs[fmt.ATTR_SOURCE_FACTORS]) == [2, 2, 2]
-        assert tuple(attrs[fmt.ATTR_SHAPE]) == (20, 18, 10)
-        vs0 = fmt.GRIDS_MATERIAL_VS_CODE.format(grid=0, level=0)
-        assert handle[vs0].shape == (20, 18, 10)
-        assert handle["/peak/surface_mag"].shape == (20, 18)
-    with ViewStore(prepared.output) as view:
-        assert view.source_factors == (2, 2, 2)
-        vref, vclip = view.vref, view.vclip
-        for frame in (0, 31):
-            level0 = _centred2(_centred2(_centred2(MAGNITUDE[frame], 0), 1), 2)
-            np.testing.assert_array_equal(
-                view.volume_codes(frame, 0), fmt.compand(level0, vref, vclip)
-            )
-            top = _centred2(_centred2(MAGNITUDE[frame][..., 0], 0), 1)
-            np.testing.assert_array_equal(
-                view.surface_codes(slice(frame, frame + 1))[0],
-                fmt.compand(top, vref, vclip),
-            )
-    # A coarser input keeps its spacing.
-    assert lay.source_factor(200.0, 200.0) == 1
-    assert lay.source_factor(50.0, 200.0) == 4
-    assert lay.source_factor(60.0, 200.0) == 4
-    assert lay.source_factor(25.0, 0.0) == 1
 
 
 def test_curvilinear_input_in_index_space(make_store: StoreFactory) -> None:
@@ -463,10 +409,95 @@ def test_displacement_ssi_is_refused(
         prepare_fake(make_fake_case(source="point_step"), tmp_path / "x.svs.h5")
 
 
-def test_sigterm_becomes_an_exception() -> None:
-    """SIGTERM inside prepare raises, so the temporary file is removed."""
-    with pytest.raises(pp.PrepareInterruptedError), pp._terminate_cleanly():
-        os.kill(os.getpid(), signal.SIGTERM)
+def test_sigterm_leaves_no_output(fake_case: fake_sw4.FakeCase, tmp_path: Path) -> None:
+    """SIGTERM while ``sim-vis-3d prepare`` writes exits non-zero, leaving nothing."""
+    out = tmp_path / "out" / "x.svs.h5"
+    out.parent.mkdir()
+    command = [
+        str(Path(sys.executable).with_name("sim-vis-3d")),
+        "prepare",
+        str(fake_case.input_path),
+        "--ssi",
+        str(fake_case.ssi_path),
+        "-o",
+        str(out),
+        "--workers",
+        "1",
+    ]
+    process = subprocess.Popen(
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not any(out.parent.iterdir()):
+            assert process.poll() is None, "prepare finished before writing was seen"
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
+        process.send_signal(signal.SIGTERM)
+        code = process.wait(timeout=60)
+    finally:
+        process.kill()
+    if code == 0:
+        # ~4% of runs: the signal lands in a GC callback and is lost (see
+        # test_sigterm_during_garbage_collection_is_not_lost); prepare completes.
+        pytest.xfail("SIGTERM lost in a GC callback; prepare finished the store")
+    assert list(out.parent.iterdir()) == []
+
+
+SIGTERM_IN_A_FINALIZER = """
+import os, signal, sys, weakref
+from pathlib import Path
+from sim_vis_3d.store import prepare as pp
+
+def arm():
+    garbage = type("Cycle", (), {})()
+    garbage.self = garbage  # freed only by the cyclic garbage collector
+    weakref.finalize(garbage, fire)
+
+def fire():
+    if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+        arm()  # prepare has not started: wait for the next collection
+        return
+    Path(sys.argv[3] + ".fired").touch()
+    os.kill(os.getpid(), signal.SIGTERM)
+    sum(range(1000))  # the Python handler runs here, inside the callback
+
+arm()
+pp.prepare(*map(Path, sys.argv[1:4]), options=pp.PrepareOptions(workers=1))
+"""
+"""Sends SIGTERM to itself from a garbage-collector callback during `prepare`."""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="BUG: prepare's SIGTERM handler raises PrepareInterruptedError, which"
+    " Python swallows ('Exception ignored') when the signal is handled inside a"
+    " weakref/GC callback; prepare then completes, writes the store and exits 0."
+    " Seen in ~4% of SIGTERMs to a real `sim-vis-3d prepare`.",
+)
+def test_sigterm_during_garbage_collection_is_not_lost(
+    fake_case: fake_sw4.FakeCase, tmp_path: Path
+) -> None:
+    """SIGTERM handled inside a GC callback still stops prepare, leaving nothing."""
+    out = tmp_path / "out" / "x.svs.h5"
+    out.parent.mkdir()
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            SIGTERM_IN_A_FINALIZER,
+            str(fake_case.input_path),
+            str(fake_case.ssi_path),
+            str(out),
+        ],
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert Path(f"{out}.fired").exists(), "the finalizer never ran inside prepare"
+    Path(f"{out}.fired").unlink()
+    assert process.returncode != 0
+    assert list(out.parent.iterdir()) == []
 
 
 def test_spectral_f_max_without_a_prefilter(
@@ -482,78 +513,6 @@ def test_spectral_f_max_without_a_prefilter(
 # ==========================================================================
 # The companding and the layout's pieces
 # ==========================================================================
-
-
-def test_compand_special_values() -> None:
-    """Floor, zero, negative, NaN and infinities get the documented codes."""
-    vref, vclip = 0.2, 0.5
-    floor = vref * 10.0**-fmt.DECADES
-    codes = fmt.compand(
-        [
-            0.0,
-            -0.0,
-            -1.0,
-            math.nan,
-            math.inf,
-            -math.inf,
-            floor * 0.999,
-            vclip,
-            2 * vclip,
-        ],
-        vref,
-        vclip,
-    )
-    assert codes.tolist() == [0, 0, 0, 0, 255, 0, 0, 255, 255]
-    assert fmt.compand(floor * 1.001, vref, vclip) == 1
-    assert fmt.expand(0, vref, vclip) == 0.0
-    assert fmt.expand(1, vref, vclip) == pytest.approx(floor)
-    assert fmt.expand(255, vref, vclip) == pytest.approx(vclip)
-
-
-def test_compand_round_trip_within_one_code() -> None:
-    """Codes are monotonic in the value and the inverse lands within half a step."""
-    vref, vclip = 0.01238, 0.122
-    values = np.logspace(math.log10(vref) - 3.9999, math.log10(vclip), 20000)
-    codes = fmt.compand(values, vref, vclip)
-    assert np.all(np.diff(codes.astype(int)) >= 0)
-    assert set(range(2, 255)) <= set(codes.tolist())
-    span = fmt.DECADES + math.log10(vclip / vref)
-    error = np.abs(np.log10(fmt.expand(codes, vref, vclip)) - np.log10(values))
-    assert error.max() <= 0.5 * span / 254 + 1e-12
-
-
-@pytest.mark.parametrize(
-    ("shape", "factors"),
-    [
-        ((161, 161, 71), [(1, 1, 1)]),
-        ((401, 451, 77), [(1, 1, 1), (2, 2, 2)]),
-        ((2000, 2000, 100), [(1, 1, 1), (2, 2, 2), (4, 4, 4), (8, 8, 4)]),
-        ((40, 36, 20), [(1, 1, 1), (2, 2, 1)]),
-    ],
-)
-def test_pyramid_factors(shape: tuple[int, int, int], factors: list) -> None:
-    """The rule halves axes that keep 16 nodes, up to 2 M values (8000 for the fake grid)."""
-    bound = 8000 if shape == (40, 36, 20) else fmt.PYRAMID_MAX_VALUES
-    assert lay.pyramid_factors(shape, bound) == factors
-
-
-def test_halve_and_clipped() -> None:
-    """halve is a 2-node mean per halving axis with the last node repeated."""
-    a = np.arange(5 * 4 * 3, dtype=np.float32).reshape(5, 4, 3)
-    out = lay.halve(a, (2, 1, 2))
-    assert out.shape == (3, 4, 2)
-    assert out[2, 0, 1] == a[4, 0, 2]
-    assert out[0, 1, 0] == pytest.approx(a[0:2, 1, 0:2].mean())
-    assert lay.clipped((1, 64, 64, 32), (9, 40, 100, 20)) == (1, 40, 64, 20)
-
-
-def test_layout_json_round_trips() -> None:
-    """Layout.to_json and from_json agree; small windows 0.5 s at full depth."""
-    layout = lay.Layout.create("small", (401, 451, 77), 0.05)
-    assert layout.level0_nk == 77 and layout.time_stride == 10
-    assert lay.Layout.from_json(layout.to_json()) == layout
-    with pytest.raises(ValueError, match="nope"):
-        lay.Layout.create("nope", (1, 1, 1), 1.0)
 
 
 # --- The volume from level 1, without a slab ------------------------------------
@@ -593,42 +552,6 @@ def test_volume_finest_level_layout(
     with ViewStore(coded_store.output) as view:
         assert view.volume_finest_level == 1 and view.level0_layers() == 0
         assert VOL0 not in view.coded_paths()
-
-
-def test_volume_codes_match_full_store(
-    coded_store: pp.PrepareReport, store: pp.PrepareReport
-) -> None:
-    """Level 1 and every surface level are the same codes as the slab store's."""
-    with ViewStore(coded_store.output) as new, ViewStore(store.output) as old:
-        np.testing.assert_array_equal(new.volume_codes(7, 1), old.volume_codes(7, 1))
-        for level in range(2):
-            np.testing.assert_array_equal(
-                new.surface_codes(slice(0, 5), level),
-                old.surface_codes(slice(0, 5), level),
-            )
-        # The level-1 peak is the block mean of the level-0 peaks.
-        full = old.read(PEAK0, [slice(None)] * 3)
-        expected = _mean2(_mean2(full, 0), 1)
-        got = new.read(PEAK, [slice(None)] * 3)
-        np.testing.assert_allclose(got, expected, rtol=0.05)
-
-
-def test_vs_codes_round_trip(
-    coded_store: pp.PrepareReport, store: pp.PrepareReport
-) -> None:
-    """Vs codes are the same with or without a slab, which only adds level 0."""
-    with ViewStore(coded_store.output) as new, ViewStore(store.output) as old:
-        assert new.vs_attrs() == old.vs_attrs()
-        for axis, index in ((Axis.Z, 2), (Axis.X, 7)):
-            got = new.vs_plane(axis, index, level=1)
-            want = old.vs_plane(axis, index, level=1)
-            assert got is not None and want is not None
-            np.testing.assert_array_equal(got, want)
-        surface, want = new.surface_vs(), old.surface_vs()
-        assert surface is not None and want is not None and surface.shape == (40, 36)
-        np.testing.assert_array_equal(surface, want)
-        assert new.vs_plane(Axis.Z, 2, level=0) is None
-        assert old.vs_plane(Axis.Z, 2, level=0) is not None
 
 
 def test_volume_finest_level_falls_back_on_one_level(

@@ -1,6 +1,7 @@
 """Geographic context: projection, clipping, outlines, the store group, the CLI."""
 
 import csv
+import itertools
 import json
 import shutil
 from collections.abc import Callable
@@ -9,6 +10,8 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from typer.testing import CliRunner
 
 from sim_vis_3d import context as ctx
@@ -91,10 +94,16 @@ def test_known_places_land_where_expected(
     assert _inside(frame, xy) == inside
 
 
-def test_projection_round_trip() -> None:
+@given(
+    st.lists(
+        st.tuples(st.floats(167.5, 170.5), st.floats(-45.5, -43.5)),
+        min_size=1,
+        max_size=20,
+    )
+)
+def test_projection_round_trip(points: list[tuple[float, float]]) -> None:
     """lon/lat -> world km -> lon/lat returns the input to well below a metre."""
-    lon = np.array([169.13646, 168.661, 168.3852, 169.2315])
-    lat = np.array([-44.69417, -45.03219, -44.84975, -44.2325])
+    lon, lat = np.array(points).T
     xy = RCH.lonlat_to_km(lon, lat)
     back_lon, back_lat = RCH.georef.sw4_to_crs(
         xy[:, 1] * 1000.0, xy[:, 0] * 1000.0, ctx.LONLAT_CRS
@@ -119,34 +128,100 @@ def test_elevation_sampling_is_bilinear_and_clamped() -> None:
 
 RECT = (0.0, 10.0, 0.0, 10.0)
 
-
-def test_clip_open_line_through_rectangle() -> None:
-    """A line crossing the rectangle keeps the part inside, cut at the edges."""
-    pieces = ctx.clip_polyline(
-        np.array([[-5.0, 5.0], [5.0, 5.0], [15.0, 5.0]]), False, RECT
-    )
-    assert len(pieces) == 1
-    xy, closed = pieces[0]
-    assert not closed
-    np.testing.assert_allclose(xy, [[0, 5], [5, 5], [10, 5]])
+POINTS = st.lists(
+    st.tuples(st.floats(-10.0, 20.0), st.floats(-10.0, 20.0)), min_size=2, max_size=12
+)
+"""Vertices around and across `RECT`."""
 
 
-def test_clip_line_leaving_and_returning() -> None:
-    """A line that leaves and comes back gives two pieces."""
-    line = np.array([[2.0, 2.0], [2.0, 15.0], [8.0, 15.0], [8.0, 2.0]])
-    pieces = ctx.clip_polyline(line, False, RECT)
-    assert [len(p) for p, _ in pieces] == [2, 2]
-    np.testing.assert_allclose(pieces[0][0], [[2, 2], [2, 10]])
-    np.testing.assert_allclose(pieces[1][0], [[8, 10], [8, 2]])
+def _distance_to_polyline(points: np.ndarray, line: np.ndarray) -> np.ndarray:
+    """The distance of each point to the nearest segment of `line`."""
+    a, b = line[:-1], line[1:]
+    seg = b - a
+    length2 = np.maximum((seg**2).sum(axis=1), 1e-300)
+    rel = points[:, None, :] - a[None]
+    t = np.clip((rel * seg[None]).sum(axis=2) / length2, 0.0, 1.0)
+    nearest = a[None] + t[..., None] * seg[None]
+    return np.hypot(*(points[:, None, :] - nearest).transpose(2, 0, 1)).min(axis=1)
 
 
-def test_ring_inside_stays_closed() -> None:
-    """A ring wholly inside is kept as one closed feature."""
-    ring = np.array([[2.0, 2.0], [8.0, 2.0], [8.0, 8.0], [2.0, 8.0], [2.0, 2.0]])
-    pieces = ctx.clip_polyline(ring, True, RECT)
-    assert len(pieces) == 1
-    assert pieces[0][1]
-    np.testing.assert_array_equal(pieces[0][0], ring)
+@given(POINTS, st.booleans())
+def test_clipping_keeps_pieces_inside_and_on_the_input(
+    points: list[tuple[float, float]], closed: bool
+) -> None:
+    """Every clipped vertex lies in the rectangle and on the input polyline; a
+    ring wholly inside stays one closed ring, a cut ring never comes out closed."""
+    xy = np.array(points)
+    if closed:
+        xy = np.vstack([xy, xy[:1]])
+    pieces = ctx.clip_polyline(xy, closed, RECT)
+    xmin, xmax, ymin, ymax = RECT
+    eps = 1e-9
+    wholly_inside = bool(np.all((xy >= [xmin, ymin]) & (xy <= [xmax, ymax])))
+    if wholly_inside:
+        assert len(pieces) == 1 and pieces[0][1] == closed
+        np.testing.assert_array_equal(pieces[0][0], xy)
+    for piece, piece_closed in pieces:
+        assert len(piece) >= 2
+        assert np.all(piece >= [xmin - eps, ymin - eps])
+        assert np.all(piece <= [xmax + eps, ymax + eps])
+        assert np.all(_distance_to_polyline(piece, xy) <= 1e-9)
+        if not wholly_inside:
+            assert not piece_closed
+
+
+@given(
+    st.lists(
+        st.tuples(st.floats(-10.0, 20.0), st.floats(-10.0, 20.0)),
+        min_size=2,
+        max_size=12,
+        unique=True,
+    ),
+    st.booleans(),
+    st.floats(0.01, 5.0),
+)
+def test_simplify_keeps_ends_rings_and_tolerance(
+    points: list[tuple[float, float]], ring: bool, tolerance: float
+) -> None:
+    """Douglas-Peucker keeps the ends (rings closed) and a subset of the
+    vertices in order; each dropped vertex lies within the tolerance of the
+    line through the kept vertices around it."""
+    xy = np.array(points)
+    if ring:
+        xy = np.vstack([xy, xy[:1]])
+    out = ctx.simplify(xy, tolerance)
+    np.testing.assert_array_equal(out[[0, -1]], xy[[0, -1]])
+    kept, position = [], 0
+    for vertex in out:
+        while not np.array_equal(xy[position], vertex):
+            position += 1
+        kept.append(position)
+        position += 1
+    assert kept[-1] == len(xy) - 1
+    for i, j in itertools.pairwise(kept):
+        a, b = xy[i], xy[j]
+        seg, rel = b - a, xy[i + 1 : j] - a
+        length = float(np.hypot(*seg))
+        if length == 0.0:
+            dist = np.hypot(rel[:, 0], rel[:, 1])
+        else:
+            dist = np.abs(seg[0] * rel[:, 1] - seg[1] * rel[:, 0]) / length
+        assert np.all(dist <= tolerance * (1 + 1e-9) + 1e-12)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="simplify measures distance to the infinite line through the kept "
+    "vertices, not to the drawn segment: a vertex that backtracks along the "
+    "line is dropped although it lies 2 from the simplified outline (tolerance 1). "
+    "Its docstring says 'from the simplified line'. Found by "
+    "test_simplify_keeps_ends_rings_and_tolerance; source left unchanged.",
+)
+def test_simplify_keeps_a_backtracking_vertex() -> None:
+    """A dropped vertex lies within the tolerance of the drawn simplified line."""
+    line = np.array([[0.0, 1.0], [0.0, 3.0], [0.0, 0.0]])
+    out = ctx.simplify(line, 1.0)
+    assert np.all(_distance_to_polyline(line, out) <= 1.0)
 
 
 def test_ring_cut_by_edge_is_one_open_piece_across_its_start() -> None:
@@ -167,21 +242,6 @@ def test_ring_outside_vanishes() -> None:
         [[-5.0, -5.0], [15.0, -5.0], [15.0, 15.0], [-5.0, 15.0], [-5.0, -5.0]]
     )
     assert ctx.clip_polyline(around, True, RECT) == []
-
-
-def test_simplify_keeps_ends_and_rings() -> None:
-    """Douglas-Peucker drops near-collinear vertices and keeps rings closed."""
-    x = np.linspace(0, 10, 101)
-    line = np.column_stack([x, 0.01 * np.sin(x)])
-    out = ctx.simplify(line, 0.05)
-    assert len(out) == 2
-    np.testing.assert_array_equal(out[[0, -1]], line[[0, -1]])
-    t = np.linspace(0, 2 * np.pi, 200)
-    ring = np.column_stack([np.cos(t), np.sin(t)])
-    ring[-1] = ring[0]
-    out = ctx.simplify(ring, 0.01)
-    assert 8 < len(out) < 200
-    np.testing.assert_array_equal(out[0], out[-1])
 
 
 # ==========================================================================

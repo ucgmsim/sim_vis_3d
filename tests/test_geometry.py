@@ -4,6 +4,8 @@ import math
 
 import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from numpy.typing import NDArray
 from pyproj import CRS, Transformer
 
@@ -134,24 +136,25 @@ def test_map_axes_follow_the_azimuth() -> None:
     np.testing.assert_allclose(n - n0, [1000.0 * math.cos(math.radians(30)), -500.0])
 
 
-@pytest.mark.parametrize("azimuth", AZIMUTHS)
-def test_map_round_trip(azimuth: float) -> None:
-    """map_to_sw4 inverts sw4_to_map."""
+SW4_XY = st.lists(
+    st.tuples(st.floats(-10e3, 54e3), st.floats(-10e3, 54e3)), min_size=1, max_size=20
+)
+"""SW4 (x, y) over and around the real case's 44 km domain."""
+
+
+@given(st.floats(-360.0, 360.0), SW4_XY)
+def test_map_and_crs_round_trips(
+    azimuth: float, points: list[tuple[float, float]]
+) -> None:
+    """map_to_sw4 inverts sw4_to_map, and crs_to_sw4 sw4_to_crs through NZTM."""
     georef = _georef(azimuth)
-    x, y = _random_xy(seed=1)
+    x, y = np.array(points).T
     x2, y2 = georef.map_to_sw4(*georef.sw4_to_map(x, y))
     np.testing.assert_allclose(x2, x, rtol=0, atol=1e-7)
     np.testing.assert_allclose(y2, y, rtol=0, atol=1e-7)
-
-
-@pytest.mark.parametrize("azimuth", AZIMUTHS)
-def test_crs_round_trip(azimuth: float) -> None:
-    """crs_to_sw4 inverts sw4_to_crs through NZTM."""
-    georef = _georef(azimuth)
-    x, y = _random_xy(seed=2)
-    x2, y2 = georef.crs_to_sw4(*georef.sw4_to_crs(x, y, NZTM_WKT), NZTM_WKT)
-    np.testing.assert_allclose(x2, x, rtol=0, atol=1e-6)
-    np.testing.assert_allclose(y2, y, rtol=0, atol=1e-6)
+    x3, y3 = georef.crs_to_sw4(*georef.sw4_to_crs(x, y, NZTM_WKT), NZTM_WKT)
+    np.testing.assert_allclose(x3, x, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(y3, y, rtol=0, atol=1e-6)
 
 
 # --------------------------------------------------------------------------

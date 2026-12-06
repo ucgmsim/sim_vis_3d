@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from numpy.typing import NDArray
 from scipy import signal as sps
 
@@ -59,34 +61,6 @@ def _evaluate(sections: np.ndarray, u: np.ndarray, passes: int) -> np.ndarray:
                 y2, y1, x2, x1 = y1, op, x1, mf[i]
                 mf[i] = op
     return mf
-
-
-def _sw4_lowpass_sections(order: int, fc: float, dt: float) -> np.ndarray:
-    """SW4's lowpass sections (realPoleLP, complexConjugatedPolesLP, a2d)."""
-
-    def a2d(n: list[float], d: list[float]) -> list[float]:
-        c = d[0] + d[1] + d[2]
-        return [
-            (n[0] + n[1] + n[2]) / c,
-            2 * (n[0] - n[2]) / c,
-            (n[0] - n[1] + n[2]) / c,
-            1.0,
-            2 * (d[0] - d[2]) / c,
-            (d[0] - d[1] + d[2]) / c,
-        ]
-
-    omc = math.tan(math.pi * dt * fc)
-    d_alpha = math.pi / order
-    rows = []
-    if order % 2:
-        rows.append(a2d([omc, 0, 0], [omc, 1, 0]))
-        alpha = math.pi - d_alpha
-    else:
-        alpha = math.pi - 0.5 * d_alpha
-    for _ in range(order // 2):
-        rows.append(a2d([omc * omc, 0, 0], [omc * omc, -2 * omc * math.cos(alpha), 1]))
-        alpha -= d_alpha
-    return np.array(rows)
 
 
 def sw4_filter_reference(
@@ -148,34 +122,57 @@ def reference_padding(spec: PrefilterSpec, dt: float) -> int:
     return math.ceil(precursor / dt)
 
 
-@pytest.mark.parametrize(
-    "spec",
-    [_lowpass(n) for n in (1, 2, 3, 4, 5)] + [_bandpass(n) for n in (1, 2, 3, 4)],
-)
-@pytest.mark.parametrize("dt", [0.005, 0.025])
-def test_response_is_scipy_butterworth(spec: PrefilterSpec, dt: float) -> None:
-    """The cascade has scipy's pre-warped digital Butterworth response."""
+@st.composite
+def prefilters(draw: st.DrawFn) -> tuple[PrefilterSpec, float]:
+    """(spec, dt): order 1..5, either kind, corners below 0.8 Nyquist."""
+    dt = draw(st.floats(0.002, 0.05))
+    fc2 = draw(st.floats(0.02, 1.0)) * 0.4 / dt
+    kind = draw(st.sampled_from(["lowpass", "bandpass"]))
+    fc1 = fc2 * draw(st.floats(0.05, 0.9)) if kind == "bandpass" else None
+    order, passes = draw(st.integers(1, 5)), draw(st.sampled_from([1, 2]))
+    return PrefilterSpec(fc1, fc2, order, passes, kind), dt
+
+
+@given(prefilters())
+def test_response_and_padding(case: tuple[PrefilterSpec, float]) -> None:
+    """The cascade has scipy's pre-warped digital Butterworth response, and the
+    padding is 12 decay times of the slowest analog pole, two passes only."""
+    spec, dt = case
     sections = sos_sections(spec, dt)
-    if spec.kind == "lowpass":
-        reference = sps.butter(spec.order, spec.fc2_hz, "low", fs=1 / dt, output="sos")
-    else:
-        corners = [spec.fc1_hz, spec.fc2_hz]
-        reference = sps.butter(spec.order, corners, "bandpass", fs=1 / dt, output="sos")
+    corners = spec.fc2_hz if spec.kind == "lowpass" else [spec.fc1_hz, spec.fc2_hz]
+    reference = sps.butter(spec.order, corners, spec.kind, fs=1 / dt, output="sos")
     frequencies = np.geomspace(0.01, 0.45 / dt, 400)
     _, ours = sps.sosfreqz(sections, worN=frequencies, fs=1 / dt)
     _, theirs = sps.sosfreqz(reference, worN=frequencies, fs=1 / dt)
     np.testing.assert_allclose(np.abs(ours), np.abs(theirs), rtol=1e-6, atol=1e-12)
     expected_sections = (spec.order + 1) // 2 if spec.kind == "lowpass" else spec.order
     assert sections.shape == (expected_sections, 6)
+    _, pad = sw4_prefilter(np.zeros(4), dt, spec)
+    assert pad == reference_padding(spec, dt)
 
 
-@pytest.mark.parametrize("order", [1, 2, 3, 4, 5])
-def test_lowpass_sections_are_sw4s(order: int) -> None:
-    """Section by section, the lowpass coefficients are SW4's."""
-    np.testing.assert_allclose(
-        sos_sections(_lowpass(order), 0.005),
-        _sw4_lowpass_sections(order, 0.558235, 0.005),
-    )
+@given(
+    st.integers(1, 5),
+    st.floats(0.002, 0.05),
+    st.floats(0.005, 0.25),
+    st.integers(10, 400),
+)
+def test_lowpass_keeps_a_pulse_area(
+    order: int, dt: float, fraction: float, width: int
+) -> None:
+    """A two-pass lowpass keeps a pulse's area; the output starts pad samples early.
+
+    Corners up to a quarter of Nyquist: SW4 pads by the analog pole's decay, and
+    near Nyquist the bilinear-warped digital pole decays slower than that.
+    """
+    spec = _lowpass(order, fc=fraction * 0.5 / dt)
+    pulse = np.hanning(width + 2)
+    filtered, pad = sw4_prefilter(pulse, dt, spec)
+    assert filtered.size == pulse.size + 2 * pad
+    # Two passes are acausal: energy appears before the pulse starts.
+    assert np.abs(filtered[:pad]).max() > 0
+    # Padding stops at e^-12 of the slowest pole, so the tail loses ~1e-5.
+    assert filtered.sum() == pytest.approx(pulse.sum(), rel=1e-4)
 
 
 @pytest.mark.parametrize(
@@ -221,18 +218,6 @@ def test_real_precursor(real_case: Path) -> None:
     assert precursor_s(REAL, 0.025) == pytest.approx(8.934418, abs=1e-6)
     _, pad = sw4_prefilter(np.zeros(10), 0.005, REAL)
     assert f"{-pad * 0.005:.2f}" == "-8.94"
-
-
-def test_prefilter_pads_and_keeps_area() -> None:
-    """A lowpass keeps a pulse's area; the output starts pad samples early."""
-    dt = 0.005
-    pulse = np.hanning(400)
-    filtered, pad = sw4_prefilter(pulse, dt, REAL)
-    assert pad == math.ceil(precursor_s(REAL, dt) / dt)
-    assert filtered.size == pulse.size + 2 * pad
-    assert filtered.sum() == pytest.approx(pulse.sum(), rel=1e-5)
-    # Two passes are acausal: energy appears before the pulse starts.
-    assert np.abs(filtered[pad - 100 : pad]).max() > 1e-4 * filtered.max()
 
 
 def test_one_pass_is_causal_and_unpadded() -> None:
@@ -281,19 +266,13 @@ def test_moment_rate_needs_a_uniform_grid(time: list[float], message: str) -> No
         prefilter_moment_rate(time, np.ones(len(time)), REAL)
 
 
-@pytest.mark.parametrize(
-    "spec",
-    [_lowpass(n) for n in (1, 2, 3, 4, 5)]
-    + [_lowpass(4, passes=1)]
-    + [_bandpass(n) for n in (1, 2, 3, 4)]
-    # A narrow band: the real pole pair of an odd bandpass is complex.
-    + [PrefilterSpec(0.5, 1.0, n, 2, "bandpass") for n in (1, 3)],
-)
-@pytest.mark.parametrize("dt", [0.005, 0.025])
-def test_padding_is_the_slowest_analog_pole(spec: PrefilterSpec, dt: float) -> None:
-    """The padding is 12 decay times of the slowest analog pole, two passes only."""
-    _, pad = sw4_prefilter(np.zeros(4), dt, spec)
-    assert pad == reference_padding(spec, dt)
+# A narrow band: the real pole pair of an odd bandpass is complex.
+@pytest.mark.parametrize("order", [1, 3])
+def test_narrow_odd_bandpass_padding(order: int) -> None:
+    """The padding of a narrow odd bandpass uses its complex slowest pole pair."""
+    spec = PrefilterSpec(0.5, 1.0, order, 2, "bandpass")
+    _, pad = sw4_prefilter(np.zeros(4), 0.005, spec)
+    assert pad == reference_padding(spec, 0.005)
 
 
 @pytest.fixture
