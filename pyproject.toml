@@ -3,6 +3,8 @@ name = "sim-vis-3d"
 version = "0.1.0"
 description = "Scene stores for 3D viewing of SW4 earthquake simulations: wavefield pyramids, Vs, rupture slip and moment rate"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Jake Faulkner", email = "jake.faulkner@canterbury.ac.nz" }
 ]
