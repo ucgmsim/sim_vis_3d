@@ -59,7 +59,7 @@ struct Queue {
     shutdown: bool,
 }
 
-/// Counters of the pool (tests, benchmarks).
+/// Counters of the pool (tests).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PoolCounters {
     /// Requests handed to the store.

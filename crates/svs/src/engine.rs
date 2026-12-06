@@ -52,7 +52,7 @@ pub(crate) const BUDGET_FRACTION: f64 = 0.7;
 /// Decode cost assumed before the first measurement (s per value).
 pub(crate) const DEFAULT_SECONDS_PER_VALUE: f64 = 10e-9;
 
-/// Overrides of [`Engine::start`]'s defaults, for tests and benchmarks.
+/// Overrides of [`Engine::start`]'s defaults, for tests.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Overrides {
@@ -536,13 +536,13 @@ impl Engine {
         Self::start_with(store, gpu, Overrides::default())
     }
 
-    /// [`Self::start`] with test or benchmark overrides.
+    /// [`Self::start`] with test overrides.
     #[doc(hidden)]
     pub fn start_with(store: Arc<Hdf5Store>, gpu: Option<GpuContext>, o: Overrides) -> Engine {
         let t_start = Instant::now();
         // Decoded frames are large, short-lived buffers freed on many threads. glibc raises
         // its mmap threshold to the size of the first one freed, after which they come from
-        // the heap and freed ones stay resident (load_bench: 350 MB of anonymous RSS at the
+        // the heap and freed ones stay resident (measured: 350 MB of anonymous RSS at the
         // end, 80 MB with the threshold fixed at its 128 KiB default).
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         // SAFETY: mallopt only sets an allocator parameter.
@@ -709,7 +709,7 @@ pub struct Stats {
 }
 
 impl PlaneLevel {
-    /// `volume`, `face:{name}` or `slice:{n}` (status panel, benchmarks).
+    /// `volume`, `face:{name}` or `slice:{n}` (status panel).
     pub fn label(&self) -> String {
         self.plane.map_or_else(|| "volume".to_string(), |o| o.label())
     }

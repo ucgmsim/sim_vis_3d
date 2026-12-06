@@ -67,7 +67,7 @@ level 1, 456 MB → level-0 slab to 3 km, 1212 MB → new lossless codecs, 1008 
 Measured with `.scratch/opts/policies.py` on the real natural-stack run
 (`sw4_case/rch-allgrids/output_parent/all_mag.ssi`, 900 frames at 0.1 s), sampling 60
 frames across the record. "Production" scales the measured bytes per node to the
-production-dimension grids of `scripts/make_scale_store.py` and 1,500 frames; it assumes
+production-dimension grids (grid 0 3261 × 1541 × 18) and 1,500 frames; it assumes
 this run's energy everywhere, so it is pessimistic. The surface is always kept at 200 m.
 The figures are at code step 1; the default code step 3 drops every figure by about a
 quarter.

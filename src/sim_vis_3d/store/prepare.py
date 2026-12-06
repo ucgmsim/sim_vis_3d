@@ -929,7 +929,7 @@ def _write_rupture(
     )
 
 
-def write_coded(
+def _write_coded(
     file: h5py.File,
     path: str,
     shape: Sequence[int],
@@ -1436,7 +1436,7 @@ class _Prepare:
         c = self.coding
         step = c.code_step if time_axis else 1
         attrs = lay.coded_attrs(c.vref, c.vclip, codec, factors, c.decades, step)
-        dataset = write_coded(file, path, shape, chunk, attrs)
+        dataset = _write_coded(file, path, shape, chunk, attrs)
         self.coded[path] = (dataset, time_axis)
         return dataset
 

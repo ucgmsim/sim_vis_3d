@@ -44,6 +44,9 @@ pub(crate) struct RenderArgs {
     /// Write the clamped canonical state to stdout.
     #[arg(long)]
     pub(crate) print_state: bool,
+    /// Print the store-open and engine-start phases (ms) to stderr.
+    #[arg(long)]
+    pub(crate) timings: bool,
     /// Output PNG (may be left out with `--print-state`, which then renders nothing).
     #[arg(short = 'o', long = "output", required_unless_present = "print_state")]
     pub(crate) output: Option<PathBuf>,
@@ -138,7 +141,10 @@ pub(crate) fn run(args: RenderArgs) -> ExitCode {
     }
     let Some(out) = args.output else { return ExitCode::SUCCESS };
     let [w, h] = args.size;
-    let mut engine = Engine::start(store, gpu);
+    let mut engine = Engine::start(store.clone(), gpu);
+    if args.timings {
+        crate::print_timings("render", &store, &engine);
+    }
     let timeout = Duration::from_secs_f64(args.timeout_s.max(0.0));
     let shot = engine.screenshot_rgba(&state, w, h, true, timeout);
     engine.shutdown();

@@ -6,7 +6,7 @@ window (see below). Controls below are taken from
 real desktop session, so treat this as the intended behaviour.
 
 ```
-svs view STORE [--size 1600x1000] [--state FILE|JSON]
+svs view STORE [--size 1600x1000] [--state FILE|JSON] [--timings]
 ```
 
 `--state` takes the same km/seconds state as `svs render` (a file, or inline JSON starting
@@ -81,7 +81,7 @@ Keys are ignored while a text field has focus.
 
 ```
 svs render STORE [--state FILE|JSON|-] [--time S] [--view NAME] [--set dotted.path=JSON]...
-                 [--size WxH=1600x1000] [--timeout-s 60] [--print-state] -o OUT.png
+                 [--size WxH=1600x1000] [--timeout-s 60] [--print-state] [--timings] -o OUT.png
 ```
 
 One PNG per call, no window and no server (about 0.25 s on the real stores). `--state`
@@ -89,7 +89,8 @@ takes a path, inline JSON (starting with `{`), or `-` for stdin. Partial states 
 missing fields keep their defaults. The overrides apply in this order: `--state`, `--view`,
 `--time`, then each `--set` (`--set display.vmax=0.3 --set 'slices=[{"depth_km":1}]'`).
 After that the state is clamped. Clamp notes go to stderr, and `--print-state` writes the
-clamped state to stdout (without `-o` it renders nothing). Exit 1 on a bad state, store,
+clamped state to stdout (without `-o` it renders nothing). `--timings` (also on `svs view`)
+prints the store-open and engine-start phases (ms) to stderr. Exit 1 on a bad state, store,
 GPU or timeout error. Example: `svs render S --state '{"time_s":38,"view":"map","layers":{"rivers":true}}' -o a.png`.
 
 **State reference.** Units are the store's, so numbers read with Python go straight in.

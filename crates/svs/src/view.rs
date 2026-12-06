@@ -36,6 +36,9 @@ pub(crate) struct ViewArgs {
     /// `svs render`.
     #[arg(long)]
     pub(crate) state: Option<String>,
+    /// Print the store-open and engine-start phases (ms) to stderr.
+    #[arg(long)]
+    pub(crate) timings: bool,
 }
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
@@ -106,6 +109,7 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
     }
     // Open the store while eframe creates the window and the device; the creation
     // callback joins it.
+    let timings = args.timings;
     let path = args.store.clone();
     let opening = std::thread::spawn(move || open_store(&path));
     let state_json = match crate::render_cmd::read_state_arg(args.state.as_deref()) {
@@ -165,7 +169,10 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
                 rs.device.clone(),
                 rs.queue.clone(),
             );
-            let engine = Engine::start(store, Some(gpu));
+            let engine = Engine::start(store.clone(), Some(gpu));
+            if timings {
+                crate::print_timings("view", &store, &engine);
+            }
             let gui =
                 crate::gui::Gui::new(engine, initial_view, title.clone()).with_render_state(rs);
             Ok(Box::new(ViewApp { gui }))

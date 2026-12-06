@@ -1,14 +1,14 @@
 //! `svs`: the viewer window and headless pictures.
 //!
 //! ```text
-//! svs view STORE [--size WxH] [--state FILE|JSON]                native window
+//! svs view STORE [--size WxH] [--state FILE|JSON] [--timings]    native window
 //! svs render STORE [--state FILE|JSON|-] [--time S] [--view NAME] [--set PATH=JSON]...
-//!                  [--size WxH] [--timeout-s 60] [--print-state] -o OUT.png
+//!                  [--size WxH] [--timeout-s 60] [--print-state] [--timings] -o OUT.png
 //!                                                                one picture, no window
 //! ```
 //!
-//! The library exists so the integration tests (`tests/`) and `examples/load_bench.rs`
-//! reach the modules; nothing outside this repository uses it.
+//! The library exists so the integration tests (`tests/`) reach the modules; nothing
+//! outside this repository uses it.
 //!
 //! - [`state`]: the km/seconds view state and its clamp; [`camera`], [`colour`];
 //! - [`plan`]: the piece plan (visible faces, level selection, crops), the draw list;
@@ -68,6 +68,26 @@ pub(crate) fn open_store(path: &std::path::Path) -> Result<Arc<Hdf5Store>, Strin
         Ok(s) => Ok(Arc::new(s)),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// `--timings`: the store-open and engine-start phases (ms) on stderr.
+pub(crate) fn print_timings(cmd: &str, store: &Hdf5Store, engine: &engine::Engine) {
+    let (o, s) = (store.open_timings(), engine.start_timings());
+    let r = s.renderer;
+    eprintln!(
+        "svs {cmd}: open {:.1} ms (hdf5 {:.1}, chunk tables {:.1}, rupture {:.1}, topography {:.1}, context {:.1})",
+        o.total_ms, o.hdf5_ms, o.chunk_tables_ms, o.rupture_ms, o.topography_ms, o.context_ms
+    );
+    eprintln!(
+        "svs {cmd}: engine start {:.1} ms (scene {:.1}, renderer {:.1}: pipelines {:.1}, textures {:.1}, topo {:.1}, rupture {:.1})",
+        s.total_ms,
+        s.scene_ms,
+        s.renderer_ms,
+        r.pipelines_ms,
+        r.textures_ms,
+        r.topo_ms,
+        r.rupture_ms
+    );
 }
 
 /// The `svs` command line (the binary is `main.rs`, which only calls this).

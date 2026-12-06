@@ -44,7 +44,7 @@ and the store must replay on a laptop.
 | `testdata/stores/` | the two fixture stores |
 | `data/context/` | bundled context tables (built by `scripts/build_context_data.py`) |
 | `sw4_case/` | the three SW4 test cases (local, rch, rch-allgrids with its parent stack) |
-| `scripts/` | `ci.sh`, `heavy`, fixture and scale-store generators, `gui-smoke.sh`, `drop_page_cache.py` |
+| `scripts/` | `ci.sh`, `heavy`, fixture generator, context-data builder, `ref_shots.sh`, `gui-smoke.sh` |
 | `flake.nix`, `nix/` | dev shells (`default` host NVIDIA, `lavapipe`, `ci`), runtime wrapper |
 
 ## 3. World frame and geometry
@@ -313,10 +313,12 @@ workstation). The compression ablation (2026-12-05; local case `vol_ref.ssi`, 25
 14. **Load time at production scale** (`scale.svs.h5`, grid 0 3261 × 1541 × 18): lazy chunk
     tables (opening no longer reads ≈ 80 MB of rows), the store opened in parallel with the
     GPU device, engine start 63 → 18 ms warm; cropped reads took close-up playback from 26 to
-    79 frames/s (3.0 M → 2.2 M values a frame, 148 → 9 MB/s read).
+    79 frames/s (3.0 M → 2.2 M values a frame, 148 → 9 MB/s read). The benchmark harness
+    (`load_bench`, the scale-store generator) has since been removed; these numbers are historical.
 15. **One store layout, one moment-rate curve** (2026-12-06): single-grid stores use
     `/grids/0` like any other; format 2, legacy codecs, the `predictor` attribute, float
-. **No agent API** (user decision, 2026-12-06): `svs serve`, `svs ctl`, `svs check-store`
+    material, the velocity pattern check, signed display kinds and the curve choice are gone.
+16. **No agent API** (user decision, 2026-12-06): `svs serve`, `svs ctl`, `svs check-store`
     and the HTTP server are gone. A stateless `svs render` call costs about 0.25 s, and a
     server saved only about 0.3 s a picture while bringing back process lifetime, protocol
     and state-sync code. An open window can no longer be driven from another terminal.

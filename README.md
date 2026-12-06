@@ -97,8 +97,6 @@ uv run sim-vis-3d prepare sw4_case/rch-allgrids/run_parent.in --ssi sw4_case/rch
 ```
 
 These use the default code step 3; add `--code-step 1` for lossless codes.
-`scale.svs.h5` is a synthetic store at production dimensions tiled from `rch_parent`
-(`scripts/make_scale_store.py --frames 60`).
 
 ## Repository layout
 
@@ -107,8 +105,8 @@ These use the default code step 3; add `--code-step 1` for lossless codes.
 - `crates/`: `svs-store` (schema constants, reader, scene model) and `svs` (the viewer:
   state, plan, engine, render, gui, and the CLI).
 - `data/context/`: towns, stations, coast, lakes, rivers, roads, NZCVM basin outlines.
-- `sw4_case/`: the SW4 test cases with READMEs; `scripts/`: `ci.sh`, fixture and scale-store
-  generators, GUI smoke test; `flake.nix`: shells `default` (host NVIDIA), `lavapipe`, `ci`.
+- `sw4_case/`: the SW4 test cases with READMEs; `scripts/`: `ci.sh`, fixture generator,
+  reference shots, GUI smoke test; `flake.nix`: shells `default` (host NVIDIA), `lavapipe`, `ci`.
 
 ## Checks
 
