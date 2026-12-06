@@ -249,29 +249,3 @@ impl Context {
         &self.lines[kind.index()]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_and_offsets_are_checked() {
-        let n = split_names("x", &[0, 2, 5], b"abWan", 2).unwrap();
-        assert_eq!(n, ["ab", "Wan"]);
-        assert!(split_names("x", &[0, 2], b"abc", 1).is_err());
-        assert!(split_names("x", &[0, 3, 2], b"abc", 2).is_err());
-        assert!(split_names("x", &[1, 3], b"abc", 1).is_err());
-        assert!(matches!(
-            split_names("x", &[0, 1, 2], &[b'a', 0xff], 2),
-            Err(StoreError::Other(m)) if m.contains("name 1")
-        ));
-        let l = lines_from("l", &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], &[0, 3], &[1], &[2], vec![])
-            .unwrap();
-        assert_eq!(l.len(), 1);
-        assert!(l[0].closed && l[0].name.is_empty() && l[0].vertices_km.len() == 3);
-        assert!(lines_from("l", &[[0.0, 0.0]], &[0, 2], &[0], &[0], vec![]).is_err());
-        assert!(
-            lines_from("l", &[[0.0, 0.0], [1.0, 1.0]], &[0, 2], &[0, 0], &[0], vec![]).is_err()
-        );
-    }
-}

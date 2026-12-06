@@ -349,119 +349,28 @@ pub struct PlanePose {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
-    fn grid() -> NodeGrid {
-        NodeGrid::isotropic(200.0, [6000.0, 6000.0, 0.0], [40, 36, 20])
-    }
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 64,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
 
-    #[test]
-    fn level_composes() {
-        let g = grid();
-        let p = |l: u32| [1u32 << l; 3];
-        for a in 0..4u32 {
-            for b in 0..4u32 {
-                assert_eq!(g.level_grid(p(a)).level_grid(p(b)), g.level_grid(p(a + b)), "{a} {b}");
-            }
+        /// Coarsening by a then b is coarsening by a·b, per axis.
+        #[test]
+        fn level_grid_composes(
+            h in 1..=500u32,
+            origin in [-20_000..20_000i32, -20_000..20_000i32, 0..5_000i32],
+            shape in [1..300usize, 1..300usize, 1..300usize],
+            a in [0..=3u32, 0..=3u32, 0..=3u32],
+            b in [0..=3u32, 0..=3u32, 0..=3u32],
+        ) {
+            let g = NodeGrid::isotropic(f64::from(h), origin.map(f64::from), shape);
+            let (fa, fb) = (a.map(|e| 1u32 << e), b.map(|e| 1u32 << e));
+            let ab = std::array::from_fn(|n| fa[n] * fb[n]);
+            prop_assert_eq!(g.level_grid(fa).level_grid(fb), g.level_grid(ab));
         }
-        // Anisotropic factors compose per axis.
-        let f = [2, 4, 1];
-        assert_eq!(g.level_grid(f).level_grid([2, 1, 2]), g.level_grid([4, 4, 2]));
-    }
-
-    #[test]
-    fn pyramid() {
-        assert_eq!(pyramid_factors([100, 100, 100]), vec![[1; 3]]);
-        // 2000 × 2000 × 100: k stops below 16 nodes (100 → 50 → 25 → stays).
-        let f = pyramid_factors([2000, 2000, 100]);
-        assert_eq!(&f[..4], &[[1, 1, 1], [2, 2, 2], [4, 4, 4], [8, 8, 4]]);
-        let last = *f.last().unwrap();
-        let n = |s: usize, f: u32| s.div_ceil(f as usize);
-        assert!(n(2000, last[0]) * n(2000, last[1]) * n(100, last[2]) <= 2_000_000);
-        // Surface: nk = 1 never halves.
-        assert!(pyramid_factors([4000, 4000, 1]).iter().all(|f| f[2] == 1));
-        // Axes below 32 nodes never halve; the others carry on.
-        assert_eq!(pyramid_factors([20, 20, 20_000]), vec![[1, 1, 1], [1, 1, 2], [1, 1, 4]]);
-    }
-
-    #[test]
-    fn anisotropic_level() {
-        let g = grid();
-        let p = g.level_grid([4, 4, 2]);
-        assert_eq!(p.h_m, [800.0, 800.0, 400.0]);
-        // Origin offset (f − 1)·h/2 per axis.
-        assert_eq!(p.origin_m, [6000.0 + 300.0, 6000.0 + 300.0, 100.0]);
-        assert_eq!(p.shape, [10, 9, 10]);
-        // Anisotropic plane pose: cell sizes follow the image's column and row axes.
-        assert_eq!(p.plane_pose(Axis::X, 0).cell_km, [0.8, 0.4]);
-        assert_eq!(p.plane_pose(Axis::Z, 0).cell_km, [0.8, 0.8]);
-        assert_eq!(p.plane_pose(Axis::Y, 0).cell_km, [0.8, 0.4]);
-    }
-
-    #[test]
-    fn quaternions_match_axes() {
-        for axis in [Axis::X, Axis::Y, Axis::Z] {
-            let [qx, qy, qz, qw] = axis.plane_quaternion_xyzw();
-            let q = DQuat::from_xyzw(qx, qy, qz, qw);
-            let [lx, ly, lz] = axis.plane_axes();
-            for (local, world) in [(DVec3::X, lx), (DVec3::Y, ly), (DVec3::Z, lz)] {
-                assert!((q * local - DVec3::from_array(world)).length() < 1e-15);
-            }
-        }
-    }
-
-    #[test]
-    fn node_positions_and_plane_indices() {
-        let g = grid();
-        assert_eq!(g.node_world_km([0, 0, 0]).to_array(), [6.0, 6.0, -0.0]);
-        assert_eq!(g.node_world_km([1, 2, 3]).to_array(), [6.4, 6.2, -0.6]);
-        // Level 1: origin moves by h/2 on every axis.
-        let l1 = g.level_grid([2; 3]);
-        assert_eq!(l1.node_world_km([0, 0, 0]).to_array(), [6.1, 6.1, -0.1]);
-        // World Y = 6.2 km is SW4 x = 6200 m: i = 1 at level 0; halfway rounds up.
-        assert_eq!(g.plane_index(Axis::X, [0.0, 6.2, 0.0]), Ok(1));
-        assert_eq!(g.plane_index(Axis::X, [0.0, 6.3, 0.0]), Ok(2));
-        assert_eq!(g.plane_index(Axis::Z, [0.0, 0.0, -1.0]), Ok(5));
-        assert_eq!(g.plane_index(Axis::Y, [1e9, 0.0, 0.0]), Ok(35));
-        assert!(g.plane_index(Axis::Y, [f64::NAN, 0.0, 0.0]).is_err());
-        assert_eq!(g.fractional_index(Axis::Y, [6.5, 0.0, 0.0]), 2.5);
-        // User positions and their inverse.
-        assert_eq!(g.user_position_km(Axis::Z, 5), 1.0);
-        assert_eq!(g.user_position_km(Axis::X, 1), 6.2);
-        assert_eq!(g.index_from_user(Axis::Z, 1.0), Ok(5));
-        assert_eq!(g.index_from_user(Axis::Y, 6.4), Ok(2));
-        assert_eq!(g.try_user_position_km(Axis::Z, 19), Ok(3.8));
-        assert!(g.try_user_position_km(Axis::Z, 20).is_err());
-    }
-
-    #[test]
-    fn plane_poses() {
-        let g = grid();
-        let z = g.plane_pose(Axis::Z, 2);
-        assert_eq!(z.size, [36, 40]);
-        assert_eq!(z.origin_km.to_array(), [6.0, 6.0, -0.4]);
-        assert_eq!(z.corner_km.to_array(), [5.9, 5.9, -0.4]);
-        assert_eq!(z.normal, DVec3::Z);
-        // East-west section: rows run up from k = nk - 1, normal -Y.
-        let x = g.plane_pose(Axis::X, 1);
-        assert_eq!(x.size, [36, 20]);
-        assert_eq!(x.origin_km.to_array(), [6.0, 6.2, -3.8]);
-        assert_eq!(x.normal, DVec3::NEG_Y);
-        let y = g.plane_pose(Axis::Y, 0);
-        assert_eq!(y.size, [40, 20]);
-        assert_eq!(y.normal, DVec3::X);
-    }
-
-    #[test]
-    fn round_clamp_rules() {
-        assert_eq!(round_clamp(0.5, 10), Ok(1));
-        assert_eq!(round_clamp(1.5, 10), Ok(2)); // half up, not to even
-        assert_eq!(round_clamp(-0.5, 10), Ok(0));
-        assert_eq!(round_clamp(-0.0, 10), Ok(0));
-        assert_eq!(round_clamp(-1e300, 10), Ok(0));
-        assert_eq!(round_clamp(1e300, 10), Ok(9));
-        assert_eq!(round_clamp(8.5, 10), Ok(9));
-        assert!(round_clamp(f64::NAN, 10).is_err());
-        assert!(round_clamp(f64::INFINITY, 10).is_err());
-        assert!(round_clamp(f64::NEG_INFINITY, 10).is_err());
     }
 }

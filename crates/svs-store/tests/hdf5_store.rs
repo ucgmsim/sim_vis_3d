@@ -4,6 +4,7 @@
 //! opt-in, a real `.scratch/stores` store against the Python reference reader (`ViewStore`,
 //! through `uv run python tests/python_expect.py`).
 
+use proptest::prelude::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use svs_store::schema::paths;
@@ -360,6 +361,172 @@ fn corrupt_row_out_of_bounds() {
     assert!(e.contains("outside the file") && e.contains("frame 7, chunk 0"), "{e}");
     let frame6 = |s: &Hdf5Store| s.read_grid_frame(0, 0, 6).unwrap().buf;
     assert_eq!(frame6(&store), frame6(&clean));
+}
+
+/// Replaces a dataset of a store copy by `edit` of its contents (which may change its
+/// length).
+fn rewrite<T: hdf5::H5Type + Clone>(p: &Path, path: &str, edit: impl FnOnce(&mut Vec<T>)) {
+    let f = hdf5::File::open_rw(p).unwrap();
+    let mut v = f.dataset(path).unwrap().read_raw::<T>().unwrap();
+    edit(&mut v);
+    f.unlink(path).unwrap();
+    f.new_dataset_builder().with_data(&v).create(path).unwrap();
+}
+
+/// A coded chunk whose bytes are not what its row promises (another length, or not
+/// zstd) fails the read that needs it with an error, not a panic; other frames still
+/// read.
+#[test]
+fn corrupt_chunk() {
+    let table = format!("/index{}", paths::grids_volume(0, 0));
+    let chunk = hdf5::File::open(fixture("fake_single"))
+        .unwrap()
+        .dataset(&paths::grids_volume(0, 0))
+        .unwrap()
+        .chunk()
+        .unwrap();
+    let len: usize = chunk[1..].iter().product();
+    let short = zstd::bulk::compress(&vec![1u8; len - 1], 3).unwrap();
+    let long = zstd::bulk::compress(&vec![1u8; len + 1], 3).unwrap();
+    let clean = Hdf5Store::open(&fixture("fake_single")).unwrap();
+    let frame6 = |s: &Hdf5Store| s.read_grid_frame(0, 0, 6).unwrap().buf;
+    for (tag, frame, want) in [
+        ("short", Some(&short), "bytes, expected"),
+        ("long", Some(&long), "bytes, expected"),
+        ("notzstd", None, "zstd"),
+    ] {
+        let p = copy_fixture(tag);
+        let (offset, size) = {
+            let f = hdf5::File::open_rw(&p).unwrap();
+            let ds = f.dataset(&table).unwrap();
+            let mut t = ds.read_raw::<u64>().unwrap();
+            let row = 2 * 7 * ds.shape()[1]; // frame 7, chunk 0
+            if let Some(frame) = frame {
+                assert!(frame.len() as u64 <= t[row + 1], "{tag}: the frame fits in place");
+                t[row + 1] = frame.len() as u64;
+                ds.write_raw(&t).unwrap();
+            }
+            (t[row], t[row + 1])
+        };
+        let bytes = frame.cloned().unwrap_or_else(|| vec![0xa5; size as usize]);
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.seek(SeekFrom::Start(offset)).unwrap();
+            f.write_all(&bytes).unwrap();
+        }
+        let store = Hdf5Store::open(&p).unwrap();
+        for r in [store.read_grid_frame(0, 0, 7), store.read_grid_plane(0, Axis::Z, 0, 7, 0, None)]
+        {
+            let e = r.unwrap_err();
+            assert!(matches!(e, StoreError::Other(_)), "{tag}: {e:?}");
+            assert!(e.to_string().contains(want), "{tag}: {e}");
+        }
+        assert_eq!(frame6(&store), frame6(&clean), "{tag}");
+    }
+}
+
+/// A malformed `/context` (offsets that do not partition their data, a name that is not
+/// UTF-8, per-line arrays of the wrong length) fails the open with an error naming it.
+#[test]
+fn corrupt_context() {
+    const NAME_OFFSETS: &str = "/context/places/name_offsets";
+    type Edit = Box<dyn Fn(&Path)>;
+    let u32s = |path: &'static str, edit: fn(&mut Vec<u32>)| -> Edit {
+        Box::new(move |p: &Path| rewrite::<u32>(p, path, edit))
+    };
+    let u8s = |path: &'static str, edit: fn(&mut Vec<u8>)| -> Edit {
+        Box::new(move |p: &Path| rewrite::<u8>(p, path, edit))
+    };
+    let cases: [(&str, Edit, &str); 6] = [
+        ("count", u32s(NAME_OFFSETS, |o| o.truncate(o.len() - 1)), "bad offsets"),
+        ("first", u32s(NAME_OFFSETS, |o| o[0] = 1), "bad offsets"),
+        ("decrease", u32s(NAME_OFFSETS, |o| o[1] = o[2] + 1), "bad offsets"),
+        ("utf8", u8s("/context/places/name_utf8", |u| u[0] = 0xff), "not valid UTF-8"),
+        (
+            "vertices",
+            u32s("/context/lines/coast/offsets", |o| *o.last_mut().unwrap() += 1),
+            "bad offsets",
+        ),
+        ("closed", u8s("/context/lines/coast/closed", |c| c.push(0)), "entries for"),
+    ];
+    for (tag, edit, want) in cases {
+        let p = copy_fixture(&format!("context-{tag}"));
+        edit(&p);
+        let e = Hdf5Store::open(&p).err().unwrap_or_else(|| panic!("{tag}: opened"));
+        assert!(e.to_string().contains(want), "{tag}: {e}");
+    }
+}
+
+/// A read on either fixture and a crop of it, as fractions mapped onto valid extents:
+/// `[lo, hi)` per lateral axis with lo < the extent and hi up to 2 past it (clamped).
+fn read_and_crop() -> impl Strategy<Value = (&'static str, [f64; 5], [[f64; 2]; 2])> {
+    let frac = || 0.0..1.0f64;
+    (
+        prop::sample::select(vec!["fake_single", "fake_multigrid"]),
+        [frac(), frac(), frac(), frac(), frac()],
+        [[frac(), frac()], [frac(), frac()]],
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// A cropped read is the crop's region of the uncropped read, for planes on every
+    /// axis of every grid and level, and the surface.
+    #[test]
+    fn cropped_read_equals_whole((name, r, c) in read_and_crop()) {
+        let store = Hdf5Store::open(&fixture(name)).unwrap();
+        let m = store.scene();
+        let pick = |f: f64, n: usize| ((f * n as f64) as usize).min(n - 1);
+        let surface = r[0] < 0.25;
+        let g = pick(r[1], m.grids.len());
+        let levels = if surface { m.levels.len() } else { m.grids[g].levels.len() };
+        let level = pick(r[2], levels) as u8;
+        let frame = pick(r[3], m.nt());
+        let axis = if surface { 2 } else { pick(r[4], 3) };
+        let read = |crop| -> svs_store::Result<svs_store::TexFrame> {
+            if surface {
+                store.read_surface(frame, level, crop)
+            } else {
+                // The plane in the middle of the axis.
+                let mid = store.read_grid_plane(g as u8, Axis::X, 0, frame, level, None)?.dims;
+                let n = if axis == 0 { m.grids[g].levels[usize::from(level)].shape[0] } else { mid[axis] };
+                store.read_grid_plane(g as u8, axis_of(axis), n / 2, frame, level, crop)
+            }
+        };
+        let whole = match read(None) {
+            Err(StoreError::Absent(_)) => return Ok(()),
+            w => w.unwrap(),
+        };
+        let crop: svs_store::Crop = std::array::from_fn(|a| {
+            let n = whole.dims[a];
+            let lo = pick(c[a][0], n);
+            let hi = lo + 1 + pick(c[a][1], n + 2 - lo);
+            [lo as u32, hi as u32]
+        });
+        let cropped = read(Some(crop)).unwrap();
+        let (codes, dims) = (whole.buf.codes().unwrap().0, whole.dims);
+        let inside = |n: usize, a: usize| a == axis || a == 2 || (crop[a][0] as usize..crop[a][1] as usize).contains(&n);
+        let mut want = Vec::new();
+        for i in 0..dims[0] {
+            for j in 0..dims[1] {
+                for k in 0..dims[2] {
+                    if inside(i, 0) && inside(j, 1) {
+                        want.push(codes[(i * dims[1] + j) * dims[2] + k]);
+                    }
+                }
+            }
+        }
+        let clamp = |a: usize| (crop[a][1] as usize).min(dims[a]) - crop[a][0] as usize;
+        let want_dims = std::array::from_fn(|a| if a == axis || a == 2 { dims[a] } else { clamp(a) });
+        prop_assert_eq!(cropped.dims, want_dims);
+        prop_assert!(cropped.buf.codes().unwrap().0 == &want[..]);
+    }
 }
 
 /// Opt-in (`SVS_PYTHON_EXPECT=local.svs.h5`, a store under `.scratch/stores`): every grid

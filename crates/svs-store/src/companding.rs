@@ -128,59 +128,99 @@ impl Companding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
+    /// NaN, non-positive and infinite values, the floor and clip codes, and invalid
+    /// descriptors.
     #[test]
-    fn edges() {
+    fn boundaries() {
         let c = Companding::standard(0.2, 0.5).unwrap();
-        assert_eq!(c.encode(0.0), 0);
-        assert_eq!(c.encode(-1.0), 0);
-        assert_eq!(c.encode(f32::NAN), 0);
-        assert_eq!(c.encode(f32::INFINITY), 255);
-        assert_eq!(c.encode(0.5), 255);
-        assert_eq!(c.encode(10.0), 255);
+        for (v, q) in [
+            (0.0, 0),
+            (-0.0, 0),
+            (-1.0, 0),
+            (f32::NEG_INFINITY, 0),
+            (f32::NAN, 0),
+            (1e-30, 0),
+            (f32::INFINITY, 255),
+            (0.5, 255),
+            (10.0, 255),
+        ] {
+            assert_eq!(c.encode(v), q, "{v}");
+        }
         assert_eq!(c.decode(0), 0.0);
-        assert!((c.decode(255) - 0.5).abs() < 1e-6);
-        assert!((c.decode(1) as f64 - c.floor()).abs() < 1e-9);
-        // Codes round-trip; code 1 decodes to the floor itself (x = 0), which is the
-        // boundary with code 0, so it is excluded.
-        for q in 2..=255u8 {
-            assert_eq!(c.encode(c.decode(q)), q, "{q}");
+        for (vref, vclip, decades, bits) in [
+            (0.0, 1.0, 4.0, 8),
+            (-0.1, 1.0, 4.0, 8),
+            (1.0, 0.5, 4.0, 8),
+            (f64::NAN, 1.0, 4.0, 8),
+            (0.1, f64::INFINITY, 4.0, 8),
+            (0.1, 1.0, 0.0, 8),
+            (0.1, 1.0, f64::NAN, 8),
+            (0.1, 1.0, 4.0, 1),
+            (0.1, 1.0, 4.0, 9),
+        ] {
+            assert!(
+                Companding::new(vref, vclip, decades, bits).is_err(),
+                "{vref} {vclip} {decades} {bits}"
+            );
         }
-        assert!(Companding::standard(0.0, 1.0).is_err());
-        assert!(Companding::standard(1.0, 0.5).is_err());
-        assert!(Companding::new(0.1, 1.0, 4.0, 9).is_err());
     }
 
-    #[test]
-    fn values_and_round_trip() {
-        // vref 0.1, vclip 1, D = 4: the floor is 1e-5 and the span 5 decades over 254 steps.
-        let c = Companding::standard(0.1, 1.0).unwrap();
-        assert!((c.floor() - 1e-5).abs() < 1e-15);
-        assert_eq!(c.encode(1e-4), 1 + (254.0f64 / 5.0).round() as u8); // one decade up
-        assert_eq!(c.encode(0.1), 1 + (254.0f64 * 4.0 / 5.0).round() as u8);
-        assert!((c.decode(c.encode(0.1)) / 0.1 - 1.0).abs() < 0.03);
-        // decode(encode(v)) is within half a code step (in log10) of v, above the floor.
-        let half_step = c.span() / c.steps() / 2.0;
-        for n in 0..1000 {
-            let v = 10f64.powf(-4.9 + 4.9 * f64::from(n) / 999.0);
-            let back = c.decode_f64(c.encode_f64(v));
-            assert!((back / v).log10().abs() <= half_step * (1.0 + 1e-9), "{v}");
-        }
-        // A fractional decades (the noise-aware floor).
-        let f = Companding::new(0.01525, 0.1374, 2.99975, 8).unwrap();
-        assert!((f.decode(1) as f64 / (0.01525 * 10f64.powf(-2.99975)) - 1.0).abs() < 1e-6);
-        assert_eq!(f.encode(0.1374), 255);
+    /// Valid descriptors, fractional decades included, and a value log-uniform over
+    /// two decades either side of [floor, vclip].
+    fn companding_and_value() -> impl Strategy<Value = (Companding, f64)> {
+        (-4.0..1.0f64, 0.0..2.0f64, 1.0..6.0f64, 2..=8u32, 0.0..1.0f64).prop_map(
+            |(log_vref, log_ratio, decades, bits, t)| {
+                let vref = 10f64.powf(log_vref);
+                let c = Companding::new(vref, vref * 10f64.powf(log_ratio), decades, bits).unwrap();
+                let (lo, hi) = (c.log_floor() - 2.0, c.vclip.log10() + 2.0);
+                (c, 10f64.powf(lo + t * (hi - lo)))
+            },
+        )
     }
 
-    #[test]
-    fn shader_params_reproduce_decode() {
-        let c = Companding::standard(0.01238, 0.122).unwrap();
-        let [a, b, m, _] = c.shader_params();
-        for q in 1..=255u8 {
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// decode∘encode is within half a code step (log10) of v between the floor and
+        /// vclip; at or below the floor the code is 0, at or above vclip the top code;
+        /// encode∘decode is the identity on codes ≥ 2; encode is monotone; the shader
+        /// uniforms reproduce decode.
+        #[test]
+        fn companding_round_trip((c, v) in companding_and_value(), q in any::<u8>(), w in 0.0..4.0f64) {
+            let top = ((1u32 << c.bits) - 1) as u8;
+            let q = q % top + 1; // 1..=top
+            let (floor, half_step) = (c.floor(), c.span() / c.steps() / 2.0);
+            let code = c.encode_f64(v);
+            prop_assert!(code <= top);
+            if v <= floor {
+                prop_assert_eq!(code, 0);
+            } else if v >= c.vclip {
+                prop_assert_eq!(code, top);
+            } else {
+                prop_assert!(code >= 1);
+                let back = c.decode_f64(code);
+                prop_assert!((back / v).log10().abs() <= half_step * (1.0 + 1e-9), "{} -> {} -> {}", v, code, back);
+            }
+            // Monotone: a larger value never has a smaller code.
+            prop_assert!(c.encode_f64(v * 10f64.powf(w)) >= code);
+            // Codes round-trip through f32 values; code 1 decodes to the floor itself
+            // (x = 0), the boundary with code 0, so it is excluded.
+            if q >= 2 {
+                prop_assert_eq!(c.encode(c.decode(q)), q);
+            }
+            prop_assert!((c.decode_f64(1) / floor - 1.0).abs() < 1e-12);
+            prop_assert!((c.decode_f64(top) / c.vclip - 1.0).abs() < 1e-12);
+            let [a, b, m, _] = c.shader_params();
+            prop_assert_eq!(m, f32::from(top));
             let u = f32::from(q) / m;
-            let v = (a * u + b).exp();
-            let want = c.decode(q);
-            assert!(((v - want) / want).abs() < 2e-5, "{q}: {v} {want}");
+            let (shader, want) = ((a * u + b).exp(), c.decode(q));
+            prop_assert!(((shader - want) / want).abs() < 2e-5, "{}: {} vs {}", q, shader, want);
         }
     }
 }

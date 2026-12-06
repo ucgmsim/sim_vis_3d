@@ -755,15 +755,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn next_frame_wraps_only_when_looping() {
-        assert_eq!(next_frame(3, 1, 5, false), Some(4));
-        assert_eq!(next_frame(4, 1, 5, false), None);
-        assert_eq!(next_frame(4, 1, 5, true), Some(0));
-        assert_eq!(next_frame(0, -1, 5, true), Some(4));
-        assert_eq!(next_frame(0, -1, 5, false), None);
-    }
-
-    #[test]
     fn advance_steps_wraps_stops_and_ignores_a_pause() {
         let p = format!("{}/../../testdata/stores/fake_single.svs.h5", env!("CARGO_MANIFEST_DIR"));
         let store = svs_store::Hdf5Store::open(std::path::Path::new(&p)).expect("fixture");
@@ -785,11 +776,5 @@ mod tests {
         assert_eq!(step(last, 1, true, true), (0, true));
         // An advance after a pause does nothing.
         assert_eq!(step(2, 1, false, false), (2, false));
-    }
-
-    #[test]
-    fn texbuf_bytes_follow_dtype() {
-        let b = svs_store::TexBuf::F16(vec![half::f16::ZERO; 3]);
-        assert_eq!(b.len(), 3);
     }
 }

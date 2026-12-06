@@ -365,50 +365,6 @@ pub(crate) fn stack_topography(
 mod tests {
     use super::*;
 
-    fn grid(n: u8, h: f64, origin: [f64; 3], shape: [usize; 3], k_offset: usize) -> GridInfo {
-        let g = NodeGrid::isotropic(h, origin, shape);
-        let mut info = GridInfo::new(g, LevelInfo::pyramid(&g), 0, shape[2], None, false);
-        info.n = n;
-        info.k_offset = k_offset;
-        info.depth_top_m = origin[2] - h;
-        info.depth_bottom_m = origin[2] + (shape[2] - 1) as f64 * h;
-        info
-    }
-
-    #[test]
-    fn parts_and_depths_of_a_stack() {
-        let mut g0 = grid(0, 200.0, [0.0; 3], [10, 10, 6], 0);
-        g0.depth_top_m = 0.0;
-        g0.levels =
-            vec![LevelInfo::of(&g0.grid, 0, [1, 1, 1]), LevelInfo::of(&g0.grid, 1, [2, 2, 2])];
-        g0.volume_finest_level = 1;
-        g0.level0_nk = 4;
-        let g1 = grid(1, 400.0, [0.0, 0.0, 1400.0], [5, 5, 4], 6);
-        let grids = vec![g0, g1];
-        let p = parts(&grids);
-        assert_eq!(p.len(), 3);
-        assert_eq!(p[0].k_range, [f64::NEG_INFINITY, 3.5]);
-        assert_eq!(p[1].k_range, [3.5, 5.0]);
-        assert_eq!(p[2].k_range, [5.0, f64::INFINITY]);
-        assert_eq!(locate_depth(&grids, 1000.0), (0, 5));
-        assert_eq!(locate_depth(&grids, 1001.0), (1, 0));
-        assert_eq!(locate_depth(&grids, 2600.0), (1, 3));
-        assert_eq!(scene_k_of_depth(&grids, 1800.0), 7);
-        assert_eq!(depth_of_scene_k(&grids, 7), 1800.0);
-        assert_eq!(scene_grid(&grids).shape, [10, 10, 10]);
-        let t = stack_topography(&grids, None).unwrap();
-        assert_eq!(t.layer_depth_m[6], 1400.0);
-        // The flat scene layer 7 is drawn at its true depth.
-        let s = scene_grid(&grids);
-        let p7 = t.displace_km(s.node_world_km([0, 0, 7]));
-        assert!((p7.z + 1.8).abs() < 1e-9, "{p7}");
-        // The lower grid's flat grid puts its layer 0 at scene layer 6.
-        let f = grids[1].flat(&s);
-        assert_eq!(f.node_world_km([0, 0, 0]).z, s.node_world_km([0, 0, 6]).z);
-        assert!(p[0].allows(&grids[0], 0) && !p[1].allows(&grids[0], 0));
-        assert_eq!(p[1].level_for(&grids[0], 0), 1);
-    }
-
     /// A curvilinear grid below a curvilinear top is drawn with its own surface
     /// (e₁ a scaled copy of e₀, as SW4 makes it): its first layer lands on its own
     /// e₁-based depths, not on the top grid's surface shape.

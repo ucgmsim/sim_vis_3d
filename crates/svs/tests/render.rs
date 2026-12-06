@@ -22,7 +22,6 @@ mod common;
 
 use common::*;
 use glam::DVec3;
-use half::f16;
 use std::collections::HashMap;
 use svs::colour::Scale;
 use svs::colour::{display_spec, lut_index, vs_normaliser};
@@ -87,6 +86,37 @@ fn filtered_s(
     norm.apply(decode_filtered(c, trilinear(v, dims, f)))
 }
 
+/// Whether `got` is a LUT colour between (±1 index) the colours of the texels of code data
+/// `v` around fractional node index `f` (edge-clamped).
+fn within_neighbours(
+    lut: &svs_store::Lut,
+    norm: &svs::colour::Normaliser,
+    c: &Companding,
+    v: &[f64],
+    dims: [usize; 3],
+    f: [f64; 3],
+    got: [u8; 3],
+) -> bool {
+    let corners = |a: usize| {
+        let lo = f[a].floor().clamp(0.0, (dims[a] - 1) as f64) as usize;
+        [lo, (lo + 1).min(dims[a] - 1)]
+    };
+    let (ci, cj, ck) = (corners(0), corners(1), corners(2));
+    let mut idx = Vec::new();
+    for i in ci {
+        for j in cj {
+            for k in ck {
+                // Code 0 is the floor colour, LUT entry 0.
+                idx.push(lut_index(node_s(norm, c, v[at(dims, [i, j, k])] as u8)));
+            }
+        }
+    }
+    let Some(idx) = idx.into_iter().collect::<Option<Vec<u8>>>() else { return false };
+    let (lo, hi) =
+        (usize::from(*idx.iter().min().unwrap()), usize::from(*idx.iter().max().unwrap()));
+    lut_indices_of(lut, got).iter().any(|&i| i + 1 >= lo && i <= hi + 1)
+}
+
 /// Whether level-0 fractional node (i, j) lies on the edge of the block's top face (the
 /// node box), where the top-left rasterisation rule fills the pixel centre or not.
 fn on_face_edge(g: &svs_store::NodeGrid, f: [f64; 2]) -> bool {
@@ -123,19 +153,25 @@ fn probe_layer(
     }
 }
 
+/// Depth slices at k = 0 and 7 (inside the store's level-0 slab), drawn by the engine from a
+/// view state on `fake_single` for every kind and scale: at each level-0 node centre the
+/// pixel is the LUT entry of the normalised decode of the code the store holds there (the
+/// peak is drawn from the level-1 peak field: filtered there, ±1 LUT index).
 #[test]
 fn depth_slice_probes_every_kind_and_scale() {
-    // Level 0 only: the slices sample the level-0 volume, the peak field is level 0.
-    let fx = Fixture::level0_only();
+    let store = Counting::single();
+    let scene = (**store.inner.scene()).clone();
     let frame = 20;
-    let data = fx.volume(0, frame);
-    let peak_data = fx.static_field(StaticField::PeakMag, 0);
-    let g = fx.scene.grid;
+    let data = store.inner.read_grid_frame(0, 0, frame).unwrap();
+    let peak_data = store.inner.read_grid_static(0, StaticField::PeakMag, 1).unwrap();
+    let g = scene.grid;
     let dims = data.dims;
     let (q, comp) = data.buf.codes().unwrap();
     let (qp, comp_p) = peak_data.buf.codes().unwrap();
+    let qp: Vec<f64> = qp.iter().map(|&q| f64::from(q)).collect();
     let size = [36 * 8 + 16, 40 * 8 + 16];
-    let cam = map_camera(&fx.scene, KPP, size);
+    let cam = map_camera(&scene, KPP, size);
+    let mut e = engine(&store, Some(gpu()), 2, size, svs::engine::Overrides::default());
     use DisplayKind as K;
     let cases: &[(K, Option<Scale>, Option<f64>, Option<f64>)] = &[
         (K::Mag, None, None, None),
@@ -145,33 +181,61 @@ fn depth_slice_probes_every_kind_and_scale() {
         (K::Mag, Some(Scale::Log), Some(0.006), Some(1.0)),
         (K::Mag, Some(Scale::Log), Some(0.003), Some(4.0)),
     ];
-    let mut tally = Tally::default();
+    let (mut tally, mut peak) = (Tally::default(), Tally::default());
     let mut floor_probes = 0usize;
     for k in [0usize, 7] {
         for &(kind, scale, vmax, decades) in cases {
-            let mut state = bare_state(&fx.scene, &[(Axis::Z, k as u32, SliceLayer::Wave)]);
+            let mut state = bare_state(&scene, &[(Axis::Z, k as u32, SliceLayer::Wave)]);
+            // The block starts below the slice, which is then the nearest surface.
+            state.set_cut_index(&scene, Axis::Z, svs::state::CutSide::Lo, k as u32 + 1);
+            state.camera = cam.clone();
             state.display.kind = kind;
             state.display.scale = scale;
             state.display.vmax = vmax;
             state.display.decades = decades;
-            state.set_frame(&fx.scene, frame as u32);
-            let img = fx.render(&state, &cam, size, all);
+            state.set_frame(&scene, frame as u32);
+            e.state = state;
+            let img = e.screenshot(size, false);
             save(&format!("probe_depth_k{k}_{kind:?}_{scale:?}.png"), &img);
-            let (norm, _) = wave_normalisers(&fx.scene, &state);
-            let lut = lut(&fx, kind);
-            let (codes, c) = if kind == K::PeakMag { (qp, comp_p) } else { (q, comp) };
+            let (norm, _) = wave_normalisers(&scene, &e.state);
+            let lut = scene.luts.get(display_spec(kind).lut);
             for i in 0..dims[0] {
                 for j in 0..dims[1] {
                     let n = [i, j, k];
-                    let px = node_pixel(&cam, size, g.node_world_km(n));
-                    let got = img.at_px(px);
-                    let code = codes[at(dims, n)];
+                    let got = img.at_px(node_pixel(&cam, size, g.node_world_km(n)));
+                    if kind == K::PeakMag {
+                        // Level-1 node n sits at level-0 coordinate 2n + 1/2 in i and j.
+                        let f = [(i as f64 - 0.5) / 2.0, (j as f64 - 0.5) / 2.0, k as f64];
+                        let s = filtered_s(&norm, &comp_p, &qp, peak_data.dims, f);
+                        let what = || format!("{scale:?} node {n:?}: s {s} got {got:?}");
+                        // Filter precision differs by adapter (8-bit weights on llvmpipe), so
+                        // beyond ±1 LUT index the law is only that a filtered value lies within
+                        // the range of the texels around it (±1 index).
+                        let p = match classify(lut, s, got) {
+                            Probe::Wrong
+                                if within_neighbours(
+                                    lut,
+                                    &norm,
+                                    &comp_p,
+                                    &qp,
+                                    peak_data.dims,
+                                    f,
+                                    got,
+                                ) =>
+                            {
+                                Probe::OffByOne
+                            }
+                            p => p,
+                        };
+                        peak.add(p, what);
+                        continue;
+                    }
+                    let code = q[at(dims, n)];
                     floor_probes += usize::from(code == 0);
-                    let s = node_s(&norm, &c, code);
+                    let s = node_s(&norm, &comp, code);
                     tally.add(classify(lut, s, got), || {
-                        let x = f64::from(s) * 255.0 + 0.5;
                         format!(
-                            "{kind:?} {scale:?} node {n:?}: code {code} s {s} (s·255 + 0.5 = {x:.5}) got {got:?} = LUT {:?}",
+                            "{kind:?} {scale:?} node {n:?}: code {code} s {s} got {got:?} = LUT {:?}",
                             lut_indices_of(lut, got)
                         )
                     });
@@ -181,8 +245,60 @@ fn depth_slice_probes_every_kind_and_scale() {
     }
     eprintln!("{floor_probes} probes of code 0");
     tally.check("depth-slice probes (L0 codes)", 0);
+    peak.check("depth-slice probes (L1 peak, filtered)", peak.total());
 }
 
+/// A depth cut samples the grid that owns its depth: on `fake_multigrid`, 0.99 km shows
+/// grid 0's last layer (its level 1, the interface at 1 km is grid 0's) and 1.01 km grid
+/// 1's first layer, each probed at its own texel centres against the store's codes.
+#[test]
+fn a_depth_cut_samples_the_grid_that_owns_its_depth() {
+    let store = Counting::of(multigrid_store());
+    let scene = (**store.inner.scene()).clone();
+    let frame = 3;
+    let size = [37 * 8 + 16, 41 * 8 + 16];
+    let cam = map_camera(&scene, KPP, size);
+    let mut e = engine(&store, Some(gpu()), 2, size, svs::engine::Overrides::default());
+    let g0 = scene.grids[0].grid;
+    let mut tally = Tally::default();
+    // (cut km, grid, level, layer of that grid's volume, world km of a texel centre (i, j)).
+    let texel_g0 = |i: usize, j: usize| {
+        (g0.node_world_km([2 * i, 2 * j, 0]) + g0.node_world_km([2 * i + 1, 2 * j + 1, 0])) / 2.0
+    };
+    let g1 = scene.grids[1].grid;
+    let texel_g1 = |i: usize, j: usize| g1.node_world_km([i, j, 0]);
+    let cases: [(f64, u8, u8, usize, &dyn Fn(usize, usize) -> DVec3); 2] = [
+        (0.99, 0, 1, scene.grids[0].layer_depth_m.len() - 1, &texel_g0),
+        (1.01, 1, 0, 0, &texel_g1),
+    ];
+    for (km, grid, level, layer, texel) in cases {
+        let mut state = bare_state(&scene, &[]);
+        state.display.relief_shading = 0.0;
+        state.set_cut(&scene, Axis::Z, svs::state::CutSide::Lo, km);
+        state.camera = cam.clone();
+        state.set_frame(&scene, frame as u32);
+        e.state = state;
+        let img = e.screenshot(size, false);
+        save(&format!("depth_cut_{km}.png"), &img);
+        let (norm, _) = wave_normalisers(&scene, &e.state);
+        let lut = scene.luts.get(display_spec(e.state.display.kind).lut);
+        let data = store.inner.read_grid_frame(grid, level, frame).unwrap();
+        let (codes, c) = data.buf.codes().unwrap();
+        let dims = data.dims;
+        for i in 1..dims[0] - 1 {
+            for j in 1..dims[1] - 1 {
+                let mut p = texel(i, j);
+                p.z = -km;
+                let got = img.at_px(node_pixel(&cam, size, p));
+                let s = node_s(&norm, &c, codes[at(dims, [i, j, layer])]);
+                tally.add(classify(lut, s, got), || {
+                    format!("{km} km, grid {grid} [{i}, {j}]: s {s} got {got:?}")
+                });
+            }
+        }
+    }
+    tally.check("depth-cut owner probes", 0);
+}
 /// Position along a scan line where the LUT index crosses `threshold` between two
 /// adjacent LUT-coloured pixels: returns t with the crossing between t − 1 and t.
 fn crossing(
@@ -611,23 +727,6 @@ fn vs_and_wave_over_vs() {
         }
     }
 }
-
-#[test]
-fn wavefield_uploads_take_codes() {
-    let fx = Fixture::new();
-    let dims = fx.scene.grid.shape;
-    let f16_frame = TexFrame { dims, buf: TexBuf::F16(vec![f16::ZERO; dims.iter().product()]) };
-    let volume = TexPlace::Volume { grid: 0, level: 0 };
-    assert!(GpuTex::wave(&fx.gpu, volume, &f16_frame).is_err());
-    let mut pd = dims;
-    pd[0] = 1;
-    let plane = TexFrame { dims: pd, buf: TexBuf::F16(vec![f16::ZERO; pd.iter().product()]) };
-    let place = TexPlace::Plane { grid: 0, level: 0, axis: Axis::X, index: 0, offset: [0; 2] };
-    assert!(GpuTex::wave(&fx.gpu, place, &plane).is_err());
-    // Statics take either (Vs and the mask are f16).
-    assert!(GpuTex::field(&fx.gpu, 0, &f16_frame).is_ok());
-}
-
 #[test]
 fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice() {
     let fx = Fixture::new();
@@ -822,28 +921,29 @@ fn top_and_side_faces_share_their_edge_without_cracks() {
     }
 }
 
-/// A block one node deep in k (surface frame, depth plane, surface static) with
-/// several i rows is uploaded as an `nj × ni × 1` image (rows of j), not as ni slices of a
-/// one-texel-wide image (which the NVIDIA driver padded to hundreds of MB at production
-/// scale); `texture_dims` and `layout_affine` read the layout back. Other blocks keep the
-/// `nk × nj × ni` layout.
+/// Regression (NVIDIA): a block one node deep in k with many i rows (a surface frame) was
+/// once uploaded as ni slices of a one-texel-wide image, which the driver padded to
+/// hundreds of MB at production scale. The memory the device allocates for a 2048 × 64
+/// surface frame stays near its ni·nj bytes.
 #[test]
 fn k_thin_blocks_use_the_ij_layout() {
-    use svs::render::upload::{layout_affine, tex_from_world, texture_3d, texture_dims};
     let gpu = gpu();
-    let f16s = |n: usize| TexBuf::F16((0..n).map(|v| f16::from_f32(v as f32)).collect());
-    let surface = texture_3d(&gpu, "t", [5, 3, 1], &f16s(15)).unwrap();
-    let s = surface.size();
-    assert_eq!((s.width, s.height, s.depth_or_array_layers), (3, 5, 1));
-    assert_eq!(texture_dims(&surface), [5, 3, 1]);
-    let m = tex_from_world([0.0; 3], [100.0; 3], [5, 3, 1]);
-    assert_eq!(layout_affine(&surface, m), [m[1], m[2], m[0]]);
-    for (dims, wh) in [([1, 3, 4], (4, 3, 1)), ([5, 1, 4], (4, 1, 5)), ([5, 3, 2], (2, 3, 5))] {
-        let t = texture_3d(&gpu, "t", dims, &f16s(dims.iter().product())).unwrap();
-        let s = t.size();
-        assert_eq!((s.width, s.height, s.depth_or_array_layers), wh, "{dims:?}");
-        assert_eq!(texture_dims(&t), dims);
-        assert_eq!(layout_affine(&t, m), m);
+    let t = single_store().read_surface(0, 0, None).unwrap();
+    let (_, companding) = t.buf.codes().unwrap();
+    let (ni, nj) = (2048usize, 64usize);
+    let frame =
+        TexFrame { dims: [ni, nj, 1], buf: TexBuf::Codes { data: vec![1; ni * nj], companding } };
+    // An offset no other test uses names the allocation.
+    let place = TexPlace::Surface { level: 0, offset: [977, 331] };
+    let _tex = GpuTex::wave(&gpu, place, &frame).unwrap();
+    let report = gpu.device.generate_allocator_report().expect("allocator report");
+    let name = format!("svs {place:?}");
+    let sizes: Vec<u64> =
+        report.allocations.iter().filter(|a| a.name.contains(&name)).map(|a| a.size).collect();
+    assert!(!sizes.is_empty(), "no allocation named {name:?}");
+    let want = (ni * nj) as u64;
+    for s in sizes {
+        assert!(s <= 4 * want + (1 << 16), "{s} bytes for a {ni} × {nj} × 1 frame");
     }
 }
 

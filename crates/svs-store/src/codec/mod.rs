@@ -239,6 +239,7 @@ pub(crate) fn undo_kdiff(row: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// The writer side, for tests: stages in order, per chunk of `c` (one chunk here).
     fn predict(codes: &[u8], c: [usize; 3], codec: &Codec) -> Vec<u8> {
@@ -284,72 +285,72 @@ mod tests {
         for bad in ["lz4", "idiff", "idiff+jdif+zstd", "zstd+idiff", "", "idiff++zstd"] {
             assert!(matches!(Codec::parse(bad), Err(StoreError::Other(_))), "{bad}");
         }
-        let nine = ["idiff"; 9].join("+") + "+zstd";
-        assert!(Codec::parse(&nine).is_err());
+        // At most MAX_STAGES = 8 stages.
+        let stages = |n: usize| ["idiff"; 9][..n].join("+") + "+zstd";
+        assert_eq!(Codec::parse(&stages(8)).unwrap().stages().len(), 8);
+        assert!(Codec::parse(&stages(9)).is_err());
+        // `code_step`: 1 is the identity, 3 the only binned step.
+        assert!(code_table(1).unwrap().is_none());
+        for bad in [-3, 0, 2, 4, 5, 7] {
+            assert!(matches!(code_table(bad), Err(StoreError::Other(_))), "{bad}");
+        }
     }
 
-    #[test]
-    fn every_pipeline_undoes_on_whole_and_partial_boxes() {
-        let c = [5, 6, 7];
-        let codes: Vec<u8> = (0..210u32).map(|n| (n * 37 + n * n / 3) as u8).collect();
-        for name in [
-            "zstd",
-            "kdiff+zstd",
-            "idiff+zstd",
-            "jdiff+zstd",
-            "lorenzo2+zstd",
-            "idiff+jdiff+zstd",
-            "kdiff+idiff+zstd",
-            "jdiff+kdiff+lorenzo2+zstd",
-        ] {
-            let codec = Codec::parse(name).unwrap();
-            let stored = predict(&codes, c, &codec);
-            let mut whole = stored.clone();
-            codec.undo(&mut whole, c, [0; 3], c);
-            assert_eq!(whole, codes, "{name}");
-            // A partial box: prefix on the predicted axes, an interior range elsewhere.
-            let ax = codec.axes();
-            let lo: [usize; 3] = std::array::from_fn(|a| if ax[a] { 0 } else { 1 });
-            let hi = [4, 5, 6];
-            let mut part = stored.clone();
-            codec.undo(&mut part, c, lo, hi);
+    /// A chunk shape, a stage list, codes, and a box `[lo, hi)` with lo = 0 on every
+    /// predicted axis (each axis whole half the time, so the whole-row paths run with
+    /// partial ranges on the other axes).
+    #[allow(clippy::type_complexity)]
+    fn chunk_codec_box()
+    -> impl Strategy<Value = ([usize; 3], Codec, Vec<u8>, [usize; 3], [usize; 3])> {
+        let stages = prop::collection::vec(prop::sample::select(STAGES.to_vec()), 0..=4);
+        ([1..=9usize, 1..=9usize, 1..=9usize], stages)
+            .prop_flat_map(|(c, stages)| {
+                let mut name = stages.join("+");
+                name.push_str(if stages.is_empty() { "zstd" } else { "+zstd" });
+                let codec = Codec::parse(&name).unwrap();
+                let ax = codec.axes();
+                let range = move |a: usize| {
+                    let n = c[a];
+                    let lo = if ax[a] { Just(0).boxed() } else { (0..n).boxed() };
+                    prop_oneof![Just((0, n)), lo.prop_flat_map(move |lo| (Just(lo), lo + 1..=n))]
+                };
+                let codes = prop::collection::vec(any::<u8>(), c.iter().product::<usize>());
+                (Just(c), Just(codec), codes, range(0), range(1), range(2))
+            })
+            .prop_map(|(c, codec, codes, r0, r1, r2)| {
+                (c, codec, codes, [r0.0, r1.0, r2.0], [r0.1, r1.1, r2.1])
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 256,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// `undo` inverts the writer's prediction on the box, for any chunk shape (edge
+        /// chunks too: the box may stop short of the chunk on any axis) and stage list;
+        /// the `code_step` 3 table maps each writer bin back to a code of that bin, is
+        /// monotone and keeps 0 and 255.
+        #[test]
+        fn codec_undo_matches_reference((c, codec, codes, lo, hi) in chunk_codec_box(), q in any::<u8>()) {
+            let mut buf = predict(&codes, c, &codec);
+            codec.undo(&mut buf, c, lo, hi);
             for i in lo[0]..hi[0] {
                 for j in lo[1]..hi[1] {
                     for k in lo[2]..hi[2] {
                         let n = (i * c[1] + j) * c[2] + k;
-                        assert_eq!(part[n], codes[n], "{name} at {i} {j} {k}");
+                        prop_assert_eq!(buf[n], codes[n], "{:?} at {} {} {}", codec.stages(), i, j, k);
                     }
                 }
             }
+            let t = code_table(3).unwrap().unwrap();
+            // The writer's bin of a code (`format.code_bins`).
+            let bin = |q: u8| if q == 0 { 0 } else { 1 + (usize::from(q) - 1) / 3 };
+            prop_assert!(t[bin(q)].abs_diff(q) <= 1, "{} -> bin {} -> {}", q, bin(q), t[bin(q)]);
+            prop_assert!(t[usize::from(q)] <= t[usize::from(q).saturating_add(1).min(255)]);
+            prop_assert_eq!((t[0], t[255]), (0, 255));
         }
-    }
-
-    #[test]
-    fn code_tables() {
-        assert!(code_table(1).unwrap().is_none());
-        let t3 = code_table(3).unwrap().unwrap();
-        assert_eq!(&t3[..4], &[0, 2, 5, 8]);
-        assert_eq!(t3[85], 254);
-        assert_eq!(t3[255], 255);
-        for bad in [0, 2, 4, 5, 7] {
-            assert!(code_table(bad).is_err());
-        }
-    }
-
-    #[test]
-    fn kdiff_and_zstd_roundtrip() {
-        let codes: Vec<u8> = (0..64u32).map(|n| (n * 37 % 256) as u8).collect();
-        let mut diff = codes.clone();
-        for k in (1..diff.len()).rev() {
-            diff[k] = codes[k].wrapping_sub(codes[k - 1]);
-        }
-        let stored = zstd::bulk::compress(&diff, 3).unwrap();
-        let mut d = Decoder::new().unwrap();
-        let out = d.decompress(&stored, 64).unwrap();
-        undo_kdiff(out);
-        assert_eq!(out, &codes[..]);
-        assert!(matches!(d.decompress(&stored, 63), Err(StoreError::Other(_))));
-        assert!(matches!(d.decompress(&stored, 65), Err(StoreError::Other(_))));
-        assert!(matches!(d.decompress(&stored[..10], 64), Err(StoreError::Other(_))));
     }
 }

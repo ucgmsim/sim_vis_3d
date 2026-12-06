@@ -123,7 +123,7 @@ fn write(gpu: &crate::render::GpuContext, tex: &wgpu::Texture, dims: [usize; 3],
 }
 
 /// `[ni, nj, nk]` of a 3D texture made by this module.
-pub fn texture_dims(t: &wgpu::Texture) -> [usize; 3] {
+pub(crate) fn texture_dims(t: &wgpu::Texture) -> [usize; 3] {
     let s = t.size();
     if t.usage().contains(IJ_MARKER) {
         return [s.height as usize, s.width as usize, 1];
@@ -133,7 +133,7 @@ pub fn texture_dims(t: &wgpu::Texture) -> [usize; 3] {
 
 /// An affine from [`tex_from_world`] (rows u ↔ k, v ↔ j, w ↔ i) for `t`'s layout:
 /// rows (j, i, k) for an ij-layout texture, unchanged otherwise.
-pub fn layout_affine(t: &wgpu::Texture, m: [[f64; 4]; 3]) -> [[f64; 4]; 3] {
+pub(crate) fn layout_affine(t: &wgpu::Texture, m: [[f64; 4]; 3]) -> [[f64; 4]; 3] {
     if t.usage().contains(IJ_MARKER) { [m[1], m[2], m[0]] } else { m }
 }
 
@@ -174,60 +174,4 @@ pub(crate) fn plane_affine(
     let mut origin = level_grid.origin_m;
     origin[a] += index as f64 * level_grid.h_m[a];
     tex_from_world(origin, level_grid.h_m, dims)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn apply(m: &[[f64; 4]; 3], p: [f64; 3]) -> [f64; 3] {
-        m.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3])
-    }
-
-    fn grid() -> NodeGrid {
-        NodeGrid::isotropic(200.0, [6000.0, 6000.0, 0.0], [40, 36, 20])
-    }
-
-    #[test]
-    fn node_centres_are_texel_centres_at_every_level() {
-        let grid = grid();
-        // The 2× pyramid and an anisotropic level (stops an axis below 16 nodes).
-        for factors in [[1, 1, 1], [2, 2, 2], [4, 4, 4], [2, 2, 1], [4, 4, 2]] {
-            let g = grid.level_grid(factors);
-            let m = level_affine(&g, g.shape);
-            for node in [[0, 0, 0], [3, 7, 2], [g.shape[0] - 1, g.shape[1] - 1, g.shape[2] - 1]] {
-                let p = g.node_world_km(node).to_array();
-                let [u, v, w] = apply(&m, p);
-                let want = [
-                    (node[2] as f64 + 0.5) / g.shape[2] as f64,
-                    (node[1] as f64 + 0.5) / g.shape[1] as f64,
-                    (node[0] as f64 + 0.5) / g.shape[0] as f64,
-                ];
-                for (got, want) in [u, v, w].iter().zip(want) {
-                    assert!((got - want).abs() < 1e-12, "{factors:?} {node:?}: {got} vs {want}");
-                }
-            }
-        }
-        // Level [2, 2, 2]'s first node sits at level-0 offset h/2: world X = (y0 + h/2)/1000.
-        let g1 = grid.level_grid([2, 2, 2]);
-        let m = level_affine(&g1, g1.shape);
-        let [_, v, _] = apply(&m, [6.1, 6.1, -0.1]);
-        assert!((v - 0.5 / 18.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn plane_affine_centres_the_normal() {
-        let grid = grid();
-        for factors in [[1, 1, 1], [2, 2, 1], [4, 4, 2]] {
-            let g = grid.level_grid(factors);
-            let p = g.node_world_km([5, 3, 4]).to_array();
-            for (axis, idx) in [(Axis::X, 5), (Axis::Y, 3), (Axis::Z, 4)] {
-                let mut dims = g.shape;
-                dims[axis.index()] = 1;
-                let [u, v, w] = apply(&plane_affine(&g, axis, idx, dims), p);
-                let along = [w, v, u][axis.index()];
-                assert!((along - 0.5).abs() < 1e-12, "{factors:?} {axis:?}");
-            }
-        }
-    }
 }

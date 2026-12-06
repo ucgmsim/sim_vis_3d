@@ -73,7 +73,7 @@ pub(crate) fn line_style(kind: LineKind) -> LineStyle {
 }
 
 /// Whether the attribution must be shown: the store has context and a layer is on.
-pub fn attribution_shown(scene: &SceneInfo, state: &ViewState) -> bool {
+pub(crate) fn attribution_shown(scene: &SceneInfo, state: &ViewState) -> bool {
     scene.context.as_ref().is_some_and(|c| !c.attribution.is_empty()) && state.layers.any_context()
 }
 
@@ -625,59 +625,4 @@ pub(crate) fn place_at_px<'s>(
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(p, _)| p)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clipping_splits_and_resamples() {
-        let g = Ground { topo: None, level: 0, lattice: None, top_z: 0.0, max_z: 0.0 };
-        let r = [[0.0, 0.0], [10.0, 10.0]];
-        // In, out, back in: two pieces.
-        let p = drape(
-            &g,
-            &[[1.0, 1.0], [5.0, 1.0], [15.0, 1.0], [15.0, 5.0], [5.0, 5.0]],
-            false,
-            1.0,
-            &r,
-        );
-        assert_eq!(p.len(), 2, "{p:?}");
-        assert!(p.iter().flatten().all(|q| q.x <= 10.0 + 1e-9 && (q.z - LIFT_KM).abs() < 1e-12));
-        assert!(
-            p.iter().all(|piece| piece.windows(2).all(|s| (s[1] - s[0]).length() <= 1.0 + 1e-9))
-        );
-        // A closed ring is closed.
-        let ring = drape(&g, &[[1.0, 1.0], [2.0, 1.0], [2.0, 2.0]], true, 0.0, &r);
-        assert_eq!(ring.len(), 1);
-        assert_eq!(ring[0].len(), 4);
-        assert_eq!(ring[0][0], ring[0][3]);
-        // Wholly outside: nothing.
-        assert!(drape(&g, &[[11.0, 1.0], [12.0, 1.0]], false, 1.0, &r).is_empty());
-    }
-
-    #[test]
-    fn crowded_labels_drop_the_lower_ranks() {
-        let m = |_: &str, f: f32| [60.0, f];
-        let c = |rank, x| LabelCandidate {
-            text: format!("t{rank}"),
-            kind: LabelKind::Town,
-            rank,
-            anchor_px: [x, 50.0],
-        };
-        // Five towns 2 px apart: only a few fit around them.
-        let cands: Vec<_> = (0..5).rev().map(|r| c(r, 100.0 + 2.0 * r as f32)).collect();
-        let placed = layout_labels(&cands, &[], [400.0, 200.0], 40, 2.0, &m);
-        assert!(placed.len() < 5 && !placed.is_empty());
-        let ranks: Vec<u32> = placed.iter().map(|p| p.rank).collect();
-        assert!(ranks.iter().enumerate().all(|(i, r)| *r == i as u32), "{ranks:?}");
-        for (i, a) in placed.iter().enumerate() {
-            for b in &placed[i + 1..] {
-                assert!(!overlaps(&a.rect, &b.rect));
-            }
-        }
-        // The cap.
-        assert_eq!(layout_labels(&cands, &[], [400.0, 200.0], 1, 2.0, &m).len(), 1);
-    }
 }

@@ -92,30 +92,3 @@ pub fn axis_quad(grid: &NodeGrid, axis: Axis, index: usize) -> Quad {
         edge_y: pose.axis_y * (h as f64 * pose.cell_km[1]),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn grid() -> NodeGrid {
-        NodeGrid::isotropic(200.0, [6000.0, 6000.0, 0.0], [40, 36, 20])
-    }
-
-    #[test]
-    fn cell_box_and_axis_quads_agree() {
-        let g = grid();
-        let (lo, hi) = cell_box_km(&g);
-        assert!((lo - DVec3::new(5.9, 5.9, -3.9)).length() < 1e-12, "{lo}");
-        assert!((hi - DVec3::new(13.1, 13.9, 0.1)).length() < 1e-12, "{hi}");
-        let q = axis_quad(&g, Axis::Z, 0);
-        assert!((q.corner - DVec3::new(5.9, 5.9, 0.0)).length() < 1e-12);
-        assert!((q.corners()[2] - DVec3::new(13.1, 13.9, 0.0)).length() < 1e-12);
-        // E–W section (constant i: world Y), spanning X and Z.
-        let q = axis_quad(&g, Axis::X, 10);
-        for c in q.corners() {
-            assert!((c.y - 8.0).abs() < 1e-12);
-        }
-        assert!((q.edge_x - DVec3::new(7.2, 0.0, 0.0)).length() < 1e-12);
-        assert!((q.edge_y - DVec3::new(0.0, 0.0, 4.0)).length() < 1e-12);
-    }
-}

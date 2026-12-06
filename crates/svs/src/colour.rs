@@ -147,25 +147,43 @@ pub fn lut_index(s: f32) -> Option<u8> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn scales() {
-        let lin = Normaliser::new(Scale::Linear, 2.0, 2.0).unwrap();
-        assert_eq!(lin.apply(1.0), 0.5);
-        assert!(lin.apply(f64::NAN).is_nan());
-        assert_eq!(lin.apply(f64::INFINITY), 1.0);
-        assert_eq!(lin.apply(f64::NEG_INFINITY), 0.0);
-        let log = Normaliser::new(Scale::Log, 2.0, 2.0).unwrap();
-        assert_eq!(log.apply(2.0), 1.0);
-        assert!((log.apply(0.2) - 0.5).abs() < 1e-6);
-        assert_eq!(log.apply(0.02), 0.0);
-        assert_eq!(log.apply(-0.0), 0.0);
-        assert!(log.apply(f64::NAN).is_nan());
-        assert!((log.vmin() - 0.02).abs() < 1e-15);
-        let vs = vs_normaliser(500.0, 5000.0).unwrap();
-        assert_eq!((vs.scale, vs.vmax), (Scale::Log, 5000.0));
-        assert!((vs.decades - 1.0).abs() < 1e-15);
-        assert_eq!(slip_normaliser(3.0).unwrap().apply(1.5), 0.5);
-        assert_eq!(normaliser_for(DisplayKind::Mag, 0.1, None, None).unwrap().scale, Scale::Log);
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// Every normaliser is monotone, clamped to [0, 1], maps vmin and vmax to 0 and 1,
+        /// keeps NaN and sends ±inf to 1/0; the Vs and slip constructors map their range ends.
+        #[test]
+        fn normaliser_monotone_and_clamped(
+            log in any::<bool>(),
+            vmax in 1e-3f64..1e4,
+            decades in 0.1f64..6.0,
+            a in -1e5f64..1e5,
+            b in -1e5f64..1e5,
+            p1 in 1.0f64..1e3,
+            ratio in 1.01f64..1e3,
+        ) {
+            let scale = if log { Scale::Log } else { Scale::Linear };
+            let n = Normaliser::new(scale, vmax, decades).unwrap();
+            let (lo, hi) = (a.min(b), a.max(b));
+            let (sl, sh) = (n.apply(lo), n.apply(hi));
+            prop_assert!((0.0..=1.0).contains(&sl) && (0.0..=1.0).contains(&sh));
+            prop_assert!(sl <= sh, "{lo} -> {sl}, {hi} -> {sh}");
+            prop_assert!(n.apply(f64::NAN).is_nan());
+            prop_assert_eq!(n.apply(f64::INFINITY), 1.0);
+            prop_assert_eq!(n.apply(f64::NEG_INFINITY), 0.0);
+            prop_assert!((n.apply(vmax) - 1.0).abs() < 1e-6);
+            if log {
+                prop_assert!(n.apply(n.vmin()).abs() < 1e-6);
+            } else {
+                prop_assert_eq!(n.apply(0.0), 0.0);
+            }
+            let vs = vs_normaliser(p1, p1 * ratio).unwrap();
+            prop_assert!(vs.apply(p1).abs() < 1e-5 && (vs.apply(p1 * ratio) - 1.0).abs() < 1e-5);
+            let slip = slip_normaliser(vmax).unwrap();
+            prop_assert!(slip.apply(0.0) == 0.0 && (slip.apply(vmax) - 1.0).abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -191,13 +209,5 @@ mod tests {
         assert_eq!(lut_index(2.0), Some(255));
         assert_eq!(lut_index(0.5), Some(128)); // 127.5 rounds half up
         assert_eq!(lut_index(1.0 / 255.0), Some(1));
-    }
-
-    #[test]
-    fn magnitude_kinds() {
-        for k in DisplayKind::ALL {
-            let spec = display_spec(*k);
-            assert_eq!((spec.scale, spec.lut), (Scale::Log, LutName::Magnitude));
-        }
     }
 }

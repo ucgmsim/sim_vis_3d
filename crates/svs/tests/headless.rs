@@ -320,19 +320,43 @@ fn orbit_pan_and_zoom_move_the_camera() {
     assert_ne!(h.state().camera.target_km, c2.target_km);
 
     // Wheel zooms towards the pointer: closer, and the point under it stays put.
-    let c3 = h.state().camera;
     let at = r.center() + Vec2::new(120.0, -60.0);
     let px = (at - r.min) * h.ctx.pixels_per_point();
-    let ray = c3.ray_through_pixel(h.gui.view_px(), [f64::from(px.x) - 0.5, f64::from(px.y) - 0.5]);
-    let (_, _, f) = c3.basis();
-    let te = interact::exaggerate(&c3, DVec3::from_array(c3.target_km));
-    let (o, d) = (interact::exaggerate(&c3, ray.origin_km), interact::exaggerate(&c3, ray.dir));
-    let under = interact::unexaggerate(&c3, o + d * ((te - o).dot(f) / d.dot(f)));
+    // The point under the pointer in the target's view-depth plane.
+    let under = |h: &Harness, c3: &Camera| {
+        let ray =
+            c3.ray_through_pixel(h.gui.view_px(), [f64::from(px.x) - 0.5, f64::from(px.y) - 0.5]);
+        let (_, _, f) = c3.basis();
+        let te = interact::exaggerate(c3, DVec3::from_array(c3.target_km));
+        let (o, d) = (interact::exaggerate(c3, ray.origin_km), interact::exaggerate(c3, ray.dir));
+        interact::unexaggerate(c3, o + d * ((te - o).dot(f) / d.dot(f)))
+    };
+    let c3 = h.state().camera;
+    let p = under(&h, &c3);
     h.wheel(at, 100.0);
     let c4 = h.state().camera;
     assert!(c4.distance_km < c3.distance_km * 0.9, "{} → {}", c3.distance_km, c4.distance_km);
-    let q = h.screen(under);
+    let q = h.screen(p);
     assert!((q - at).length() < 0.5, "{at:?} → {q:?}");
+
+    // Orthographic: the wheel shrinks the view height and keeps the point under the pointer.
+    let height = |c: &Camera| match c.projection {
+        svs::camera::Projection::Orthographic { height_km } => height_km,
+        _ => f64::NAN,
+    };
+    h.set_camera(Camera {
+        projection: svs::camera::Projection::Orthographic { height_km: 20.0 },
+        vertical_exaggeration: 2.0,
+        ..c4
+    });
+    h.frame(vec![]);
+    let c5 = h.state().camera;
+    let p = under(&h, &c5);
+    h.wheel(at, 100.0);
+    let c6 = h.state().camera;
+    assert!(height(&c6) < height(&c5) * 0.9, "{} → {}", height(&c5), height(&c6));
+    let q = h.screen(p);
+    assert!((q - at).length() < 0.5, "orthographic: {at:?} → {q:?}");
 }
 
 #[test]

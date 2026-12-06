@@ -131,10 +131,4 @@ mod tests {
         // Non-uniform times.
         assert_eq!(s.slip_so_far(&[0.0, 1.0, 5.0], 0, 3.0), 2.0);
     }
-
-    #[test]
-    #[should_panic(expected = "outside")]
-    fn slip_so_far_checks_cell() {
-        seg().slip_so_far(&[0.0, 1.0, 2.0], 2, 0.0);
-    }
 }

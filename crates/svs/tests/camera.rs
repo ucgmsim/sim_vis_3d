@@ -1,32 +1,9 @@
-//! Camera maths: basis, exaggeration, one project/unproject/matrices round trip, the
-//! orthographic scale and points behind the camera.
+//! Camera maths: the yaw/pitch/exaggeration meaning, the basis, project/unproject/matrices
+//! laws over arbitrary cameras, the orthographic scale and points behind the camera.
 
 use glam::DVec3;
+use proptest::prelude::*;
 use svs::camera::{Camera, Projection};
-
-fn cameras() -> Vec<Camera> {
-    let mut out = Vec::new();
-    for projection in [
-        Projection::Perspective { fov_y_deg: 30.0 },
-        Projection::Perspective { fov_y_deg: 70.0 },
-        Projection::Orthographic { height_km: 12.0 },
-    ] {
-        for (yaw, pitch) in [(225.0, 35.0), (0.0, 0.0), (180.0, 90.0), (59.0, -40.0), (300.0, 89.0)]
-        {
-            for e in [1.0, 3.0] {
-                out.push(Camera {
-                    target_km: [9.5, 7.0, -2.0],
-                    yaw_deg: yaw,
-                    pitch_deg: pitch,
-                    distance_km: 25.0,
-                    projection,
-                    vertical_exaggeration: e,
-                });
-            }
-        }
-    }
-    out
-}
 
 fn dist_point_ray(p: DVec3, o: DVec3, d: DVec3) -> f64 {
     let d = d.normalize();
@@ -34,17 +11,78 @@ fn dist_point_ray(p: DVec3, o: DVec3, d: DVec3) -> f64 {
     (v - d * v.dot(d)).length()
 }
 
-#[test]
-fn basis_is_orthonormal_and_right_handed() {
-    for c in cameras() {
+fn camera() -> impl Strategy<Value = Camera> {
+    let projection = prop_oneof![
+        (20.0f64..80.0).prop_map(|fov_y_deg| Projection::Perspective { fov_y_deg }),
+        (2.0f64..40.0).prop_map(|height_km| Projection::Orthographic { height_km }),
+    ];
+    (
+        (-20.0f64..20.0, -20.0f64..20.0, -10.0f64..0.0),
+        0.0f64..360.0,
+        -89.5f64..=90.0,
+        2.0f64..60.0,
+        projection,
+        1.0f64..=5.0,
+    )
+        .prop_map(|((x, y, z), yaw_deg, pitch_deg, distance_km, projection, e)| Camera {
+            target_km: [x, y, z],
+            yaw_deg,
+            pitch_deg,
+            distance_km,
+            projection,
+            vertical_exaggeration: e,
+        })
+}
+
+const SIZE: [u32; 2] = [800, 500];
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// For any camera: the basis is orthonormal, right-handed (right × up = −forward) with
+    /// right horizontal; a point on a pixel's ray projects back to that pixel; a visible
+    /// point lies ahead on the ray back through its pixel; the target lands on the view's
+    /// centre; the matrices compose, put the eye at the origin and the target ahead.
+    #[test]
+    fn camera_laws(
+        c in camera(),
+        px in (0.0f64..799.0, 0.0f64..499.0),
+        along in 0.1f64..0.9,
+        offset in (-5.0f64..5.0, -5.0f64..5.0, -5.0f64..5.0),
+    ) {
         let (r, u, f) = c.basis();
         for v in [r, u, f] {
-            assert!((v.length() - 1.0).abs() < 1e-12);
+            prop_assert!((v.length() - 1.0).abs() < 1e-12);
         }
-        assert!(r.dot(u).abs() < 1e-12 && r.dot(f).abs() < 1e-12 && u.dot(f).abs() < 1e-12);
-        // Right-handed view: right × up = −forward (camera looks down −z).
-        assert!((r.cross(u) + f).length() < 1e-12);
-        assert!(r.z.abs() < 1e-15, "right stays horizontal");
+        prop_assert!(r.dot(u).abs() < 1e-12 && r.dot(f).abs() < 1e-12 && u.dot(f).abs() < 1e-12);
+        prop_assert!((r.cross(u) + f).length() < 1e-12);
+        prop_assert!(r.z.abs() < 1e-12, "right stays horizontal");
+
+        let px = [px.0, px.1];
+        let ray = c.ray_through_pixel(SIZE, px);
+        let p = ray.origin_km + ray.dir.normalize() * (along * c.distance_km);
+        let (back, visible) = c.project(SIZE, p.to_array());
+        prop_assert!(visible);
+        prop_assert!((back[0] - px[0]).abs() < 1e-6 && (back[1] - px[1]).abs() < 1e-6, "{back:?}");
+
+        let t = c.target_km;
+        let q = [t[0] + offset.0, t[1] + offset.1, t[2] + offset.2];
+        let (qpx, visible) = c.project(SIZE, q);
+        if visible {
+            let ray = c.ray_through_pixel(SIZE, qpx);
+            let q = DVec3::from_array(q);
+            let d = dist_point_ray(q, ray.origin_km, ray.dir);
+            prop_assert!(d < 1e-8, "ray misses by {d} km");
+            prop_assert!((q - ray.origin_km).dot(ray.dir) > 0.0, "behind");
+        }
+
+        let (tpx, visible) = c.project(SIZE, t);
+        prop_assert!(visible && (tpx[0] - 399.5).abs() < 1e-8 && (tpx[1] - 249.5).abs() < 1e-8);
+        let m = c.matrices(SIZE);
+        prop_assert!((m.view_proj - m.proj * m.view).abs_diff_eq(glam::DMat4::ZERO, 1e-12));
+        prop_assert!((m.view * m.eye_km.extend(1.0)).truncate().length() < 1e-9);
+        let tv = m.view * glam::DVec4::new(t[0], t[1], t[2] * c.exaggeration(), 1.0);
+        prop_assert!((tv.truncate() - DVec3::new(0.0, 0.0, -c.distance_km)).length() < 1e-9);
     }
 }
 
@@ -70,54 +108,6 @@ fn eye_from_yaw_and_pitch() {
     let ex = Camera { pitch_deg: 90.0, vertical_exaggeration: 2.0, ..c };
     let e = ex.eye_km();
     assert!((e - DVec3::new(1.0, 2.0, (-6.0 + 10.0) / 2.0)).length() < 1e-12, "{e}");
-}
-
-/// Projection, unprojection and the matrices agree for every camera: a visible point
-/// lies on the ray back through its pixel, ahead of its origin; a point on a pixel's ray
-/// projects back to that pixel; integer pixel coordinates are pixel centres (the target
-/// lands on the view's centre); the matrices compose, put the eye at the view origin and
-/// the target straight ahead.
-#[test]
-fn project_rays_and_matrices_round_trip() {
-    let size = [800, 500];
-    let points = [
-        [9.5, 7.0, -2.0],
-        [6.0, 6.0, 0.0],
-        [13.0, 13.8, -3.8],
-        [8.1, 10.2, -0.7],
-        [11.0, 5.0, -5.0],
-    ];
-    let mut checked = 0;
-    for c in cameras() {
-        for p in points {
-            let (px, visible) = c.project(size, p);
-            if !visible {
-                continue;
-            }
-            let ray = c.ray_through_pixel(size, px);
-            let d = dist_point_ray(DVec3::from_array(p), ray.origin_km, ray.dir);
-            assert!(d < 1e-9, "{c:?} {p:?}: ray misses by {d} km");
-            assert!((DVec3::from_array(p) - ray.origin_km).dot(ray.dir) > 0.0, "behind");
-            checked += 1;
-        }
-        for px in [[0.0, 0.0], [399.5, 249.5], [799.0, 499.0], [123.25, 401.75]] {
-            let ray = c.ray_through_pixel(size, px);
-            // A point a little way along the ray (in front of the near plane).
-            let p = ray.origin_km + ray.dir.normalize() * (0.5 * c.distance_km);
-            let (back, visible) = c.project(size, p.to_array());
-            assert!(visible, "{c:?} {px:?}");
-            assert!((back[0] - px[0]).abs() < 1e-7 && (back[1] - px[1]).abs() < 1e-7, "{back:?}");
-        }
-        let (px, visible) = c.project(size, c.target_km);
-        assert!(visible && (px[0] - 399.5).abs() < 1e-9 && (px[1] - 249.5).abs() < 1e-9, "{px:?}");
-        let m = c.matrices(size);
-        assert!((m.view_proj - m.proj * m.view).abs_diff_eq(glam::DMat4::ZERO, 1e-12));
-        assert!((m.view * m.eye_km.extend(1.0)).truncate().length() < 1e-9);
-        let t = c.target_km;
-        let t = m.view * glam::DVec4::new(t[0], t[1], t[2] * c.exaggeration(), 1.0);
-        assert!((t.truncate() - DVec3::new(0.0, 0.0, -c.distance_km)).length() < 1e-9);
-    }
-    assert!(checked > 40, "only {checked} visible points");
 }
 
 #[test]

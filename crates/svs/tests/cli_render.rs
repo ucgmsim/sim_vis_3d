@@ -164,3 +164,56 @@ fn view_refuses_a_bad_state_before_opening_a_window() {
     let out = Command::new(SVS).args(["view", &s, "--size", "0x10"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+mod fixpoint {
+    use super::{ok, render, store};
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    proptest! {
+        // Each case spawns the binary twice: keep it small.
+        #![proptest_config(ProptestConfig { cases: 12, failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// `render --print-state ARGS` prints a state that, given back with `--state`, reprints
+        /// itself byte for byte without any note, for arbitrary partial states, `--view`,
+        /// `--time` and `--set` on either fixture store.
+        #[test]
+        fn print_state_fixpoint(
+            multigrid in any::<bool>(),
+            depth_cut in proptest::option::of(-0.5f64..3.0),
+            slice in proptest::option::of((0..3usize, -0.5f64..3.0)),
+            view in proptest::option::of(0..5usize),
+            time in proptest::option::of(0.0f64..20.0),
+            vmax in proptest::option::of(-0.5f64..2.0),
+            yaw in proptest::option::of(-400.0f64..400.0),
+        ) {
+            let s = store(if multigrid { "fake_multigrid" } else { "fake_single" });
+            let mut state = json!({});
+            if let Some(km) = depth_cut {
+                state["cuts"]["depth_km"] = json!([null, km]);
+            }
+            if let Some((a, km)) = slice {
+                state["slices"] = json!([{ ["depth_km", "north_km", "east_km"][a]: km }]);
+            }
+            if let Some(y) = yaw {
+                state["camera"]["yaw_deg"] = json!(y);
+            }
+            let state = state.to_string();
+            let (time, vmax) = (time.map(|t| t.to_string()), vmax.map(|v| format!("display.vmax={v}")));
+            let mut args = vec![s.as_str(), "--print-state", "--state", &state];
+            if let Some(v) = view {
+                args.extend(["--view", ["default", "map", "x", "y", "z"][v]]);
+            }
+            if let Some(t) = &time {
+                args.extend(["--time", t]);
+            }
+            if let Some(v) = &vmax {
+                args.extend(["--set", v]);
+            }
+            let first = String::from_utf8(ok(render(&args)).stdout).unwrap();
+            let again = ok(render(&[&s, "--print-state", "--state", &first]));
+            prop_assert_eq!(String::from_utf8(again.stdout).unwrap(), first);
+            prop_assert!(again.stderr.is_empty(), "{}", String::from_utf8_lossy(&again.stderr));
+        }
+    }
+}

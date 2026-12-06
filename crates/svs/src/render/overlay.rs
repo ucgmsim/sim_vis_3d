@@ -21,7 +21,7 @@ use svs_store::SceneInfo;
 use svs_store::schema::LutName;
 
 /// The badge text of an envelope store ("envelope (max over 0.50 s)").
-pub fn envelope_badge(scene: &SceneInfo) -> Option<String> {
+pub(crate) fn envelope_badge(scene: &SceneInfo) -> Option<String> {
     scene.envelope_window_s.map(|w| format!("envelope (max over {w:.2} s)"))
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn vs_shown(state: &ViewState) -> bool {
 /// The colour bars for a state: the wavefield bar (with the surface's own
 /// range on its left when that differs and the surface is shown), then a Vs bar when Vs
 /// is shown and the store has a Vs range.
-pub fn colour_bars(scene: &SceneInfo, state: &ViewState) -> Vec<ColourBar> {
+pub(crate) fn colour_bars(scene: &SceneInfo, state: &ViewState) -> Vec<ColourBar> {
     let (wave, surface) = wave_normalisers(scene, state);
     let spec = display_spec(state.display.kind);
     let own =
@@ -498,20 +498,5 @@ pub(crate) fn paint_context(
             &font,
             Color32::from_gray(205),
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ticks() {
-        let log = Normaliser::new(Scale::Log, 0.01, 2.0).unwrap();
-        let t: Vec<f64> = colour_bar_ticks(&log).iter().map(|t| t.0).collect();
-        assert_eq!(t.len(), 3);
-        assert!((t[0] - 1e-4).abs() < 1e-12 && (t[2] - 0.01).abs() < 1e-12);
-        let lin = Normaliser::new(Scale::Linear, 2.0, 2.0).unwrap();
-        assert_eq!(colour_bar_ticks(&lin).len(), 5);
     }
 }

@@ -1,42 +1,7 @@
-//! Overlays paint deterministically in an egui pass (shapes only; rasterising them is the
-//! engine's screenshot worker's, with egui-wgpu).
+//! Overlays as egui paints them (shapes only; rasterising them is the engine's screenshot
+//! worker's): compass legibility, and the painted colour-bar texts and badges.
 
 mod common;
-
-#[test]
-fn overlays_paint_shapes_deterministically() {
-    let store = common::single_store();
-    let scene = (**store.scene()).clone();
-    let mut state = common::with_sections(&scene);
-    let l = &mut state.layers;
-    (l.colour_bar, l.compass, l.time_label, l.labels) = (true, true, true, true);
-    let run = || {
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let ctx = ui.ctx();
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
-            svs::render::overlay::paint(&painter, rect, &scene, &state, false);
-        });
-        {
-            out.textures_delta.clear();
-            ctx.tessellate(out.shapes, 1.0)
-        }
-        .iter()
-        .map(|p| match &p.primitive {
-            egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
-            _ => 0,
-        })
-        .sum::<usize>()
-    };
-    let a = run();
-    assert!(a > 256 * 4, "colour bar alone is 256 rects; got {a} vertices");
-    assert_eq!(a, run());
-    assert_eq!(
-        svs::render::overlay::slice_label(&scene, 2, svs_store::Axis::X, 10),
-        "E–W section 2, grid north 8.0 km"
-    );
-}
 
 /// Compass labels sit beyond their arrowheads and inside the
 /// image, whichever way the camera looks.
@@ -69,52 +34,82 @@ fn compass_labels_clear_the_arrowheads_and_stay_inside() {
     }
 }
 
-/// The colour bar says which range each visible thing uses, and a Vs bar appears when
-/// Vs is shown.
+/// The texts `paint` puts on a 1600 × 1000 view of `state` with only the colour bar and the
+/// time label on (each once: egui paints a shadow under each text).
+fn bar_texts(scene: &svs_store::SceneInfo, state: &svs::state::ViewState) -> Vec<String> {
+    let mut state = state.clone();
+    let l = &mut state.layers;
+    (l.colour_bar, l.compass, l.time_label, l.labels) = (true, false, true, false);
+    (l.towns, l.stations, l.lakes, l.coast, l.basins, l.rivers, l.roads) =
+        (false, false, false, false, false, false, false);
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        svs::render::overlay::paint(&painter, rect, scene, &state, false);
+    });
+    out.textures_delta.clear();
+    let mut texts: Vec<String> = (out.shapes.iter())
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    texts.dedup();
+    texts
+}
+
+/// Tick labels: the texts that parse as numbers.
+fn ticks(texts: &[String]) -> Vec<f64> {
+    texts.iter().filter_map(|t| t.parse().ok()).collect()
+}
+
+/// The colour bars as painted: the title; the surface and volume ranges named only when the
+/// surface has its own range and is shown; each decade of a log scale (five ticks on a
+/// linear one) from vmin to vmax; a Vs bar when Vs is shown; an envelope store's badge.
 #[test]
-fn colour_bars_name_their_ranges_and_add_vs() {
-    use svs::render::overlay::colour_bars;
+fn colour_bars_name_their_ranges_ticks_and_badges() {
     use svs::state::{SliceLayer, ViewState};
     let store = common::single_store();
-    let scene = (**store.scene()).clone();
+    let mut scene = (**store.scene()).clone();
     let mut s = ViewState::initial(&scene);
-    let own = scene.display.surface_vmax.values().next().copied();
-    let bars = colour_bars(&scene, &s);
-    assert_eq!(bars.len(), 1);
-    if own.is_some_and(|v| Some(v) != scene.display.vmax.values().next().copied()) {
-        let b = &bars[0];
-        assert_eq!(b.left.as_ref().map(|l| l.1), Some("surface"), "{b:?}");
-        assert_eq!(b.right.1, Some("volume"));
-    }
+    let has = |t: &[String], w: &str| t.iter().any(|x| x == w);
+    let own = scene.display.surface_vmax.values().next() != scene.display.vmax.values().next();
+    assert!(own, "the fixture's surface has its own range");
+    let t = bar_texts(&scene, &s);
+    assert!(has(&t, "Speed (m/s)") && has(&t, "surface") && has(&t, "volume"), "{t:?}");
+    assert!(!t.iter().any(|x| x.starts_with("envelope")) && !has(&t, "Vs (m/s)"), "{t:?}");
     s.display.surface_own_range = false;
-    let b = &colour_bars(&scene, &s)[0];
-    assert!(b.left.is_none() && b.right.1.is_none(), "{b:?}");
+    let t = bar_texts(&scene, &s);
+    assert!(!has(&t, "surface") && !has(&t, "volume"), "{t:?}");
     // A cut-down top face is no longer the surface: one range.
     s.display.surface_own_range = true;
     common::cut_at(&scene, &mut s, 2, 0, 3);
-    assert!(colour_bars(&scene, &s)[0].left.is_none());
+    assert!(!has(&bar_texts(&scene, &s), "surface"));
     common::cut_at(&scene, &mut s, 2, 0, 0);
-    // Vs on the faces, or under the wave on a slice: a second, Vs bar.
+    // Ticks: log, the decades from vmin = vmax / 100 up to vmax; linear, five from 0.
+    s.display.surface_own_range = false;
+    (s.display.vmax, s.display.decades) = (Some(0.01), Some(2.0));
+    let v = ticks(&bar_texts(&scene, &s));
+    assert!(v.len() == 3 && (v[0] - 1e-4).abs() < 1e-9 && (v[2] - 0.01).abs() < 1e-9, "{v:?}");
+    s.display.scale = Some(svs::colour::Scale::Linear);
+    let v = ticks(&bar_texts(&scene, &s));
+    assert!(v.len() == 5 && v[0] == 0.0 && (v[4] - 0.01).abs() < 1e-9, "{v:?}");
+    s.display = Default::default();
+    // Vs on the faces, or under the wave on a slice: a Vs bar with at least its range ends.
     s.display.face_layer = SliceLayer::Vs;
-    let bars = colour_bars(&scene, &s);
-    assert_eq!(bars.len(), 2, "{bars:?}");
-    assert_eq!(bars[1].lut, svs_store::LutName::Vs);
-    assert!(bars[1].right.0.len() >= 2 && bars[1].title.starts_with("Vs"));
-    assert!(bars[0].left.is_none(), "the top face shows Vs, not the surface");
+    let t = bar_texts(&scene, &s);
+    assert!(has(&t, "Vs (m/s)") && !has(&t, "surface"), "{t:?}");
+    let [lo, hi] = scene.vs_range_m_s.unwrap();
+    let v = ticks(&t);
+    assert!([lo, hi].iter().all(|e| v.iter().any(|x| (x - e.round()).abs() <= 1.0)), "{v:?}");
     s.display.face_layer = SliceLayer::Wave;
     let mut sl = common::with_sections(&scene).slices[0].clone();
     sl.layer = SliceLayer::WaveOverVs { wave_opacity: 0.5 };
     s.slices = vec![sl];
-    assert_eq!(colour_bars(&scene, &s).len(), 2);
-}
-
-/// An envelope store (`time_aggregate = "max"`) is labelled with its window.
-#[test]
-fn envelope_stores_are_labelled() {
-    use svs::render::overlay::envelope_badge;
-    let store = common::single_store();
-    let mut scene = (**store.scene()).clone();
-    assert_eq!(envelope_badge(&scene), None);
+    assert!(has(&bar_texts(&scene, &s), "Vs (m/s)"));
+    // An envelope store (`time_aggregate = "max"`) says so in the time label.
     scene.envelope_window_s = Some(0.1);
-    assert_eq!(envelope_badge(&scene).as_deref(), Some("envelope (max over 0.10 s)"));
+    let t = bar_texts(&scene, &s);
+    assert!(t.iter().any(|x| x.contains("envelope (max over 0.10 s)")), "{t:?}");
 }

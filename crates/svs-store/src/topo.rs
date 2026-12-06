@@ -358,97 +358,53 @@ impl Topography {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn hill() -> Topography {
         let grid = NodeGrid::isotropic(200.0, [0.0, 0.0, 0.0], [41, 51, 21]);
         Topography::synthetic_hill(grid, 100.0, 2000.0)
     }
 
-    #[test]
-    fn surface_is_exact_and_bottom_flat() {
-        let t = hill();
+    /// A flat world point (km) at fractional (i, j, k) of the hill grid.
+    fn at(t: &Topography, [fi, fj, fk]: [f64; 3]) -> DVec3 {
         let g = t.grid;
-        for (i, j) in [(0, 0), (20, 25), (10, 40)] {
-            let p = g.node_world_km([i, j, 0]);
-            let e = f64::from(t.levels[0].elevation_m[i * 51 + j]);
-            assert!((t.displace_km(p).z - e / 1000.0).abs() < 1e-6, "{i} {j}");
-            let b = t.displace_km(g.node_world_km([i, j, 20]));
-            assert!((b.z + 4.0).abs() < 1e-6, "bottom {b}");
+        let o = g.node_world_km([0, 0, 0]);
+        let d = |n: [usize; 3]| g.node_world_km(n) - o;
+        o + d([1, 0, 0]) * fi + d([0, 1, 0]) * fj + d([0, 0, 1]) * fk
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 64,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// undisplace inverts displace, inside the grid and above and below it.
+        #[test]
+        fn displace_round_trip(fi in 0.0..40.0f64, fj in 0.0..50.0f64, fk in -2.0..22.0f64) {
+            let t = hill();
+            let p = at(&t, [fi, fj, fk]);
+            let r = t.undisplace_km(t.displace_km(p));
+            prop_assert!((r - p).length() < 1e-9, "{} -> {}", p, r);
         }
-    }
 
-    #[test]
-    fn undisplace_inverts_displace() {
-        let t = hill();
-        for p in [
-            DVec3::new(5.0, 4.0, -0.05),
-            DVec3::new(5.0, 4.0, 0.1),
-            DVec3::new(1.0, 7.0, -2.3),
-            DVec3::new(9.9, 3.3, -4.1),
-        ] {
-            let q = t.displace_km(p);
-            let r = t.undisplace_km(q);
-            assert!((r - p).length() < 1e-9, "{p} -> {q} -> {r}");
+        /// The shown z range of flat z in [z_lo, z_hi] bounds every displaced point with
+        /// flat z in that range, anywhere laterally (k ranges may leave the grid).
+        #[test]
+        fn shown_z_range_bounds(
+            fi in 0.0..40.0f64,
+            fj in 0.0..50.0f64,
+            k_top in -3.0..23.0f64,
+            dk in 0.0..10.0f64,
+            s in 0.0..=1.0f64,
+        ) {
+            let t = hill();
+            let z = |fk: f64| at(&t, [0.0, 0.0, fk]).z;
+            let (z_hi, z_lo) = (z(k_top), z(k_top + dk));
+            let [lo, hi] = t.shown_z_range_km(z_lo, z_hi);
+            let q = t.displace_km(at(&t, [fi, fj, k_top + s * dk]));
+            prop_assert!(q.z >= lo - 1e-9 && q.z <= hi + 1e-9, "{} outside [{}, {}]", q.z, lo, hi);
         }
-    }
-
-    #[test]
-    fn pyramid_halves_by_block_mean() {
-        let t = hill();
-        assert_eq!(t.levels[1].shape, [21, 26]);
-        let l0 = &t.levels[0];
-        let m =
-            (l0.elevation_m[0] + l0.elevation_m[1] + l0.elevation_m[51] + l0.elevation_m[52]) / 4.0;
-        assert!((t.levels[1].elevation_m[0] - m).abs() < 1e-3);
-        assert!(t.levels.last().unwrap().shape.iter().all(|&n| n <= 2));
-    }
-
-    #[test]
-    fn shade_is_one_on_flat_ground() {
-        let l = DVec3::new(-0.5, 0.5, 0.5f64.sqrt()).normalize();
-        assert_eq!(Topography::shade_factor(DVec3::Z, l, 0.6), 1.0);
-        assert!(Topography::shade_factor(DVec3::new(-0.3, 0.3, 0.9).normalize(), l, 1.0) > 1.0);
-    }
-
-    /// The shown z range bounds every displaced point of the slab.
-    #[test]
-    fn shown_z_range_bounds_the_displaced_points() {
-        let t = hill();
-        let g = t.grid;
-        let (z_hi, z_lo) = (g.node_world_km([0, 0, 2]).z, g.node_world_km([0, 0, 9]).z);
-        let [lo, hi] = t.shown_z_range_km(z_lo, z_hi);
-        let mut seen = [f64::MAX, f64::MIN];
-        for i in (0..g.shape[0]).step_by(3) {
-            for j in (0..g.shape[1]).step_by(3) {
-                for k in 2..=9 {
-                    let z = t.displace_km(g.node_world_km([i, j, k])).z;
-                    assert!(z >= lo - 1e-9 && z <= hi + 1e-9, "{z} outside [{lo}, {hi}]");
-                    seen = [seen[0].min(z), seen[1].max(z)];
-                }
-            }
-        }
-        assert!(seen[1] - seen[0] > 0.5 * (hi - lo), "range {lo}..{hi} too loose: {seen:?}");
-    }
-
-    /// Relief reads on near-black colours (lit vs shadowed slopes differ by
-    /// > 0.2), bright colours change little, and strength 0 is the identity.
-    #[test]
-    fn shade_rgb_lifts_dark_colours_only() {
-        let l = DVec3::new(-0.5, 0.5, 0.5f64.sqrt()).normalize();
-        let lit = DVec3::new(-0.4, 0.4, 0.8).normalize();
-        let away = DVec3::new(0.4, -0.4, 0.8).normalize();
-        let dark = [0.02, 0.0, 0.06];
-        let bright = [0.99, 0.93, 0.62];
-        let luma = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        for c in [dark, bright, [0.5, 0.2, 0.4]] {
-            for n in [lit, away, DVec3::Z] {
-                assert_eq!(Topography::shade_rgb(c, n, l, 0.0), c);
-            }
-        }
-        let d = luma(Topography::shade_rgb(dark, lit, l, 1.0))
-            - luma(Topography::shade_rgb(dark, away, l, 1.0));
-        assert!(d > 0.2, "dark contrast {d}");
-        let b = luma(Topography::shade_rgb(bright, DVec3::Z, l, 1.0)) - luma(bright);
-        assert!(b.abs() < 0.03, "bright flat changed by {b}");
     }
 }

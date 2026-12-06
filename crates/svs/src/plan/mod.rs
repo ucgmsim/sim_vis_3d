@@ -443,7 +443,7 @@ fn coarsest(scene: &SceneInfo, grid: u8) -> u8 {
 /// The inside of a crop box (`true`) and up to four strips around it (`false`), in the
 /// order [inside, −x, +x, −y, +y]; the whole quad, `true`, without a crop. Empty parts are
 /// dropped.
-pub fn split_quad(q: &Quad, crop: Option<Xy>) -> Vec<(Quad, bool)> {
+pub(crate) fn split_quad(q: &Quad, crop: Option<Xy>) -> Vec<(Quad, bool)> {
     let Some([[x0, x1], [y0, y1]]) = crop else { return vec![(*q, true)] };
     const BIG: f64 = f64::INFINITY;
     let boxes = [

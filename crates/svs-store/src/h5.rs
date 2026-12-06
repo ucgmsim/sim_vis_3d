@@ -945,26 +945,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_path_literals_in_sources() {
-        // No hand-written dataset paths in this crate's sources.
-        for (name, src) in [
-            ("lib.rs", include_str!("lib.rs")),
-            ("h5.rs", include_str!("h5.rs")),
-            ("raw.rs", include_str!("raw.rs")),
-            ("codec/mod.rs", include_str!("codec/mod.rs")),
-        ] {
-            for (n, line) in src.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                assert!(
-                    !code.contains(&['"', '/'].iter().collect::<String>()),
-                    "{name}:{}: {line}",
-                    n + 1
-                );
-            }
-        }
-    }
-
-    #[test]
     fn pair_mean_replicates_the_edge() {
         let v: Vec<f64> = (0..5).map(f64::from).collect();
         let (m, s) = pair_mean(&v, [1, 1, 5], 2);

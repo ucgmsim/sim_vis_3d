@@ -531,8 +531,13 @@ pub(crate) struct Counting {
 impl Counting {
     /// `fake_single`.
     pub(crate) fn single() -> Arc<Self> {
+        Self::of(single_store())
+    }
+
+    /// Any store.
+    pub(crate) fn of(store: Arc<Hdf5Store>) -> Arc<Self> {
         Arc::new(Counting {
-            inner: single_store(),
+            inner: store,
             calls: Mutex::new(Vec::new()),
             gates: Mutex::new((true, true)),
             cv: Condvar::new(),

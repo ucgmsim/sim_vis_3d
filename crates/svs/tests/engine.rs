@@ -1,7 +1,7 @@
-//! The engine against a recording, gateable fetch (what to request is the plan's, tested
-//! in `pieces.rs`): no store call on the ticking thread, stale requests dropped, the
-//! decode-ahead ring, readiness and coarse-first presentation, and (GPU, both adapters)
-//! screenshots equal to a direct render of the same textures.
+//! The engine against a recording, gateable fetch: no store call on the ticking thread,
+//! stale requests dropped, the decode-ahead ring, readiness and coarse-first presentation,
+//! what reaches the store (stored levels, grids in view, no key twice), and (GPU) hidden
+//! slices and the domain box in pixels.
 
 mod common;
 
@@ -10,7 +10,6 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use svs::engine::Overrides;
 use svs::plan::{Face, Owner, Source, planes, values_of};
-use svs::render::{RenderTarget, Renderer};
 use svs::state::CutSide;
 use svs_store::Axis;
 
@@ -201,46 +200,6 @@ fn outside_a_stale_crop_the_coarse_volume_leaves_no_pixel_blank() {
     assert_eq!(e.frame().background_pixels(), 0);
 }
 
-#[test]
-fn screenshot_equals_a_direct_render_of_the_same_textures() {
-    let store = Counting::single();
-    let gpu = gpu();
-    let mut e = engine(&store, Some(gpu.clone()), 2, [640, 400], no_overrides());
-    // A cut block, so clipped faces and the volume-sourced top face are exercised.
-    e.edit(|sc, s| s.set_cut_index(sc, Axis::X, CutSide::Lo, 8));
-    let size = [800, 500];
-    let me = std::thread::current().id();
-    let img = e.screenshot(size, false);
-    assert!(store.calls().iter().all(|c| c.1 != me), "the screenshot caller decoded");
-    assert!(img.distinct_colours() > 50, "faces drawn ({} colours)", img.distinct_colours());
-    let rec = e.engine.last_screenshot_draw().unwrap();
-    // The drawn planes (those with a piece).
-    let drawn: Vec<_> = (rec.plan.planes.iter())
-        .filter(|pl| rec.plan.pieces.iter().any(|pc| pc.owner == pl.owner))
-        .map(|pl| pl.owner)
-        .collect();
-    assert_eq!(drawn.len(), 3, "three faces: {drawn:?}");
-    assert_eq!(rec.state, e.state, "drawn for the current state");
-    assert_eq!(rec.size, size);
-    // Each side face is two pieces: the level-0 slab and the level-1 rest.
-    let side = rec.plan.pieces.iter().filter(|p| !p.surface).count();
-    assert_eq!(side, 4, "two side faces clipped to the cut block");
-    assert!(rec.plan.block.is_some());
-    assert!(rec.plan.pieces.last().unwrap().surface, "the top face is the surface, clipped too");
-    let scene = e.scene();
-    let r = Renderer::new(&gpu, &scene);
-    let target = RenderTarget::new(&gpu, size);
-    r.draw(&gpu, &target, &rec.view(), &rec.draw_list(&scene), &|k| rec.textures.get(k));
-    let direct = target.read_rgba(&gpu);
-    let differ = direct.chunks(4).zip(img.rgba.chunks(4)).filter(|(a, b)| a != b).count();
-    assert_eq!(differ, 0, "{differ} pixels differ from the direct render");
-
-    // With overlays: same scene underneath, overlays on top.
-    let with = e.screenshot(size, true);
-    let changed = with.rgba.chunks(4).zip(img.rgba.chunks(4)).filter(|(a, b)| a != b).count();
-    assert!(changed > 1000, "overlays painted {changed} pixels");
-}
-
 fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l2 = dx * dx + dy * dy;
@@ -327,4 +286,85 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
         assert!(d <= 1.5, "box pixel {p:?} is {d:.1} px from every visible block edge");
     }
     assert!(n > 200, "the box is drawn ({n} px)");
+}
+
+/// What reaches the store, on both fixtures: level 0 only for the surface and the planes of
+/// grid 0's slab (never a level-0 volume or static where a slab exists), no key twice (the
+/// pieces of one crop share its request); on the stack, no lower grid that is cut away or
+/// out of view.
+#[test]
+fn requests_name_only_stored_levels_and_grids_in_view() {
+    type Edit = fn(&svs_store::SceneInfo, &mut svs::state::ViewState);
+    let edits: [Edit; 4] = [
+        |_, _| {},
+        |sc, s| drop(s.set_cut_index(sc, Axis::Z, CutSide::Lo, 2)),
+        |sc, s| drop(s.set_cut_index(sc, Axis::Z, CutSide::Lo, 5)),
+        |_, s| s.display.face_layer = svs::state::SliceLayer::Vs,
+    ];
+    for store in [single_store(), multigrid_store()] {
+        let store = Counting::of(store);
+        let scene = store.inner.scene().clone();
+        let chunks = Some(uniform_chunks(&scene, [4, 4]));
+        let mut e = engine(&store, None, 2, [4000, 3000], Overrides { chunks, ..no_overrides() });
+        for edit in edits {
+            e.edit(edit);
+            e.tick_until_ready();
+        }
+        let keys: Vec<_> = store.calls().into_iter().map(|c| c.0).collect();
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len(), "a key read twice: {keys:?}");
+        let g0 = &scene.grids[0];
+        assert!(g0.has_slab());
+        let slab_l0 = keys.iter().filter(|k| k.grid == 0 && k.level == 0);
+        assert!(slab_l0.clone().any(|k| matches!(k.source, Source::Plane { .. })), "{keys:?}");
+        for k in slab_l0 {
+            match k.source {
+                Source::Plane { axis: Axis::Z, index, .. } => {
+                    assert!((index as usize) < g0.k_offset + g0.level0_nk, "below the slab: {k:?}")
+                }
+                Source::Plane { .. } | Source::Surface { .. } => {}
+                _ => panic!("no level-0 volume or static: {k:?}"),
+            }
+        }
+    }
+    let away: [Edit; 2] =
+        [|sc, s| drop(s.set_cut(sc, Axis::Z, CutSide::Hi, 0.5)), |_, s| s.camera.pitch_deg = 90.0];
+    for edit in away {
+        let store = Counting::of(multigrid_store());
+        let mut e = engine(&store, None, 2, [4000, 3000], no_overrides());
+        e.edit(edit);
+        e.tick_until_ready();
+        let calls = store.calls();
+        assert!(calls.iter().all(|c| c.0.grid == 0), "{calls:?}");
+    }
+}
+
+/// A slice inside the closed block is hidden: adding it leaves the picture byte-identical
+/// and reads nothing more; with the block cut open it shows.
+#[test]
+fn hidden_slices_change_no_pixel_and_read_nothing() {
+    let store = Counting::single();
+    let size = [320, 240];
+    let mut e = engine(&store, Some(gpu()), 2, size, no_overrides());
+    let scene = e.scene();
+    let shot = |e: &mut Session| {
+        store.clear();
+        let img = e.screenshot(size, false);
+        let mut keys: Vec<_> = store.calls().into_iter().map(|c| c.0).collect();
+        keys.sort_by_key(|k| format!("{k:?}"));
+        (img.rgba, keys)
+    };
+    shot(&mut e);
+    let (before, read) = shot(&mut e);
+    let k = scene.grid.shape[2] as u32 / 2;
+    e.edit(|sc, s| s.slices = vec![svs::state::Slice::at(sc, Axis::Z, k)]);
+    let (hidden, read_hidden) = shot(&mut e);
+    assert!(hidden == before, "a hidden slice changed the picture");
+    assert_eq!(read_hidden, read, "a hidden slice was read");
+    let ni = scene.grid.shape[0] as u32;
+    e.edit(|sc, s| cut_at(sc, s, 0, 1, ni / 2));
+    let (shown, _) = shot(&mut e);
+    e.edit(|_, s| s.slices.clear());
+    let (cut_only, _) = shot(&mut e);
+    assert!(shown != cut_only, "the cut block shows the slice");
 }

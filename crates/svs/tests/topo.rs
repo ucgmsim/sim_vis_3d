@@ -1,6 +1,6 @@
 //! Relief on the hill of the multi-grid fixture store (`fake_multigrid`):
-//! silhouette height against the model at VE 1 and 3 (shared edges: `render.rs`),
-//! hill-shading only on slopes.
+//! silhouette height against the model at VE 1 and 3 and at far zoom (shared edges:
+//! `render.rs`), hill-shading only on slopes, culling on the displaced top face.
 
 mod common;
 
@@ -199,32 +199,117 @@ fn relief_reads_on_dark_floor_colours() {
     assert!(m0 > 200.0 && (m1 - m0).abs() <= 8.0, "bright median {m0} -> {m1}");
 }
 
-/// The relief mesh resolution follows the screen: horizontal cells of more than
-/// 2 px (never finer than one vertex per two pixels) and at most 4 px unless the base step
-/// is already coarser, at the nearest point of the displaced domain box.
+/// The highest projected row per pixel column of the drawn relief mesh at full resolution:
+/// its vertices are the model at the cell-box lattice (one level-0 cell apart), linear
+/// between them; sampled along every lattice line.
+fn model_top(cam: &Camera, size: [u32; 2], fx: &Fixture) -> Vec<f64> {
+    let topo = fx.scene.topography.clone().expect("hill");
+    let g = fx.scene.grid;
+    let mut top = vec![f64::INFINITY; size[0] as usize];
+    let (ni, nj) = (g.shape[0], g.shape[1]);
+    let vertex = |a: usize, b: usize| {
+        topo.displace_km(g.node_world_km_f64([a as f64 - 0.5, b as f64 - 0.5, 0.0]))
+    };
+    let mut add = |p: DVec3| {
+        let (px, _) = cam.project(size, p.to_array());
+        let c = (px[0] + 0.5).floor();
+        if (0.0..f64::from(size[0])).contains(&c) {
+            top[c as usize] = top[c as usize].min(px[1]);
+        }
+    };
+    for a in 0..=ni {
+        for b in 0..=nj {
+            let p = vertex(a, b);
+            for q in [(a < ni).then(|| vertex(a + 1, b)), (b < nj).then(|| vertex(a, b + 1))]
+                .into_iter()
+                .flatten()
+            {
+                for s in 0..=32 {
+                    add(p + (q - p) * (f64::from(s) / 32.0));
+                }
+            }
+        }
+    }
+    top
+}
+
+/// Columns (away from the sheet's ends) whose first drawn row is off the model's by more
+/// than `tol` px, and the number of columns checked.
+fn silhouette_errors(img: &Image, top: &[f64], tol: i64) -> (Vec<String>, usize) {
+    let (mut bad, mut checked) = (Vec::new(), 0);
+    for x in 0..top.len() {
+        if !top[x].is_finite()
+            || !top.get(x.wrapping_sub(4)).is_some_and(|t| t.is_finite())
+            || !top.get(x + 4).is_some_and(|t| t.is_finite())
+        {
+            continue;
+        }
+        let got = (0..img.h as i64).find(|&y| !is_bg(img.rgb(x as i64, y))).expect("column");
+        // The first row whose pixel centre (integer coordinate) the mesh covers.
+        let want = top[x].ceil() as i64;
+        if (got - want).abs() > tol {
+            bad.push(format!("column {x}: top pixel {got}, model {want}"));
+        }
+        checked += 1;
+    }
+    (bad, checked)
+}
+
+/// The relief mesh coarsens with the zoom, but its silhouette stays on the model's: at far
+/// zoom (0.1 and 0.2 km per pixel, a 200 m cell spans 2 and 1 px, VE 3) every column's top
+/// pixel is within one pixel of the full-resolution mesh's.
 #[test]
-fn relief_mesh_step_follows_the_screen() {
+fn relief_silhouette_holds_at_far_zoom() {
     let fx = Fixture::multigrid();
     let g = fx.scene.grid;
-    let size = [304u32, 336];
-    let cell_km = g.h_m[0].min(g.h_m[1]) / 1000.0;
-    for kpp in [0.01, 0.025, 0.1, 0.3, 1.0] {
-        let cam = map_camera(&fx.scene, kpp, size);
-        let (s, base) = fx.renderer.relief_mesh_step(&cam, size).unwrap();
-        let px = cell_km * f64::from(s) / kpp;
-        assert!(px > 2.0 || s == base, "kpp {kpp}: step {s} spans {px} px");
-        assert!(px <= 4.0 || s == base, "kpp {kpp}: step {s} spans {px} px");
+    let state = relief_top(&fx);
+    let size = [480u32, 400];
+    let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
+    for kpp in [0.1, 0.2] {
+        let cam = camera(DVec3::new(centre.x, centre.y, 0.6), 30.0, 0.0, kpp, size, 3.0);
+        let img = fx.render(&state, &cam, size, none);
+        let (bad, checked) = silhouette_errors(&img, &model_top(&cam, size, &fx), 1);
+        assert!(checked > 25, "{kpp} km/px: only {checked} columns checked");
+        assert!(
+            bad.is_empty(),
+            "{kpp} km/px: {} of {checked} columns off: {:?}",
+            bad.len(),
+            &bad[..bad.len().min(5)]
+        );
     }
-    // Perspective close to the hill: the base step; far away: coarser.
-    let mut cam = ViewState::initial(&fx.scene).camera;
-    cam.distance_km = 5.0;
-    let near = fx.renderer.relief_mesh_step(&cam, size).unwrap();
-    cam.distance_km = 2000.0;
-    let far = fx.renderer.relief_mesh_step(&cam, size).unwrap();
-    assert_eq!(near.0, near.1);
-    assert!(far.0 > far.1, "{far:?}");
-    // Flat stores have no relief mesh.
-    assert!(Fixture::new().renderer.relief_mesh_step(&cam, size).is_none());
+}
+
+/// Culling uses the displaced top face: a low, narrow VE-5 camera aimed above the flat
+/// block sees only a hill's upper flank and draws it, where the flat store draws nothing.
+#[test]
+fn a_low_camera_draws_the_hill_flank_above_the_flat_block() {
+    let flat = Fixture::new();
+    let mut scene = flat.scene.clone();
+    let hill = svs_store::Topography::synthetic_hill(scene.grid, 0.0, 1500.0);
+    scene.topography = Some(std::sync::Arc::new(hill));
+    let hill = Fixture::with_scene(flat.store.clone(), scene);
+    let g = flat.scene.grid;
+    let c = (g.node_world_km([0, 0, 0]) + g.node_world_km(g.shape.map(|n| n - 1))) / 2.0;
+    let cam = Camera {
+        target_km: [c.x, c.y, 1.2],
+        yaw_deg: 180.0,
+        pitch_deg: 0.0,
+        distance_km: 60.0,
+        projection: svs::camera::Projection::Perspective { fov_y_deg: 4.0 },
+        vertical_exaggeration: 5.0,
+    };
+    let size = [480u32, 300];
+    let render = |fx: &Fixture| {
+        let state = bare_state(&fx.scene, &[]);
+        let plan = fx.block_plan(&state, &cam, size);
+        fx.draw(&state, &cam, size, &plan, &fx.textures(&plan, all))
+    };
+    let (f, h) = (render(&flat), render(&hill));
+    h.save(&sample_path("topo_low_flank.png"));
+    let total = (size[0] * size[1]) as usize;
+    assert_eq!(f.background_pixels(), total, "the flat block is below the view");
+    let drawn = total - h.background_pixels();
+    assert!(drawn * 50 > total, "the hill flank is drawn: {drawn} of {total} px");
 }
 
 /// Zero relief is a no-op. The flat store (`topography() == None`, the pre-topography
