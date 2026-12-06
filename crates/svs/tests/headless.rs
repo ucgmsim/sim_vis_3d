@@ -2,24 +2,20 @@
 //! `Gui::ui` inside a bare `egui::Context`, against an engine on the headless GPU over the
 //! fixture stores; the assertions are on the state the engine holds.
 
+mod common;
+
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use glam::DVec3;
 use std::sync::Arc;
 use std::time::Instant;
 use svs::camera::Camera;
-use svs::engine::{Engine, EngineOptions};
-use svs::faces::{self, Face};
+use svs::engine::Engine;
+use svs::gui::Gui;
 use svs::gui::interact::{self, Target};
-use svs::gui::{Gui, GuiOptions};
+use svs::plan::{Face, Owner};
 use svs::state::{CutSide, ViewState};
+use svs_store::Hdf5Store;
 use svs_store::{Axis, SceneInfo};
-use svs_store::{Hdf5Store, SceneStore};
-
-/// A fixture store (`testdata/stores/{name}.svs.h5`).
-fn fixture(name: &str) -> Arc<Hdf5Store> {
-    let p = format!("{}/../../testdata/stores/{name}.svs.h5", env!("CARGO_MANIFEST_DIR"));
-    Arc::new(Hdf5Store::open(std::path::Path::new(&p)).expect("fixture store"))
-}
 
 const SCREEN: Vec2 = Vec2::new(1280.0, 860.0);
 
@@ -33,19 +29,13 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        Self::with_store(fixture("fake_single"))
+        Self::with_store(common::single_store())
     }
 
     fn with_store(store: Arc<Hdf5Store>) -> Self {
-        let gpu = svs::render::gpu::GpuContext::for_tests();
-        let luts = store.meta().luts.clone();
-        let engine = Engine::start(store, Some(gpu), EngineOptions::default()).expect("engine");
+        let engine = Engine::start(store, Some(common::gpu()));
         let state = ViewState::initial(engine.scene());
-        let gui = Gui::new(
-            engine,
-            state,
-            GuiOptions { title: "synthetic".into(), luts, extras: Default::default() },
-        );
+        let gui = Gui::new(engine, state, "synthetic".into());
         let mut h = Harness {
             ctx: egui::Context::default(),
             gui,
@@ -179,26 +169,22 @@ fn full_cuts(h: &Harness) -> [[u32; 2]; 3] {
 fn h_km(h: &Harness, face: Face) -> f64 {
     h.gui.engine().scene().grid.h_m[face.axis().index()] / 1000.0
 }
-
+/// The centre of `face` as drawn (displaced by any relief).
 fn face_centre(h: &Harness, face: Face) -> DVec3 {
-    let s = h.state();
-    let f = faces::visible_faces(
-        &h.gui.engine().scene().grid,
-        s.cut_indices(h.gui.engine().scene()),
-        &s.camera,
-    )
-    .into_iter()
-    .find(|f| f.face == face)
-    .unwrap_or_else(|| panic!("{face:?} not visible"));
-    f.corners.iter().copied().sum::<DVec3>() / 4.0
+    let scene = h.gui.engine().scene();
+    let planes = svs::plan::planes(scene, &h.state());
+    let p = planes.iter().find(|p| p.owner == Owner::Face(face));
+    let c = p.unwrap_or_else(|| panic!("{face:?} not visible")).outline.iter().sum::<DVec3>() / 4.0;
+    scene.topography.as_ref().map_or(c, |t| t.displace_km(c))
 }
 
 /// Drags `face` inwards by `d` km; returns (position before, position after, expected).
 fn drag_face(h: &mut Harness, face: Face, d: f64) -> (f64, f64, f64) {
     let n = face.outward_normal();
     let c = face_centre(h, face);
-    let before = interact::face_position_km(h.gui.engine().scene(), &h.state(), face);
-    let want = interact::user_position_of(face.axis(), c - n * d);
+    let scene = h.gui.engine().scene();
+    let before = interact::face_position_km(scene, &h.state(), face);
+    let want = svs::state::user_position_of(face.axis(), interact::flat_point(scene, c - n * d));
     let (a, b) = (h.screen(c), h.screen(c - n * d));
     assert!((b - a).length() > 12.0, "{face:?}: drag only {} pt", (b - a).length());
     h.drag(PointerButton::Primary, a, b, 5);
@@ -206,66 +192,91 @@ fn drag_face(h: &mut Harness, face: Face, d: f64) -> (f64, f64, f64) {
     (before, after, want)
 }
 
+/// Dragging a face, at VE 1 and 2 (exaggeration scales the screen, not the cut) and on
+/// the multi-grid fixture's hill (the faces drawn displaced by the relief), moves its
+/// (index-space) cut alone, inwards by the dragged distance; hovering it first highlights
+/// it (on the hill along the displaced edges) and reads its position out. Camera, slices
+/// and time are untouched. On the hill, hovering its flank hits the top face there.
 #[test]
-fn dragging_each_face_moves_its_cut_by_the_dragged_distance() {
-    let mut h = Harness::new();
-    // The fixture's town sits at the top face's centre; its label would take the hover.
-    h.edit(|_, s| s.layers.towns = false);
-    for face in Face::ALL {
-        let n = face.outward_normal();
-        let (a, b) = others(n);
-        let cam = look_from(&h, n + a * 0.6 + b * 0.45, 30.0);
-        h.edit(|_, s| {
-            s.reset_cuts();
-            s.camera = cam;
-        });
-        h.frame(vec![]);
-        // Hovering the face centre highlights the face and reads its position out.
-        let c = face_centre(&h, face);
-        h.move_to(h.screen(c));
-        assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Face(face)), "{face:?} hover");
-        assert!(h.gui.readout().is_some_and(|r| r.contains(face.label())), "{:?}", h.gui.readout());
-        let d = 1.0;
-        let (before, after, want) = drag_face(&mut h, face, d);
-        let half = h_km(&h, face) / 2.0 + 1e-9;
-        assert!((after - want).abs() <= half, "{face:?}: {before} → {after}, want {want}");
-        // Inwards: depth grows for the top, shrinks for the bottom; north/east shrink at
-        // the high faces and grow at the low ones.
-        let sign = if face.is_hi() { -1.0 } else { 1.0 };
-        assert!(((after - before) - sign * d).abs() <= half, "{face:?}: moved {}", after - before);
-        // Exactly one cut changed: the dragged face's.
-        let (axis, side) = face.cut();
-        let s = h.state();
-        let full = full_cuts(&h);
-        let cuts = s.cut_indices(h.gui.engine().scene());
-        for (ax, (got, full)) in cuts.iter().zip(full).enumerate() {
-            for (sd, (g, f)) in got.iter().zip(full).enumerate() {
-                let ours = ax == axis.index() && sd == usize::from(side == CutSide::Hi);
-                assert_eq!(*g != f, ours, "{face:?}: cuts {cuts:?}");
+fn dragging_a_face_moves_only_its_cut_by_the_dragged_distance() {
+    for hill in [false, true] {
+        let mut h =
+            if hill { Harness::with_store(common::multigrid_store()) } else { Harness::new() };
+        // The fixture's town sits at the top face's centre; its label would take the hover.
+        h.edit(|_, s| s.layers.towns = false);
+        let topo = h.gui.engine().scene().topography.clone();
+        let rows: Vec<(f64, Face)> = if hill {
+            Face::ALL.into_iter().filter(|f| *f != Face::Bottom).map(|f| (1.0, f)).collect()
+        } else {
+            [1.0, 2.0].into_iter().flat_map(|ve| Face::ALL.map(|f| (ve, f))).collect()
+        };
+        for (ve, face) in rows {
+            let n = face.outward_normal();
+            let (a, b) = others(n);
+            let lift = if hill { DVec3::Z * 0.3 } else { DVec3::ZERO };
+            let cam = look_from(&h, n + a * 0.6 + b * 0.45 + lift, 30.0);
+            h.edit(|_, s| {
+                s.reset_cuts();
+                s.camera = Camera { vertical_exaggeration: ve, ..cam };
+            });
+            h.frame(vec![]);
+            h.move_to(h.screen(face_centre(&h, face)));
+            let what = format!("hill {hill} {face:?} VE {ve}");
+            assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Face(face)), "{what}");
+            assert!(h.gui.readout().is_some_and(|r| r.contains(face.label())), "{what}");
+            if let Some(topo) = &topo {
+                // The highlight follows the displaced edges, not the flat rectangle.
+                let flat = h.gui.hover().unwrap().outline;
+                let shown = h.gui.highlight_outline_km(&h.state()).expect("outline");
+                let seg = interact::OUTLINE_SEGMENTS;
+                assert_eq!(shown.len(), 4 * seg);
+                let mut off_flat = 0.0f64;
+                for (n, p) in shown.iter().enumerate() {
+                    let (a, b) = (flat[n / seg], flat[(n / seg + 1) % 4]);
+                    let q = a + (b - a) * ((n % seg) as f64 / seg as f64);
+                    assert!((topo.displace_km(q) - *p).length() < 1e-9, "{what}: outline {n}");
+                    off_flat = off_flat.max((p.z - q.z).abs());
+                }
+                assert!(off_flat > 0.05, "{what}: outline only {off_flat} km off the flat one");
             }
+            let s0 = h.state();
+            let d = 1.0;
+            let (before, after, want) = drag_face(&mut h, face, d);
+            let half = h_km(&h, face) / 2.0 + 1e-9;
+            let what = format!("{what}: {before} → {after}, want {want}");
+            assert!((after - want).abs() <= half, "{what}");
+            // Inwards: depth grows for the top, shrinks for the bottom; north/east shrink at
+            // the high faces and grow at the low ones.
+            // (On the hill by the flat distance between the displaced points.)
+            let sign = if face.is_hi() { -1.0 } else { 1.0 };
+            let moved = (after - before) * sign;
+            assert!(if hill { moved > 0.5 } else { (moved - d).abs() <= half }, "{what}");
+            // Exactly one cut changed: the dragged face's.
+            let (axis, side) = face.cut();
+            let s = h.state();
+            let cuts = s.cut_indices(h.gui.engine().scene());
+            for (ax, (got, full)) in cuts.iter().zip(full_cuts(&h)).enumerate() {
+                for (sd, (g, f)) in got.iter().zip(full).enumerate() {
+                    let ours = ax == axis.index() && sd == usize::from(side == CutSide::Hi);
+                    assert_eq!(*g != f, ours, "{what}: cuts {cuts:?}");
+                }
+            }
+            assert_eq!((&s.camera, &s.slices, s.time_s), (&s0.camera, &s0.slices, s0.time_s));
+        }
+        if let Some(topo) = &topo {
+            let cam = look_from(&h, DVec3::new(0.3, 0.5, 1.0), 30.0);
+            h.edit(|_, s| {
+                s.reset_cuts();
+                s.camera = cam;
+            });
+            h.frame(vec![]);
+            let p = topo.displace_km(h.gui.engine().scene().grid.node_world_km([14, 20, 0]));
+            h.move_to(h.screen(p));
+            let hit = h.gui.hover().expect("hover on the hill");
+            assert_eq!(hit.target, Target::Face(Face::Top));
+            assert!((hit.point_km - p).length() < 0.2, "{} vs {p}", hit.point_km);
         }
     }
-}
-
-#[test]
-fn drags_move_only_the_dragged_cut() {
-    let mut h = Harness::new();
-    h.set_camera(look_from(&h, DVec3::new(0.6, 1.0, 0.5), 30.0));
-    h.frame(vec![]);
-    let s0 = h.state();
-    let face = Face::IHi;
-    let c = face_centre(&h, face);
-    let (a, b) = (h.screen(c), h.screen(c - face.outward_normal() * 2.0));
-    h.drag(PointerButton::Primary, a, b, 8);
-    let s1 = h.state();
-    // Only the north face's cut moved (inwards); camera, slices and time are untouched.
-    let sc = h.gui.engine().scene();
-    let (c0, c1) = (s0.cut_indices(sc), s1.cut_indices(sc));
-    assert!(c1[0][1] < c0[0][1], "{c1:?}");
-    let mut cuts = c1;
-    cuts[0][1] = c0[0][1];
-    assert_eq!(cuts, c0);
-    assert_eq!((&s1.camera, &s1.slices, s1.time_s), (&s0.camera, &s0.slices, s0.time_s));
 }
 
 #[test]
@@ -476,100 +487,15 @@ fn gui_follows_state_edits_from_outside() {
     assert!(w > 100 && hgt > 100, "{w}x{hgt}");
 }
 
-#[test]
-fn ve_two_face_drag_follows_the_pointer() {
-    // Vertical exaggeration scales the screen, not the cut: a 1 km depth drag stays 1 km.
-    let mut h = Harness::new();
-    h.set_camera(Camera {
-        vertical_exaggeration: 2.0,
-        ..look_from(&h, DVec3::new(0.7, 0.9, 0.3), 30.0)
-    });
-    h.frame(vec![]);
-    for face in [Face::IHi, Face::Top] {
-        let (before, after, want) = drag_face(&mut h, face, 1.0);
-        assert!(
-            (after - want).abs() <= h_km(&h, face) / 2.0 + 1e-9,
-            "{face:?}: {before} → {after}, want {want}"
-        );
-    }
-}
-
-/// On the multi-grid fixture's hill the faces are drawn displaced by the relief; hovering the
-/// displayed face centre finds the face, and dragging it moves its (index-space) cut by
-/// the dragged distance; hovering the top face hits it at the displayed point.
-#[test]
-fn dragging_and_hovering_faces_on_the_hill() {
-    let mut h = Harness::with_store(fixture("fake_multigrid"));
-    let topo = h.gui.engine().scene().topography.clone().expect("hill");
-    let g = h.gui.engine().scene().grid;
-    for face in [Face::Top, Face::IHi, Face::ILo, Face::JHi, Face::JLo] {
-        let n = face.outward_normal();
-        let (a, b) = others(n);
-        let cam = look_from(&h, n + a * 0.6 + b * 0.45 + DVec3::Z * 0.3, 30.0);
-        h.edit(|_, s| {
-            s.reset_cuts();
-            s.camera = cam;
-        });
-        h.frame(vec![]);
-        let c = topo.displace_km(face_centre(&h, face));
-        h.move_to(h.screen(c));
-        assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Face(face)), "{face:?} hover");
-        // The highlight follows the displaced edges, not the flat rectangle.
-        let flat = h.gui.hover().unwrap().outline;
-        let shown = h.gui.highlight_outline_km(&h.state()).expect("outline");
-        assert_eq!(shown.len(), 4 * interact::OUTLINE_SEGMENTS);
-        let mut off_flat = 0.0f64;
-        for (n, p) in shown.iter().enumerate() {
-            let (e, s) = (n / interact::OUTLINE_SEGMENTS, n % interact::OUTLINE_SEGMENTS);
-            let (a, b) = (flat[e], flat[(e + 1) % 4]);
-            let q = a + (b - a) * (s as f64 / interact::OUTLINE_SEGMENTS as f64);
-            assert!((topo.displace_km(q) - *p).length() < 1e-9, "{face:?} outline point {n}");
-            off_flat = off_flat.max((p.z - q.z).abs());
-        }
-        assert!(off_flat > 0.05, "{face:?}: outline only {off_flat} km off the flat rectangle");
-        let d = 1.0;
-        let before = interact::face_position_km(h.gui.engine().scene(), &h.state(), face);
-        let want = interact::user_position_of(
-            face.axis(),
-            interact::flat_point(h.gui.engine().scene(), c - n * d),
-        );
-        let (p, q) = (h.screen(c), h.screen(c - n * d));
-        assert!((q - p).length() > 12.0, "{face:?}: drag only {} pt", (q - p).length());
-        h.drag(PointerButton::Primary, p, q, 5);
-        let after = interact::face_position_km(h.gui.engine().scene(), &h.state(), face);
-        let half = h_km(&h, face) / 2.0 + 1e-9;
-        assert!((after - want).abs() <= half, "{face:?}: {before} -> {after}, want {want}");
-        assert!((after - before).abs() > 0.5, "{face:?}: did not move ({before} -> {after})");
-    }
-    // Hovering the hill's flank hits the top face at the displayed point.
-    let cam = look_from(&h, DVec3::new(0.3, 0.5, 1.0), 30.0);
-    h.edit(|_, s| {
-        s.reset_cuts();
-        s.camera = cam;
-    });
-    h.frame(vec![]);
-    let node = [14usize, 20, 0];
-    let p = topo.displace_km(g.node_world_km(node));
-    h.move_to(h.screen(p));
-    let hit = h.gui.hover().expect("hover on the hill");
-    assert_eq!(hit.target, Target::Face(Face::Top));
-    assert!((hit.point_km - p).length() < 0.2, "{} vs {p}", hit.point_km);
-}
-
 /// Before the first frame is presented the 3D view shows a loading state (the
 /// store's name and a spinner), not a blank rectangle.
 #[test]
 fn view_shows_a_loading_state_before_the_first_frame() {
-    let store = fixture("fake_single");
-    let luts = store.meta().luts.clone();
+    let store = common::single_store();
     // No device: nothing is ever presented.
-    let engine = Engine::start(store, None, EngineOptions::default()).expect("engine starts");
+    let engine = Engine::start(store, None);
     let state = ViewState::initial(engine.scene());
-    let mut gui = Gui::new(
-        engine,
-        state,
-        GuiOptions { title: "synthetic".into(), luts, extras: Default::default() },
-    );
+    let mut gui = Gui::new(engine, state, "synthetic".into());
     let ctx = egui::Context::default();
     let raw = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
@@ -615,17 +541,17 @@ fn copied_view_state_renders_the_guis_frame() {
     let json: serde_json::Value =
         serde_json::from_str(&svs::gui::panels::view_state_json(&h.state())).unwrap();
 
-    let store = fixture("fake_single");
-    let scene = svs_store::scene_info(&*store);
+    let store = common::single_store();
+    let scene = (**store.scene()).clone();
     let (state, notes) = svs::state::load(&scene, json).expect("loads");
     assert!(notes.is_empty(), "the copied state is canonical: {notes:?}");
     assert_eq!(state, h.state());
-    let gpu = Some(svs::render::gpu::GpuContext::for_tests());
-    let mut e = Engine::start(store, gpu, EngineOptions::default()).unwrap();
+    let gpu = Some(common::gpu());
+    let mut e = Engine::start(store, gpu);
     // The scene only: the overlays are the same `overlay::paint_with` in both, painted by
     // egui over the frame in the window and over the screenshot by `svs render`.
     let timeout = std::time::Duration::from_secs(30);
-    let px = e.screenshot_rgba_with(&state, size[0], size[1], false, timeout).unwrap();
+    let px = e.screenshot_rgba(&state, size[0], size[1], false, timeout).unwrap();
     e.shutdown();
     let differ = px.iter().zip(&gui_px).filter(|(a, b)| a != b).count();
     assert_eq!(differ, 0, "{differ} bytes differ at {size:?}");

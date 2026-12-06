@@ -1,6 +1,6 @@
 //! The colour tables a store carries (`/display/lut`).
 
-use crate::CoreError;
+use crate::StoreError;
 use crate::schema::LutName;
 
 /// Entries in every colour table (`colour.LUT_SIZE`).
@@ -15,9 +15,9 @@ pub struct Lut {
 
 impl Lut {
     /// A table from its colours; errors unless there are exactly [`LUT_SIZE`].
-    pub fn new(rgb: Vec<[u8; 3]>) -> Result<Self, CoreError> {
+    pub(crate) fn new(rgb: Vec<[u8; 3]>) -> crate::Result<Self> {
         if rgb.len() != LUT_SIZE {
-            return Err(CoreError::Domain(format!(
+            return Err(StoreError::Other(format!(
                 "a colour table has {LUT_SIZE} entries, not {}",
                 rgb.len()
             )));
@@ -26,9 +26,9 @@ impl Lut {
     }
 
     /// A table from `(256, 3)` row-major bytes, as read from the store.
-    pub fn from_flat(bytes: &[u8]) -> Result<Self, CoreError> {
+    pub(crate) fn from_flat(bytes: &[u8]) -> crate::Result<Self> {
         if bytes.len() != LUT_SIZE * 3 {
-            return Err(CoreError::Domain(format!(
+            return Err(StoreError::Other(format!(
                 "a colour table is {LUT_SIZE} x 3 bytes, not {}",
                 bytes.len()
             )));

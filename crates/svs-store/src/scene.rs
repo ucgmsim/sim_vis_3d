@@ -1,64 +1,46 @@
-//! [`SceneInfo`]: what the session, renderer and GUI know about the open store
-//! ("grid, levels, frame times, display defaults").
-//!
-//! The design names `SceneInfo` without fields. It holds exactly what the pure reducer
-//! needs (index clamping, time snapping, initial state, defaults) plus what `GET /info` reports. The engine builds it once from the
-//! store (`svs_store::scene_info`). All types here serialise, so `/info` can embed them.
+//! [`SceneInfo`]: what the session, renderer and GUI know about the open store ("grid,
+//! levels, frame times, display defaults"), built once by [`crate::Hdf5Store::open`].
 
 use crate::DisplayKind;
 use crate::geometry::{NodeGrid, Sw4Georef};
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The open store as the session sees it. Immutable for the life of a session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SceneInfo {
-    /// Store path as opened.
-    pub store_path: String,
-    /// Root attribute `format_version`.
-    pub format_version: u32,
-    /// Level-0 node grid.
+    /// The scene's level-0 node grid: grid 0's, or for a multi-grid store the stacked scene
+    /// grid ([`crate::stack::scene_grid`]).
     pub grid: NodeGrid,
     /// Georeference (azimuth for ENU, compass).
     pub georef: Sw4Georef,
-    /// Every wavefield pyramid level, level 0 first. The surface pyramid has the
+    /// Grid 0's wavefield pyramid levels, level 0 first. The surface pyramid has the
     /// same levels with factors `[fi, fj, 1]` and shapes `[ni_L, nj_L, 1]`.
     pub levels: Vec<LevelInfo>,
-    /// the finest level with a volume; planes and statics are never requested
+    /// Grid 0's finest level with a volume; planes and statics are never requested
     /// finer (the top face's surface dataset still starts at level 0).
-    #[serde(default)]
     pub volume_finest_level: u8,
     /// `/time/frame_s` (s).
     pub frame_times_s: Vec<f64>,
     /// Default normalisation per kind (`/display`).
     pub display: DisplayDefaults,
-    /// Statistics of `/velocity/stats`, keyed as the schema's `keys.stats`.
-    pub stats: BTreeMap<String, f64>,
+    /// `/display/lut/*`.
+    pub luts: crate::Luts,
     /// `/material/vs` [p1, p99] (m/s); `None` without material.
     pub vs_range_m_s: Option<[f64; 2]>,
-    /// `/material/vp` max (m/s), for the E2E wavefront bounds; `None` without material.
-    pub vp_max_m_s: Option<f64>,
-    /// Estimated maximum frequency (Hz).
-    pub f_max_hz: f64,
     /// Whether the top grid is curvilinear (topography).
     pub curvilinear: bool,
-    /// Rupture summary; `None` without `/rupture`.
-    pub rupture: Option<RuptureSummary>,
-    /// The relief of a curvilinear store (drawn displaced); `None` for flat
-    /// stores, which draw exactly as before. Not serialised (`/info` reports
-    /// `curvilinear`).
-    #[serde(skip)]
-    pub topography: Option<std::sync::Arc<crate::topo::Topography>>,
-    /// The geographic context (`/context`); `None` without one. Not serialised
-    /// (`context_summary` is).
-    #[serde(skip)]
-    pub context: Option<std::sync::Arc<crate::context::Context>>,
-    /// Counts and attribution of the context, for `/info`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_summary: Option<crate::context::ContextSummary>,
-    /// The grids, top first ([`crate::stack`]); at least one. For a multi-grid
-    /// store `grid` is the stacked scene grid ([`crate::stack::scene_grid`]) and `levels`
-    /// describe grid 0.
+    /// `Some(window_s)` for an envelope store (`time_aggregate = "max"`): each frame is
+    /// the per-node maximum over this window (the mean stored frame spacing).
+    pub envelope_window_s: Option<f64>,
+    /// Rupture products; `None` without `/rupture` (or without segments).
+    pub rupture: Option<Arc<crate::RuptureData>>,
+    /// The relief of a curvilinear store in scene space (drawn displaced); `None` for
+    /// flat stores.
+    pub topography: Option<Arc<crate::topo::Topography>>,
+    /// The geographic context (`/context`); `None` without one.
+    pub context: Option<Arc<crate::context::Context>>,
+    /// The grids, top first ([`crate::stack`]); at least one.
     pub grids: Vec<crate::stack::GridInfo>,
 }
 
@@ -80,7 +62,7 @@ impl SceneInfo {
 
     /// the finest volume spacing (m, along i), coarser than the grid's when the
     /// volume starts above level 0.
-    pub fn volume_spacing_m(&self) -> f64 {
+    pub(crate) fn volume_spacing_m(&self) -> f64 {
         let l = usize::from(self.volume_finest_level).min(self.levels.len().saturating_sub(1));
         self.levels.get(l).map_or(self.grid.h_m[0], |l| l.h_m[0])
     }
@@ -126,7 +108,7 @@ impl SceneInfo {
 }
 
 /// One wavefield pyramid level.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LevelInfo {
     /// Level number L.
     pub level: u8,
@@ -146,7 +128,8 @@ impl LevelInfo {
     }
 
     /// Every level of `grid`'s pyramid.
-    pub fn pyramid(grid: &NodeGrid) -> Vec<LevelInfo> {
+    #[cfg(test)]
+    pub(crate) fn pyramid(grid: &NodeGrid) -> Vec<LevelInfo> {
         crate::geometry::pyramid_factors(grid.shape)
             .into_iter()
             .enumerate()
@@ -156,49 +139,10 @@ impl LevelInfo {
 }
 
 /// Default normalisation of each display kind (`/display` attributes).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DisplayDefaults {
     /// `{kind}_vmax` (m/s).
     pub vmax: BTreeMap<DisplayKind, f64>,
     /// `surface_{kind}_vmax`.
     pub surface_vmax: BTreeMap<DisplayKind, f64>,
-}
-
-/// Rupture summary for `/info`, `/rupture` and the reducer.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RuptureSummary {
-    /// Segments in fields-file order.
-    pub segments: Vec<SegmentSummary>,
-    /// Total cells over all segments.
-    pub n_cells: u32,
-    /// Hypocentre, world km.
-    pub hypocentre_km: [f64; 3],
-    /// Segment holding the hypocentre.
-    pub hypocentre_segment: String,
-    /// Max final slip (m).
-    pub slip_max_m: f64,
-    /// Seismic moment (N m) with each rigidity.
-    pub m0_nm: MomentPair,
-    /// First and last moment-rate sample times (s); the first may be negative.
-    pub moment_rate_span_s: [f64; 2],
-}
-
-/// One rupture segment in summaries.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SegmentSummary {
-    /// Segment name.
-    pub name: String,
-    /// Occupied cells.
-    pub n_cells: u32,
-    /// Cell grid shape (n_dip, n_strike), from max `cell_ij` + 1.
-    pub cell_grid_shape: [u32; 2],
-}
-
-/// Seismic moment with the generator's and SW4's rigidity (`m0_nm`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct MomentPair {
-    /// Generator rigidity (N m).
-    pub generator: f64,
-    /// SW4 model rigidity (N m).
-    pub sw4: f64,
 }

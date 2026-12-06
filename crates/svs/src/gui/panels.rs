@@ -3,9 +3,9 @@
 //! with its time cursor and the time bar.
 
 use crate::engine::Stats;
-use crate::faces::Face;
 use crate::gui::interact;
 use crate::gui::{CameraPreset, Gui};
+use crate::plan::Face;
 use crate::state::{LAYER_TABLE, LayerGroup, Layers, Playback, SliceLayer, ViewState};
 use egui::{Color32, RichText};
 use std::time::Instant;
@@ -39,12 +39,6 @@ impl FpsMeter {
     }
 }
 
-/// The moment-rate curve as plot points.
-pub(crate) struct PlotCache {
-    points: Vec<[f64; 2]>,
-    m0_nm: f64,
-}
-
 fn log_drag(value: &mut f64, lo: f64, hi: f64) -> egui::Slider<'_> {
     egui::Slider::new(value, lo..=hi).logarithmic(true)
 }
@@ -52,8 +46,8 @@ fn log_drag(value: &mut f64, lo: f64, hi: f64) -> egui::Slider<'_> {
 impl Gui {
     pub(crate) fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.strong(&self.opts.title);
-            if let Some(b) = self.opts.extras.envelope_badge() {
+            ui.strong(&self.title);
+            if let Some(b) = crate::render::overlay::envelope_badge(self.scene()) {
                 ui.label(RichText::new(b).color(Color32::from_rgb(255, 191, 0)));
             }
             if let Some(m) = &self.message {
@@ -165,7 +159,11 @@ impl Gui {
             egui::Grid::new("cuts").num_columns(2).show(ui, |ui| {
                 for face in Face::ALL {
                     let mut km = interact::face_position_km(scene, state, face);
-                    ui.label(format!("{} ({})", face.label(), interact::axis_meaning(face.axis())));
+                    ui.label(format!(
+                        "{} ({})",
+                        face.label(),
+                        crate::state::axis_meaning(face.axis())
+                    ));
                     let speed = scene.grid.h_m[face.axis().index()] / 1000.0 / 4.0;
                     if ui
                         .add(
@@ -221,7 +219,7 @@ impl Gui {
                                         .suffix(" km")
                                         .max_decimals(2),
                                 )
-                                .on_hover_text(interact::axis_meaning(axis))
+                                .on_hover_text(crate::state::axis_meaning(axis))
                                 .changed()
                             {
                                 self.push(move |sc, s| s.move_slice(sc, n, km));
@@ -283,9 +281,9 @@ impl Gui {
                 .levels
                 .iter()
                 .map(|l| match l.shown {
-                    Some(s) if s == l.level => format!("{} L{}", l.plane, l.level),
-                    Some(s) => format!("{} L{s}→{}", l.plane, l.level),
-                    None => format!("{} –→L{}", l.plane, l.level),
+                    Some(s) if s == l.level => format!("{} L{}", l.label(), l.level),
+                    Some(s) => format!("{} L{s}→{}", l.label(), l.level),
+                    None => format!("{} –→L{}", l.label(), l.level),
                 })
                 .collect();
             ui.label(self.scene().resolution_note());
@@ -373,7 +371,7 @@ impl Gui {
                     None
                 });
             }
-            if let Some(b) = self.opts.extras.envelope_badge() {
+            if let Some(b) = crate::render::overlay::envelope_badge(self.scene()) {
                 ui.label(RichText::new(b).color(Color32::from_rgb(255, 191, 0)));
             }
             ui.label(format!("t = {:.2} s ({}/{})", state.time_s, frame0, nt - 1));
@@ -387,18 +385,13 @@ impl Gui {
     }
 
     pub(crate) fn plot(&mut self, ui: &mut egui::Ui, state: &ViewState) {
-        if self.plot_cache.is_none() {
-            self.plot_cache = self.engine.store().rupture().map(|r| PlotCache {
-                points: r.moment_time_s.iter().zip(&r.moment_rate).map(|(t, r)| [*t, *r]).collect(),
-                m0_nm: r.m0_sw4_nm,
-            });
-        }
-        let Some(cache) = &self.plot_cache else {
+        let Some(r) = self.scene().rupture.clone() else {
             ui.centered_and_justified(|ui| ui.weak("no rupture in this store: no moment rate"));
             return;
         };
-        let points = cache.points.clone();
-        let name = format!("moment rate, M0 {:.2e} N m", cache.m0_nm);
+        let points: Vec<[f64; 2]> =
+            r.moment_time_s.iter().zip(&r.moment_rate).map(|(t, r)| [*t, *r]).collect();
+        let name = format!("moment rate, M0 {:.2e} N m", r.m0_sw4_nm);
         let time_s = state.time_s;
         let resp = egui_plot::Plot::new("svs_moment_rate")
             .allow_drag(false)

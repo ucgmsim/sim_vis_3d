@@ -21,17 +21,37 @@ impl Quad {
         let c = self.corner;
         [c, c + self.edge_x, c + self.edge_x + self.edge_y, c + self.edge_y]
     }
+
+    /// The quad shrunk to an axis-aligned box `[lo, hi]` (componentwise clamp of its ends;
+    /// for axis-aligned quads).
+    pub(crate) fn clipped(&self, b: [[f64; 3]; 2]) -> Quad {
+        let (lo, hi) = (DVec3::from_array(b[0]), DVec3::from_array(b[1]));
+        let c = |p: DVec3| p.clamp(lo, hi);
+        let corner = c(self.corner);
+        Quad {
+            corner,
+            edge_x: c(self.corner + self.edge_x) - corner,
+            edge_y: c(self.corner + self.edge_y) - corner,
+        }
+    }
 }
 
 /// The box drawn and clipped to is the level-0 **cell** box, the node box grown by
 /// h/2 on every side, so axis-slice quads (which span whole cells, §3) end exactly on it.
 pub(crate) fn cell_box_km(grid: &NodeGrid) -> (DVec3, DVec3) {
-    let last = grid.shape.map(|n| n.saturating_sub(1));
-    let a = grid.node_world_km([0, 0, 0]);
-    let b = grid.node_world_km(last);
+    let last = grid.shape.map(|n| n.saturating_sub(1) as u32);
+    let (lo, hi) = node_box_km(grid, [0, 1, 2].map(|a| [0, last[a]]));
     // World (X, Y, Z) ↔ grid (j, i, k).
     let half = DVec3::new(grid.h_m[1], grid.h_m[0], grid.h_m[2]) / 2000.0;
-    (a.min(b) - half, a.max(b) + half)
+    (lo - half, hi + half)
+}
+
+/// The world box (min, max km) of the level-0 nodes between index ranges `[lo, hi]` along
+/// `[i, j, k]`.
+pub(crate) fn node_box_km(grid: &NodeGrid, ranges: [[u32; 2]; 3]) -> (DVec3, DVec3) {
+    let a = grid.node_world_km(ranges.map(|r| r[0] as usize));
+    let b = grid.node_world_km(ranges.map(|r| r[1] as usize));
+    (a.min(b), a.max(b))
 }
 
 /// The 12 edges of an axis-aligned box.

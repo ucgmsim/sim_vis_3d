@@ -8,7 +8,7 @@
 //! GPU device; the screenshot waits for its data and has every overlay the state's layers
 //! turn on (the time label never says "loading"). Exit 1 on a bad state, store, GPU or timeout error.
 
-use crate::engine::{Engine, EngineOptions};
+use crate::engine::Engine;
 use crate::state::ViewPreset;
 use crate::state::{self, ViewState};
 use clap::Args;
@@ -123,8 +123,7 @@ pub(crate) fn run(args: RenderArgs) -> ExitCode {
         Ok(Err(e)) => return fail(e),
         Err(_) => return fail("the store-opening thread panicked"),
     };
-    let scene = svs_store::scene_info(&*store);
-    let (state, notes) = match build_state(&scene, &args, json) {
+    let (state, notes) = match build_state(store.scene(), &args, json) {
         Ok(x) => x,
         Err(e) => return fail(e),
     };
@@ -139,12 +138,9 @@ pub(crate) fn run(args: RenderArgs) -> ExitCode {
     }
     let Some(out) = args.output else { return ExitCode::SUCCESS };
     let [w, h] = args.size;
-    let mut engine = match Engine::start(store, gpu, EngineOptions::default()) {
-        Ok(e) => e,
-        Err(e) => return fail(e),
-    };
+    let mut engine = Engine::start(store, gpu);
     let timeout = Duration::from_secs_f64(args.timeout_s.max(0.0));
-    let shot = engine.screenshot_rgba(&state, w, h, timeout);
+    let shot = engine.screenshot_rgba(&state, w, h, true, timeout);
     engine.shutdown();
     let rgba = match shot {
         Ok(rgba) => rgba,

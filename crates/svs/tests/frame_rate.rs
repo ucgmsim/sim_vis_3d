@@ -8,10 +8,10 @@
 use egui::{Pos2, RawInput, Rect, Vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use svs::engine::{Engine, EngineOptions};
-use svs::gui::{Gui, GuiOptions};
+use svs::engine::Engine;
+use svs::gui::Gui;
 use svs::state::ViewState;
-use svs_store::{Hdf5Store, SceneStore};
+use svs_store::Hdf5Store;
 
 const SCREEN: Vec2 = Vec2::new(2200.0, 1400.0);
 const VSYNC: Duration = Duration::from_micros(16_667);
@@ -31,15 +31,10 @@ fn gui_frame_rate_while_playing() {
     let secs: f64 =
         std::env::var("SVS_FRAME_BENCH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(10.0);
     let store = Arc::new(Hdf5Store::open(std::path::Path::new(&path)).expect("store"));
-    let luts = store.meta().luts.clone();
     let gpu = svs::render::gpu::GpuContext::shared_headless().expect("device");
-    let engine = Engine::start(store, Some(gpu), EngineOptions::default()).expect("engine");
+    let engine = Engine::start(store, Some(gpu));
     let state = ViewState::initial(engine.scene());
-    let mut gui = Gui::new(
-        engine,
-        state,
-        GuiOptions { title: "bench".into(), luts, extras: Default::default() },
-    );
+    let mut gui = Gui::new(engine, state, "bench".into());
     let ctx = egui::Context::default();
     let t_start = Instant::now();
     let frame = |gui: &mut Gui| {

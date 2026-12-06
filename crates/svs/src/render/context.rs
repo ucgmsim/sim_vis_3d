@@ -12,7 +12,7 @@
 
 use crate::camera::{Camera, Projection};
 use crate::render::geom;
-use crate::state::{CONTEXT_LABEL_CAP, Layers, ViewState};
+use crate::state::{CONTEXT_LABEL_CAP, Drawn, Layers, ViewState};
 use glam::DVec3;
 use svs_store::context::{Context, LineKind, Place, PlaceKind};
 use svs_store::{Axis, SceneInfo, Topography};
@@ -74,21 +74,12 @@ pub(crate) fn line_style(kind: LineKind) -> LineStyle {
 
 /// Whether a line kind's layer is on.
 pub(crate) fn line_on(layers: &Layers, kind: LineKind) -> bool {
-    match kind {
-        LineKind::Coast => layers.coast,
-        LineKind::Lake => layers.lakes,
-        LineKind::River => layers.rivers,
-        LineKind::Road => layers.roads,
-        LineKind::Basin => layers.basins,
-    }
+    layers.any(|d| d == Drawn::Line(kind))
 }
 
 /// Whether a place kind's layer is on.
 pub(crate) fn place_on(layers: &Layers, kind: PlaceKind) -> bool {
-    match kind {
-        PlaceKind::Town => layers.towns,
-        PlaceKind::Station => layers.stations,
-    }
+    layers.any(|d| d == Drawn::Place(kind))
 }
 
 /// Whether the attribution must be shown: the store has context and a layer is on.

@@ -4,17 +4,20 @@
 //! and presentation read the plan's keys, and [`Plan::resolve`] turns it into the
 //! renderer's draw list against what is resident. Pure: no store, clock or GPU.
 
-use crate::crop::{self, Chunks};
-use crate::faces::{self, Face};
-use crate::lod;
+mod faces;
+mod view;
+
+pub use faces::Face;
+pub use view::Chunks;
+
 use crate::render::geom::{self, Quad};
-use crate::render::upload::plane_index_at_level;
 use crate::render::{DrawList, DrawPiece, GroupStatics, TexPlace};
 use crate::state::{SliceLayer, ViewState};
 use glam::DVec3;
 use std::collections::HashMap;
 use svs_store::{Axis, DisplayKind, GridInfo, NodeGrid, Part, SceneInfo};
 use svs_store::{Crop, StaticField};
+use view::Xy;
 
 /// Where a texture comes from in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,6 +40,17 @@ pub enum Source {
     },
     /// A static field (`read_static`; frame is 0).
     Static(StaticField),
+}
+
+impl Source {
+    /// The source with its crop replaced (planes and surfaces; others unchanged).
+    pub(crate) fn with_crop(self, crop: Option<Crop>) -> Source {
+        match self {
+            Source::Plane { axis, index, .. } => Source::Plane { axis, index, crop },
+            Source::Surface { .. } => Source::Surface { crop },
+            other => other,
+        }
+    }
 }
 
 /// A store request: (plane, level, frame), of one grid.
@@ -72,9 +86,6 @@ pub fn values_of(scene: &SceneInfo, key: &DataKey) -> u64 {
     }
 }
 
-/// A box in world (x, y) km, `[[x0, x1], [y0, y1]]`.
-pub(crate) type Xy = [[f64; 2]; 2];
-
 /// What a plane belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Owner {
@@ -85,7 +96,7 @@ pub enum Owner {
 }
 
 /// Stage 1: a plane's geometry only (also the input of hit-testing).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plane {
     /// Face or slice.
     pub owner: Owner,
@@ -97,6 +108,16 @@ pub struct Plane {
     pub outline: [DVec3; 4],
     /// A free slice inside the closed block (not drawn, still draggable).
     pub hidden: bool,
+    /// The outline as a quad.
+    pub(crate) quad: Quad,
+    /// Scene k range the plane spans (a depth plane: its own k twice).
+    pub(crate) k_range: [f64; 2],
+    /// Layer drawn.
+    pub(crate) layer: SliceLayer,
+    /// The top face drawn from the surface pyramid.
+    pub(crate) surface: bool,
+    /// A face's block box as a draw clip (`[lo, hi]` km).
+    pub(crate) clip: Option<[[f64; 3]; 2]>,
 }
 
 /// Which statics (group 0) a piece samples.
@@ -141,13 +162,20 @@ pub struct Piece {
     pub(crate) view_xy: Option<Xy>,
 }
 
-impl Piece {
+impl Owner {
     /// `face:{name}` or `slice:{index}`.
-    pub fn label(&self) -> String {
-        match self.owner {
+    pub(crate) fn label(&self) -> String {
+        match self {
             Owner::Face(f) => format!("face:{}", f.name()),
             Owner::Slice(n) => format!("slice:{n}"),
         }
+    }
+}
+
+impl Piece {
+    /// Its owner's label.
+    pub fn label(&self) -> String {
+        self.owner.label()
     }
 }
 
@@ -202,28 +230,18 @@ pub struct Plan {
     pub block: Option<[[f64; 3]; 2]>,
     /// The frame of every wave key.
     pub frame: u32,
+    /// The display kind (the peak static is requested for `PeakMag`).
+    pub kind: DisplayKind,
 }
 
-/// The plan of a view at a viewport (physical px): visible faces of the cut block and
-/// visible free slices, culled to the frustum (off-screen pieces dropped), each piece at
-/// its selected level. With `crops`, plane and surface requests read only the chunks
-/// their view needs (with hysteresis).
-pub fn plan(
-    scene: &SceneInfo,
-    state: &ViewState,
-    viewport: [u32; 2],
-    crops: Option<&mut CropMemory>,
-) -> Plan {
+/// Stage 1 of [`plan`], cheap and independent of the viewport (also the input of
+/// hit-testing): the visible faces of the cut block, then the visible free slices (hidden
+/// ones included, marked).
+pub fn planes(scene: &SceneInfo, state: &ViewState) -> Vec<Plane> {
     let grid = &scene.grid;
     let camera = &state.camera;
     let cuts = state.cut_indices(scene);
-    let (k_lo, k_hi) = (f64::from(cuts[2][0]), f64::from(cuts[2][1]));
-    let mut planes = Vec::new();
-    let mut pieces = Vec::new();
-    let mut surface_piece = None;
-    let mut block = None;
-    let ctx = Ctx { scene, state, viewport };
-
+    let mut out = Vec::new();
     for f in faces::visible_faces(grid, cuts, camera) {
         let axis = f.face.axis();
         let layer = state.display.face_layer;
@@ -231,41 +249,71 @@ pub fn plan(
         // surface dataset has no Vs.
         let surface =
             f.face == Face::Top && cuts[2][0] == 0 && state.layers.surface && layer.is_wave();
-        let quad = clip_quad(&geom::axis_quad(grid, axis, f.index0 as usize), f.clip);
-        let owner = Owner::Face(f.face);
-        planes.push(Plane {
-            owner,
+        let quad = geom::axis_quad(grid, axis, f.index0 as usize).clipped(f.clip);
+        let k_range = if axis == Axis::Z {
+            [f64::from(f.index0); 2]
+        } else {
+            [f64::from(cuts[2][0]), f64::from(cuts[2][1])]
+        };
+        out.push(Plane {
+            owner: Owner::Face(f.face),
             axis,
             index0: f.index0,
             outline: quad.corners(),
             hidden: false,
+            quad,
+            k_range,
+            layer,
+            surface,
+            clip: Some(f.clip),
         });
-        let (a, b) =
-            if axis == Axis::Z { (f64::from(f.index0), f64::from(f.index0)) } else { (k_lo, k_hi) };
-        let ps = ctx.plane_pieces(owner, axis, f.index0, &f.corners, [a, b], quad, layer, surface);
-        if !ps.is_empty() {
-            block = Some(f.clip);
+    }
+    for (n, s) in state.slices.iter().enumerate().filter(|(_, s)| s.visible) {
+        let Some((axis, index)) = s.axis_index(scene) else { continue };
+        let quad = geom::axis_quad(grid, axis, index as usize);
+        let nk = grid.shape[2].saturating_sub(1) as f64;
+        out.push(Plane {
+            owner: Owner::Slice(n),
+            axis,
+            index0: index,
+            outline: quad.corners(),
+            hidden: faces::slice_hidden_by_block(grid, cuts, camera, axis, index),
+            quad,
+            k_range: if axis == Axis::Z { [f64::from(index); 2] } else { [0.0, nk] },
+            layer: s.layer,
+            surface: false,
+            clip: None,
+        });
+    }
+    out
+}
+
+/// The plan of a view at a viewport (physical px): the [`planes`], their visible pieces
+/// culled to the frustum (off-screen pieces dropped), each piece at its selected level.
+/// With `crops`, plane and surface requests read only the chunks their view needs (with
+/// hysteresis).
+pub fn plan(
+    scene: &SceneInfo,
+    state: &ViewState,
+    viewport: [u32; 2],
+    crops: Option<&mut CropMemory>,
+) -> Plan {
+    let grid = &scene.grid;
+    let planes = planes(scene, state);
+    let mut pieces = Vec::new();
+    let mut surface_piece = None;
+    let mut block = None;
+    let ctx = Ctx { scene, state, viewport };
+    for pl in planes.iter().filter(|p| !p.hidden) {
+        let ps = ctx.plane_pieces(pl);
+        if !ps.is_empty() && pl.clip.is_some() {
+            block = pl.clip;
         }
-        if surface {
+        if pl.surface {
             surface_piece = ps.into_iter().next();
         } else {
             pieces.extend(ps);
         }
-    }
-
-    for (n, s) in state.slices.iter().enumerate().filter(|(_, s)| s.visible) {
-        let Some((axis, index)) = s.axis_index(scene) else { continue };
-        let quad = geom::axis_quad(grid, axis, index as usize);
-        let hidden = faces::slice_hidden_by_block(grid, cuts, camera, axis, index);
-        let owner = Owner::Slice(n);
-        planes.push(Plane { owner, axis, index0: index, outline: quad.corners(), hidden });
-        if hidden {
-            continue;
-        }
-        let nk = grid.shape[2].saturating_sub(1) as f64;
-        let (a, b) = if axis == Axis::Z { (index as f64, index as f64) } else { (0.0, nk) };
-        let corners = quad.corners();
-        pieces.extend(ctx.plane_pieces(owner, axis, index, &corners, [a, b], quad, s.layer, false));
     }
 
     // The surface is not drawn under a depth plane at k = 0.
@@ -281,8 +329,9 @@ pub fn plan(
         statics: Vec::new(),
         block,
         frame: state.frame(scene),
+        kind: state.display.kind,
     };
-    out.finish(scene, state.display.kind, crops);
+    out.finish(scene, crops);
     out
 }
 
@@ -299,24 +348,16 @@ struct Ctx<'a> {
 impl Ctx<'_> {
     /// One piece per part the plane's quad crosses that is in view, each with its level
     /// chosen on its own corners and clamped to what the part stores.
-    #[allow(clippy::too_many_arguments)]
-    fn plane_pieces(
-        &self,
-        owner: Owner,
-        axis: Axis,
-        index0: u32,
-        corners: &[DVec3],
-        [k_lo, k_hi]: [f64; 2],
-        quad: Quad,
-        layer: SliceLayer,
-        surface: bool,
-    ) -> Vec<Piece> {
+    fn plane_pieces(&self, pl: &Plane) -> Vec<Piece> {
+        let Plane { owner, axis, index0, quad, layer, surface, .. } = *pl;
+        let [k_lo, k_hi] = pl.k_range;
+        let corners = &pl.outline;
         let scene = self.scene;
         let grid = &scene.grid;
         let camera = &self.state.camera;
         let parts = scene.parts();
         let topo = scene.topography.as_deref();
-        let z = |k: f64| -(grid.origin_m[2] + k * grid.h_m[2]) / 1000.0;
+        let z = |k: f64| grid.z_km(k);
         let zq =
             quad.corners().iter().fold([f64::MAX, f64::MIN], |a, c| [a[0].min(c.z), a[1].max(c.z)]);
         let index = index0.min(grid.shape[axis.index()].saturating_sub(1) as u32);
@@ -340,16 +381,14 @@ impl Ctx<'_> {
                 .iter()
                 .map(|c| DVec3::new(c.x, c.y, c.z.clamp(zb.min(zt), zb.max(zt))))
                 .collect();
-            let Some(level) =
-                lod::select_level_shown(camera, self.viewport, &pc, axis, &g.levels, topo)
-            else {
+            let Some((px_km, view_xy)) = view::view_of(camera, self.viewport, &pc, topo) else {
                 continue;
             };
+            let level = view::level_for_pixel(px_km, camera.exaggeration(), axis, &g.levels);
             selected_any = true;
             // The top face's surface dataset has every level; volume pieces only what
             // their part stores.
             let level = if surface { level } else { part.level_for(g, level) };
-            let view_xy = crop::visible_xy(camera, self.viewport, &pc, topo);
             // The quad cut to the part: a depth plane lies in the first part whose range
             // holds it; vertical pieces meet on the parts' shared boundary depth.
             let piece_quad = if axis == Axis::Z {
@@ -364,11 +403,12 @@ impl Ctx<'_> {
                 } else if zb <= zq[0] && zt >= zq[1] {
                     Some(quad)
                 } else {
-                    Some(clip_quad(&quad, [[-1e30, -1e30, zb], [1e30, 1e30, zt]]))
+                    Some(quad.clipped([[-1e30, -1e30, zb], [1e30, 1e30, zt]]))
                 }
             };
             let Some(piece_quad) = piece_quad else { continue };
-            let statics = if !surface && axis == Axis::Z && index == 0 && part.grid == 0 {
+            // The one rule for the stored surface Vs: a depth plane at k = 0 of grid 0.
+            let statics = if axis == Axis::Z && index == 0 && part.grid == 0 {
                 Statics::SurfaceVs
             } else {
                 Statics::Grid(part.grid)
@@ -406,28 +446,6 @@ fn coarsest(scene: &SceneInfo, grid: u8) -> u8 {
     scene.grids[usize::from(grid)].levels.len().saturating_sub(1) as u8
 }
 
-/// An axis-aligned quad shrunk to an axis-aligned box (componentwise clamp of its ends).
-fn clip_quad(q: &Quad, b: [[f64; 3]; 2]) -> Quad {
-    let (lo, hi) = (DVec3::from_array(b[0]), DVec3::from_array(b[1]));
-    let c = |p: DVec3| p.clamp(lo, hi);
-    let corner = c(q.corner);
-    Quad {
-        corner,
-        edge_x: c(q.corner + q.edge_x) - corner,
-        edge_y: c(q.corner + q.edge_y) - corner,
-    }
-}
-
-/// The intersection of two crop boxes (`None` = uncropped).
-fn intersect_xy(a: Option<Xy>, b: Option<Xy>) -> Option<Xy> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(std::array::from_fn(|n| {
-            [a[n][0].max(b[n][0]), a[n][1].min(b[n][1]).max(a[n][0].max(b[n][0]))]
-        })),
-        (x, None) | (None, x) => x,
-    }
-}
-
 /// The inside of a crop box (`true`) and up to four strips around it (`false`), in the
 /// order [inside, −x, +x, −y, +y]; the whole quad, `true`, without a crop. Empty parts are
 /// dropped.
@@ -443,7 +461,7 @@ pub fn split_quad(q: &Quad, crop: Option<Xy>) -> Vec<(Quad, bool)> {
     ];
     boxes
         .iter()
-        .map(|&([a, b], [c, d], fine)| (clip_quad(q, [[a, c, -BIG], [b, d, BIG]]), fine))
+        .map(|&([a, b], [c, d], fine)| (q.clipped([[a, c, -BIG], [b, d, BIG]]), fine))
         .filter(|(p, _)| p.edge_x.cross(p.edge_y).length() > 1e-12)
         .collect()
 }
@@ -480,6 +498,20 @@ fn crop_box(scene: &SceneInfo, key: &DataKey) -> Option<Xy> {
     Some([if lateral(1) { range(1) } else { inf }, if lateral(0) { range(0) } else { inf }])
 }
 
+/// The index of the plane of `level_grid` nearest to the level-0 plane `axis` = `index0`
+/// of `grid` (rounding as `plane_index`): the plane texture an axis slice at `index0`
+/// uses at that level.
+pub fn plane_index_at_level(
+    grid: &NodeGrid,
+    level_grid: &NodeGrid,
+    axis: Axis,
+    index0: usize,
+) -> usize {
+    let mut node = [0; 3];
+    node[axis.index()] = index0;
+    level_grid.plane_index(axis, grid.node_world_km(node).to_array()).unwrap_or(0)
+}
+
 /// The plane request of a piece at `level` (`None` at the grid's coarsest level): its
 /// axis plane in its grid, the grid's plane nearest the scene plane.
 fn plane_source(scene: &SceneInfo, p: &Piece, level: u8) -> Option<Source> {
@@ -498,13 +530,13 @@ fn slab_z(scene: &SceneInfo, g: &GridInfo, level: u8) -> [f64; 2] {
     let grid = &scene.grid;
     let fk = g.levels.get(usize::from(level)).map_or(2, |l| l.factors[2]);
     let kl = (g.k_offset + g.level0_nk) as f64 - 1.0;
-    let z = |k: f64| -(grid.origin_m[2] + k * grid.h_m[2]) / 1000.0;
+    let z = |k: f64| grid.z_km(k);
     [z(kl), z(kl + f64::from(fk.max(1)))]
 }
 
 impl Plan {
     /// Requests, crops, volumes and statics from the pieces' geometry, parts and levels.
-    fn finish(&mut self, scene: &SceneInfo, kind: DisplayKind, crops: Option<&mut CropMemory>) {
+    fn finish(&mut self, scene: &SceneInfo, crops: Option<&mut CropMemory>) {
         let frame = self.frame;
         for p in &mut self.pieces {
             p.request = if p.surface {
@@ -546,16 +578,12 @@ impl Plan {
         if self.pieces.iter().any(|p| vs_layer(&p)) {
             fields.push(StaticField::Vs);
         }
-        // A top face showing Vs (the uncut top of grid 0) draws the stored full-resolution
+        // A piece showing Vs at the uncut top of grid 0 draws the stored full-resolution
         // surface Vs.
-        let top = |p: &&Piece| {
-            p.fallback.grid == 0
-                && (p.surface || p.owner == Owner::Face(Face::Top) && p.index0 == 0)
-        };
-        if self.pieces.iter().filter(vs_layer).any(|p| top(&p)) {
+        if self.pieces.iter().filter(vs_layer).any(|p| p.statics == Statics::SurfaceVs) {
             fields.push(StaticField::SurfaceVs);
         }
-        if kind == DisplayKind::PeakMag {
+        if self.kind == DisplayKind::PeakMag {
             fields.push(StaticField::PeakMag);
         }
         self.statics = Vec::new();
@@ -578,31 +606,29 @@ impl Plan {
         let mut ids: Vec<(Id, Option<Xy>)> = Vec::new();
         for p in &self.pieces {
             let Some(k) = p.request else { continue };
-            let id = (p.owner, k.grid, k.level, crop::uncropped(k.source));
+            let id = (p.owner, k.grid, k.level, k.source.with_crop(None));
             match ids.iter_mut().find(|e| e.0 == id) {
-                Some(e) => e.1 = crop::union_xy(e.1, p.view_xy),
+                Some(e) => e.1 = view::union_xy(e.1, p.view_xy),
                 None => ids.push((id, p.view_xy)),
             }
         }
         let mut next = HashMap::new();
         for (id, xy) in ids {
             let (_, grid, level, source) = id;
-            let need = crop::crop_for(scene, &mem.chunks, source, grid, level, xy, 0);
+            let need = view::crop_for(scene, &mem.chunks, source, grid, level, xy, 0);
             let c = match mem.prev.get(&id) {
                 // A whole plane gives way to a crop (playback then decodes less); a crop
                 // is kept while it holds what the view needs.
-                Some(&Some(old)) if crop::contains(Some(old), need) => Some(old),
-                _ => crop::crop_for(scene, &mem.chunks, source, grid, level, xy, 1),
+                Some(&Some(old)) if view::contains(Some(old), need) => Some(old),
+                _ => view::crop_for(scene, &mem.chunks, source, grid, level, xy, 1),
             };
             next.insert(id, c);
         }
         for p in &mut self.pieces {
             if let Some(k) = &mut p.request
-                && let Some(&c) = next.get(&(p.owner, k.grid, k.level, crop::uncropped(k.source)))
+                && let Some(&c) = next.get(&(p.owner, k.grid, k.level, k.source.with_crop(None)))
             {
-                let mut s = Some(k.source);
-                crop::set_crop(&mut s, c);
-                k.source = s.expect("set");
+                k.source = k.source.with_crop(c);
             }
         }
         mem.prev = next;
@@ -642,7 +668,7 @@ impl Plan {
             scene,
             &|pc| {
                 let g = &scene.grids[usize::from(pc.part.grid)];
-                let level = lod::coarser(pc.level, g.levels.len());
+                let level = (pc.level + 1).min(g.levels.len().saturating_sub(1) as u8);
                 if pc.surface { level } else { pc.part.level_for(g, level) }
             },
             crops,
@@ -661,13 +687,7 @@ impl Plan {
         for pc in &mut p.pieces {
             pc.level = level(pc);
         }
-        let peak = Source::Static(StaticField::PeakMag);
-        let kind = if self.statics.iter().any(|k| k.source == peak) {
-            DisplayKind::PeakMag
-        } else {
-            DisplayKind::Mag
-        };
-        p.finish(scene, kind, crops);
+        p.finish(scene, crops);
         p
     }
 
@@ -681,11 +701,7 @@ impl Plan {
     /// - across a slab's bottom (vertical pieces), the slab's level-0 texture and the rest
     ///   part's texture (or volume) blend when both are resident;
     /// - a depth plane at k = 0 of grid 0 samples the stored surface Vs when resident.
-    pub fn resolve(
-        &self,
-        scene: &SceneInfo,
-        resident: &dyn Fn(&DataKey) -> bool,
-    ) -> DrawList<DataKey> {
+    pub fn resolve(&self, scene: &SceneInfo, resident: &dyn Fn(&DataKey) -> bool) -> DrawList {
         let parts = scene.parts();
         let pick = |owner: Owner, part: &Part| {
             let g = &scene.grids[usize::from(part.grid)];
@@ -724,7 +740,7 @@ impl Plan {
                     blend = Some(if p.part.slab { (r1, zz, true) } else { (s0, zz, false) });
                 }
             }
-            let crop = intersect_xy(
+            let crop = view::intersect_xy(
                 own.and_then(|k| crop_box(scene, &k)),
                 blend.and_then(|b| crop_box(scene, &b.0)),
             );

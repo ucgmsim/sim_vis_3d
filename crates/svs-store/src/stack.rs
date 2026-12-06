@@ -28,10 +28,9 @@
 use crate::geometry::NodeGrid;
 use crate::scene::LevelInfo;
 use crate::topo::Topography;
-use serde::{Deserialize, Serialize};
 
 /// One grid of the scene (the `/grids/{n}` attributes of a store).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GridInfo {
     /// Grid number, 0 for the top grid, increasing downwards.
     pub n: u8,
@@ -58,12 +57,10 @@ pub struct GridInfo {
     pub k_offset: usize,
     /// w(k) of a curvilinear grid below the top (`/grids/{n}/grid/layer_weight`); `None`
     /// otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_weight: Option<Vec<f32>>,
     /// E(i, j) of a curvilinear grid below the top (`/grids/{n}/grid/
     /// surface_elevation_m`, `[i][j]` of its own level-0 (ni, nj)): the elevation of its
     /// first stored layer, against which its `layer_weight` was fitted. Server-side only.
-    #[serde(skip)]
     pub surface_elevation_m: Option<Vec<f32>>,
 }
 
@@ -105,7 +102,7 @@ impl GridInfo {
     }
 
     /// Whether the grid stores `level` (a whole volume, or level 0's slab).
-    pub fn stores(&self, level: u8) -> bool {
+    pub(crate) fn stores(&self, level: u8) -> bool {
         usize::from(level) < self.levels.len()
             && (level >= self.volume_finest_level || (level == 0 && self.level0_nk > 0))
     }
@@ -117,7 +114,7 @@ impl GridInfo {
 
     /// The grid placed in the scene's flat index space: lateral origin and spacing its
     /// own, along k the scene's flat spacing `scene.h_m[2]` from its scene offset.
-    pub fn flat(&self, scene: &NodeGrid) -> NodeGrid {
+    pub(crate) fn flat(&self, scene: &NodeGrid) -> NodeGrid {
         let g = &self.grid;
         NodeGrid {
             h_m: [g.h_m[0], g.h_m[1], scene.h_m[2]],
@@ -184,7 +181,7 @@ impl Part {
     /// The part's flat world z range (km, `[low, high]`) on the scene grid, clamped to
     /// `[z_lo, z_hi]`.
     pub fn z_range_km(&self, scene: &NodeGrid, z_lo: f64, z_hi: f64) -> [f64; 2] {
-        let z = |k: f64| -(scene.origin_m[2] + k * scene.h_m[2]) / 1000.0;
+        let z = |k: f64| scene.z_km(k);
         let top = if self.k_range[0].is_finite() { z(self.k_range[0]).min(z_hi) } else { z_hi };
         let bot = if self.k_range[1].is_finite() { z(self.k_range[1]).max(z_lo) } else { z_lo };
         [bot, top]
@@ -246,7 +243,7 @@ pub fn depth_of_scene_k(grids: &[GridInfo], k: usize) -> f64 {
 
 /// The scene's node grid of a stack: the top grid laterally, `Σ nk` scene layers at the
 /// top grid's spacing.
-pub fn scene_grid(grids: &[GridInfo]) -> NodeGrid {
+pub(crate) fn scene_grid(grids: &[GridInfo]) -> NodeGrid {
     let g0 = &grids[0].grid;
     let nk = grids.iter().map(|g| g.grid.shape[2]).sum();
     NodeGrid { h_m: g0.h_m, origin_m: g0.origin_m, shape: [g0.shape[0], g0.shape[1], nk] }
@@ -330,7 +327,7 @@ pub(crate) fn lower_profile(g: &GridInfo, top: &Topography) -> Option<LowerProfi
 /// for a flat top grid) and every grid's layer profile concatenated; a Cartesian grid has
 /// w = 0 and d = its layer depths; a curvilinear grid below the top is re-expressed
 /// against the top grid's elevation by [`lower_profile`].
-pub fn stack_topography(
+pub(crate) fn stack_topography(
     grids: &[GridInfo],
     top: Option<&Topography>,
 ) -> Result<Topography, String> {

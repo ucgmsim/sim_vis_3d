@@ -44,16 +44,16 @@ pub(crate) enum Stage {
 
 /// A coded dataset's byte pipeline: up to [`MAX_STAGES`] stages, then zstd.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Codec {
+pub(crate) struct Codec {
     stages: [Stage; MAX_STAGES],
     len: usize,
 }
 
 impl Codec {
     /// Parses a `codec` attribute value.
-    pub fn parse(name: &str) -> Result<Codec> {
+    pub(crate) fn parse(name: &str) -> Result<Codec> {
         let bad = |why: String| {
-            StoreError::Invalid(format!(
+            StoreError::other(format!(
                 "unknown codec {name:?}: {why} (this reader knows the stages {STAGES:?} \
                  before {ENTROPY:?})"
             ))
@@ -84,14 +84,9 @@ impl Codec {
         &self.stages[..self.len]
     }
 
-    /// Whether a stage needs a k axis.
-    pub(crate) fn needs_k(&self) -> bool {
-        self.stages().contains(&Stage::Kdiff)
-    }
-
     /// Per axis (i, j, k), whether a stage differences along it: a reader must then undo
     /// from the chunk's first index on that axis.
-    pub fn axes(&self) -> [bool; 3] {
+    pub(crate) fn axes(&self) -> [bool; 3] {
         let mut a = [false; 3];
         for s in self.stages() {
             match s {
@@ -188,7 +183,7 @@ pub(crate) fn code_table(step: i64) -> Result<Option<Box<[u8; 256]>>> {
         return Ok(None);
     }
     if step != 3 {
-        return Err(StoreError::Invalid(format!("code_step {step} is not 1 or 3")));
+        return Err(StoreError::other(format!("code_step {step} is not 1 or 3")));
     }
     let s = step as usize;
     let mut t = Box::new([0u8; 256]);
@@ -206,9 +201,9 @@ pub(crate) struct Decoder {
 
 impl Decoder {
     /// A new context.
-    pub fn new() -> Result<Decoder> {
+    pub(crate) fn new() -> Result<Decoder> {
         let ctx = zstd::bulk::Decompressor::new()
-            .map_err(|e| StoreError::Decode(format!("zstd context: {e}")))?;
+            .map_err(|e| StoreError::other(format!("decode failed: zstd context: {e}")))?;
         Ok(Decoder { ctx, buf: Vec::new() })
     }
 
@@ -221,9 +216,11 @@ impl Decoder {
         let n = self
             .ctx
             .decompress_to_buffer(src, &mut self.buf)
-            .map_err(|e| StoreError::Decode(format!("zstd: {e}")))?;
+            .map_err(|e| StoreError::other(format!("decode failed: zstd: {e}")))?;
         if n != len {
-            return Err(StoreError::Decode(format!("chunk decoded to {n} bytes, expected {len}")));
+            return Err(StoreError::other(format!(
+                "decode failed: chunk decoded to {n} bytes, expected {len}"
+            )));
         }
         Ok(&mut self.buf[..len])
     }
@@ -290,7 +287,7 @@ mod tests {
         }
         assert_eq!(Codec::parse("idiff+jdiff+zstd").unwrap().axes(), [true, true, false]);
         for bad in ["lz4", "idiff", "idiff+jdif+zstd", "zstd+idiff", "", "idiff++zstd"] {
-            assert!(matches!(Codec::parse(bad), Err(StoreError::Invalid(_))), "{bad}");
+            assert!(matches!(Codec::parse(bad), Err(StoreError::Other(_))), "{bad}");
         }
         let nine = ["idiff"; 9].join("+") + "+zstd";
         assert!(Codec::parse(&nine).is_err());
@@ -356,8 +353,8 @@ mod tests {
         let out = d.decompress(&stored, 64).unwrap();
         undo_kdiff(out);
         assert_eq!(out, &codes[..]);
-        assert!(matches!(d.decompress(&stored, 63), Err(StoreError::Decode(_))));
-        assert!(matches!(d.decompress(&stored, 65), Err(StoreError::Decode(_))));
-        assert!(matches!(d.decompress(&stored[..10], 64), Err(StoreError::Decode(_))));
+        assert!(matches!(d.decompress(&stored, 63), Err(StoreError::Other(_))));
+        assert!(matches!(d.decompress(&stored, 65), Err(StoreError::Other(_))));
+        assert!(matches!(d.decompress(&stored[..10], 64), Err(StoreError::Other(_))));
     }
 }

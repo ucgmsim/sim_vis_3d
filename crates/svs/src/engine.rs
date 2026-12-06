@@ -23,27 +23,25 @@
 //!   skips.
 //! - Statics (Vs, peak) are requested at the coarsest level, only when a layer needs them.
 //! - Decode-ahead keeps up to [`MAX_AHEAD`] frames in the play direction, fewer if the
-//!   ring cap ([`EngineOptions::ring_bytes`]) is reached; anything not wanted by the current
+//!   ring cap ([`RING_BYTES`]) is reached; anything not wanted by the current
 //!   plan (or a pending screenshot) is evicted at once.
 
 use crate::plan::{CropMemory, DataKey, Plan, Source, plan, tex_place, values_of};
 use crate::pool::PoolCounters;
 use crate::render::overlay_pass;
-use svs_store::scene_info;
 
 use crate::pool::{Decoded, Done, Pool};
-use crate::render::gpu::{GpuContext, GpuError};
-use crate::render::{FrameView, GpuTex, RenderTarget, Renderer, StaticScene};
+use crate::render::gpu::GpuContext;
+use crate::render::{FrameView, GpuTex, RenderTarget, Renderer};
 use crate::state::{Playback, ViewState};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use svs_store::Luts;
-use svs_store::SceneInfo;
-use svs_store::SceneStore;
+use svs_store::{Hdf5Store, SceneInfo};
 
-/// Default decode-ahead ring cap: 1 GiB.
-pub const DEFAULT_RING_BYTES: u64 = 1 << 30;
+/// Decode-ahead ring cap (bytes of decoded data held for future frames and the current
+/// one): 1 GiB.
+pub(crate) const RING_BYTES: u64 = 1 << 30;
 /// Most frames decoded ahead while playing (the ring cap may allow fewer).
 pub(crate) const MAX_AHEAD: usize = 64;
 /// A change of camera, slices, cuts or layers within this long counts as dragging
@@ -54,53 +52,24 @@ pub(crate) const BUDGET_FRACTION: f64 = 0.7;
 /// Decode cost assumed before the first measurement (s per value).
 pub(crate) const DEFAULT_SECONDS_PER_VALUE: f64 = 10e-9;
 
-/// Errors starting an engine.
-#[derive(Debug, thiserror::Error)]
-pub enum EngineError {
-    /// Store failure.
-    #[error(transparent)]
-    Store(#[from] svs_store::StoreError),
-    /// GPU failure.
-    #[error(transparent)]
-    Gpu(#[from] GpuError),
-}
-
-/// Thread budget (RAM and VRAM use is shown, not limited).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Budgets {
-    /// Decode threads; default cores − 1.
-    pub decode_threads: usize,
-}
-
-impl Budgets {
-    /// The defaults for this machine.
-    pub(crate) fn detect() -> Self {
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        Budgets { decode_threads: cores.saturating_sub(1).max(1) }
-    }
-}
-
-/// How to start an engine.
-#[derive(Debug, Clone)]
-pub struct EngineOptions {
-    /// Budgets.
-    pub budgets: Budgets,
-    /// Decode-ahead ring cap (bytes of decoded data held for future frames and the
-    /// current one).
-    pub ring_bytes: u64,
-}
-
-impl Default for EngineOptions {
-    /// Detected budgets, 1 GiB ring.
-    fn default() -> Self {
-        EngineOptions { budgets: Budgets::detect(), ring_bytes: DEFAULT_RING_BYTES }
-    }
+/// Overrides of [`Engine::start`]'s defaults, for tests and benchmarks.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Overrides {
+    /// Decode threads (default: cores − 1).
+    pub threads: Option<usize>,
+    /// Decode-ahead ring cap (default [`RING_BYTES`]).
+    pub ring_bytes: Option<u64>,
+    /// What the workers read through (default: the store).
+    pub fetch: Option<Arc<dyn crate::pool::Fetch>>,
+    /// Lateral chunk extents offered for crops (default: the store's).
+    pub chunks: Option<crate::plan::Chunks>,
 }
 
 /// [`Engine::start`] phases (ms).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StartTimings {
-    /// `scene_info` (stacking, relief summary).
+    /// The crop chunk table (the store builds the scene at open).
     pub scene_ms: f64,
     /// `Renderer::new` (its own phases in `renderer`).
     pub renderer_ms: f64,
@@ -126,7 +95,7 @@ pub struct DrawRecord {
 
 impl DrawRecord {
     /// The draw list as drawn: resolved against `textures`.
-    pub fn draw_list(&self, scene: &SceneInfo) -> crate::render::DrawList<DataKey> {
+    pub fn draw_list(&self, scene: &SceneInfo) -> crate::render::DrawList {
         self.plan.resolve(scene, &|k| self.textures.contains_key(k))
     }
 
@@ -145,10 +114,16 @@ struct Presented {
     viewport: [u32; 2],
 }
 
+/// A decoded request held in RAM, and its texture once uploaded.
+struct Resident {
+    dec: Decoded,
+    tex: Option<GpuTex>,
+}
+
 struct Core {
-    cache: HashMap<DataKey, Decoded>,
+    /// What is held, by request: decoded in RAM and (once drawn) in VRAM.
+    resident: HashMap<DataKey, Resident>,
     failed: HashSet<DataKey>,
-    gpu_tex: HashMap<DataKey, GpuTex>,
     target: Option<RenderTarget>,
     /// The viewport of the last tick.
     viewport: [u32; 2],
@@ -176,13 +151,13 @@ struct Core {
 
 /// What does not change after [`Engine::start`].
 struct Inner {
-    store: Arc<dyn SceneStore>,
     scene: Arc<SceneInfo>,
     gpu: Option<GpuContext>,
     renderer: Option<Renderer>,
-    luts: Luts,
-    overlay_extras: crate::render::overlay::OverlayExtras,
-    options: EngineOptions,
+    /// Decode threads.
+    threads: usize,
+    /// Decode-ahead ring cap (bytes).
+    ring_bytes: u64,
     pool: Pool,
 }
 
@@ -240,7 +215,7 @@ impl Inner {
                 .sum::<u64>()
                 .max(1);
             let nt = self.scene.frame_times_s.len();
-            let n_ahead = ((self.options.ring_bytes / set).saturating_sub(1) as usize)
+            let n_ahead = ((self.ring_bytes / set).saturating_sub(1) as usize)
                 .min(MAX_AHEAD)
                 .min(nt.saturating_sub(1));
             let mut frame = f;
@@ -261,12 +236,12 @@ impl Inner {
         let mut all = core.pinned.clone();
         all.extend(core.tick_wanted.iter().copied());
         let done = {
-            let (cache, failed) = (&core.cache, &core.failed);
-            self.pool.replan(&all, |k| cache.contains_key(k) || failed.contains(k))
+            let (resident, failed) = (&core.resident, &core.failed);
+            self.pool.replan(&all, |k| resident.contains_key(k) || failed.contains(k))
         };
         let wanted: HashSet<DataKey> = all.into_iter().collect();
         self.absorb(core, done, &wanted);
-        core.cache.retain(|k, _| wanted.contains(k));
+        core.resident.retain(|k, _| wanted.contains(k));
     }
 
     fn absorb(&self, core: &mut Core, done: Vec<Done>, wanted: &HashSet<DataKey>) {
@@ -278,7 +253,7 @@ impl Inner {
                         core.seconds_per_value = 0.8 * core.seconds_per_value + 0.2 * spv;
                     }
                     if wanted.contains(&d.key) {
-                        core.cache.insert(d.key, dec);
+                        core.resident.insert(d.key, Resident { dec, tex: None });
                     } else {
                         core.discarded += 1;
                     }
@@ -296,10 +271,10 @@ impl Inner {
         let keys = p.keys(state.frame(&self.scene));
         let values: u64 = keys
             .iter()
-            .filter(|k| playing || !core.cache.contains_key(k))
+            .filter(|k| playing || !core.resident.contains_key(k))
             .map(|k| values_of(&self.scene, k))
             .sum();
-        let threads = self.options.budgets.decode_threads.max(1) as f64;
+        let threads = self.threads as f64;
         values as f64 * core.seconds_per_value / threads
             > BUDGET_FRACTION * self.frame_period(state, pb)
     }
@@ -313,7 +288,8 @@ impl Inner {
         r.map_err(|e| log::warn!("upload failed for {key:?}: {e}")).ok()
     }
 
-    /// Uploads what `p` (planned at the frame drawn) needs and draws it into `target`.
+    /// Uploads what `p` (planned at the frame drawn) needs and draws it into `target`;
+    /// with `record` (screenshots), waits for the device and returns what was drawn.
     /// Returns (upload ms, render ms, record).
     fn draw(
         &self,
@@ -321,39 +297,41 @@ impl Inner {
         state: &ViewState,
         p: &Plan,
         target: &RenderTarget,
-    ) -> (f64, f64, DrawRecord) {
+        record: bool,
+    ) -> (f64, f64, Option<DrawRecord>) {
         let gpu = self.gpu.as_ref().expect("draw needs a GPU");
         let renderer = self.renderer.as_ref().expect("renderer with GPU");
         let keys = p.keys(p.frame);
         let t0 = Instant::now();
         for k in &keys {
-            if !core.gpu_tex.contains_key(k)
-                && let Some(dec) = core.cache.get(k)
-                && let Some(t) = self.upload(gpu, k, dec)
+            if let Some(r) = core.resident.get_mut(k)
+                && r.tex.is_none()
             {
-                core.gpu_tex.insert(*k, t);
+                r.tex = self.upload(gpu, k, &r.dec);
             }
         }
         let upload_ms = t0.elapsed().as_secs_f64() * 1e3;
-        let textures: HashMap<DataKey, GpuTex> =
-            (keys.iter()).filter_map(|k| core.gpu_tex.get(k).map(|t| (*k, t.clone()))).collect();
-        let list = p.resolve(&self.scene, &|k| textures.contains_key(k));
+        let tex = |k: &DataKey| core.resident.get(k).and_then(|r| r.tex.as_ref());
+        let list = p.resolve(&self.scene, &|k| tex(k).is_some());
         let t1 = Instant::now();
         let view = FrameView { state, size: target.size, block: p.block };
-        renderer.draw(gpu, target, &view, &list, &textures);
-        // Wait for the frame on the device. Without a poll nothing in the headless
-        // engine (serve, benchmarks) ever reclaims finished submissions, so textures
-        // replaced every frame and their staging buffers piled up until wgpu ran out of
-        // memory at production scale; it also makes render_ms GPU time, not encode time.
-        if let Err(e) = gpu.device.poll(wgpu::PollType::wait_indefinitely()) {
+        renderer.draw(gpu, target, &view, &list, &tex);
+        // Poll the device: without a poll nothing in the headless engine ever reclaims
+        // finished submissions, so textures replaced every frame and their staging buffers
+        // piled up until wgpu ran out of memory at production scale. A tick only reclaims
+        // what has finished (render_ms is then encode and submit time); a screenshot waits
+        // for the frame.
+        let poll = if record { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
+        if let Err(e) = gpu.device.poll(poll) {
             log::warn!("device poll after draw: {e}");
         }
         let render_ms = t1.elapsed().as_secs_f64() * 1e3;
-        let keep: HashSet<DataKey> =
-            keys.iter().chain(&core.pinned).chain(&core.tick_wanted).copied().collect();
-        core.gpu_tex.retain(|k, _| keep.contains(k));
-        let record =
-            DrawRecord { state: state.clone(), size: target.size, plan: p.clone(), textures };
+        let record = record.then(|| DrawRecord {
+            state: state.clone(),
+            size: target.size,
+            plan: p.clone(),
+            textures: keys.iter().filter_map(|k| tex(k).map(|t| (*k, t.clone()))).collect(),
+        });
         (upload_ms, render_ms, record)
     }
 
@@ -397,7 +375,7 @@ impl Inner {
                 let next =
                     next_frame(state.frame(&self.scene), pb.direction, self.scene.nt(), pb.looping);
                 let ready =
-                    next.is_none_or(|n| p.keys(n).iter().all(|k| core.cache.contains_key(k)));
+                    next.is_none_or(|n| p.keys(n).iter().all(|k| core.resident.contains_key(k)));
                 if ready {
                     advance(&self.scene, state, pb);
                     core.last_advance = Some(match core.last_advance {
@@ -419,8 +397,10 @@ impl Inner {
         }
         let stats = self.present(core, state, pb.playing, &p);
         let frame = state.frame(&self.scene);
-        core.waiting =
-            p.keys(frame).iter().any(|k| !core.cache.contains_key(k) && !core.failed.contains(k));
+        core.waiting = p
+            .keys(frame)
+            .iter()
+            .any(|k| !core.resident.contains_key(k) && !core.failed.contains(k));
         core.plan = Some(p);
         core.ready =
             !pb.playing && core.presented.as_ref().is_some_and(|q| q.complete && q.state == *state);
@@ -436,14 +416,14 @@ impl Inner {
     ) -> Option<FrameStats> {
         let frame = state.frame(&self.scene);
         let keys = p.keys(frame);
-        let resident = keys.iter().filter(|k| core.cache.contains_key(k)).count();
+        let resident = keys.iter().filter(|k| core.resident.contains_key(k)).count();
         let complete = resident == keys.len();
         let same_frame = core.presented.as_ref().is_none_or(|q| q.frame == frame);
         // Coarse first: on open, a scrub or a camera jump, present as soon as the
         // coarsest volumes (grid 0 and the shown lower grids) of the frame are resident, and
         // again as finer planes arrive. While playing, a new frame is shown only complete
         // (the advance waits for it), as before.
-        let coarse_ready = keys[..p.volumes.len()].iter().all(|k| core.cache.contains_key(k));
+        let coarse_ready = keys[..p.volumes.len()].iter().all(|k| core.resident.contains_key(k));
         if !(complete || (coarse_ready && (same_frame || !playing))) {
             return None;
         }
@@ -461,9 +441,9 @@ impl Inner {
             };
             // Playback may have advanced since `p` was planned.
             let (u, r, _) = if p.frame == frame {
-                self.draw(core, state, p, &target)
+                self.draw(core, state, p, &target, false)
             } else {
-                self.draw(core, state, &p.at_frame(frame), &target)
+                self.draw(core, state, &p.at_frame(frame), &target, false)
             };
             (upload_ms, render_ms) = (u, r);
             core.target = Some(target);
@@ -477,14 +457,14 @@ impl Inner {
             ..FrameStats::default()
         };
         for k in &keys {
-            if let Some(d) = core.cache.get(k) {
+            if let Some(d) = core.resident.get(k).map(|r| &r.dec) {
                 stats.values_decoded += d.values;
                 stats.bytes_requested += d.bytes;
                 stats.decode_ms += d.decode_ms;
             }
         }
         stats.levels.push(PlaneLevel {
-            plane: "volume".into(),
+            plane: None,
             level: p.volumes[0].level,
             shown: Some(p.volumes[0].level),
         });
@@ -492,21 +472,20 @@ impl Inner {
             // A piece whose texture is not yet resident is drawn from its grid's coarsest
             // volume.
             let shown = match pc.request {
-                Some(k) if !core.cache.contains_key(&DataKey { frame, ..k }) => {
+                Some(k) if !core.resident.contains_key(&DataKey { frame, ..k }) => {
                     Some(pc.fallback.level)
                 }
                 _ => Some(pc.level),
             };
-            stats.levels.push(PlaneLevel { plane: pc.label(), level: pc.level, shown });
+            stats.levels.push(PlaneLevel { plane: Some(pc.owner), level: pc.level, shown });
         }
         log::debug!(
-            "frame {frame} complete {complete}: {} values, {} bytes, decode {:.2} ms, upload {:.2} ms, render {:.2} ms, levels {:?}",
+            "frame {frame} complete {complete}: {} values, {} bytes, decode {:.2} ms, upload {:.2} ms, render {:.2} ms",
             stats.values_decoded,
             stats.bytes_requested,
             stats.decode_ms,
             stats.upload_ms,
             stats.render_ms,
-            stats.levels.iter().map(|l| (l.plane.as_str(), l.level)).collect::<Vec<_>>()
         );
         core.presented = Some(sig);
         core.stats = stats.clone();
@@ -532,22 +511,17 @@ impl Inner {
         loop {
             core.pinned = keys.clone();
             self.request(core);
-            if keys.iter().all(|k| core.cache.contains_key(k)) {
+            if keys.iter().all(|k| core.resident.contains_key(k)) {
                 let target = RenderTarget::new(gpu, size);
-                let (_, _, record) = self.draw(core, state, &p, &target);
+                let (_, _, record) = self.draw(core, state, &p, &target, true);
                 core.pinned.clear();
-                core.last_record = Some(record);
-                let l = &state.layers;
-                if overlays
-                    && (l.colour_bar || l.compass || l.time_label || l.labels || l.any_context())
-                {
+                core.last_record = record;
+                if overlays && state.layers.any_overlay() {
                     core.overlay.get_or_insert_with(|| overlay_pass::OverlayPass::new(gpu)).paint(
                         gpu,
                         &target,
                         &self.scene,
-                        &self.luts,
                         state,
-                        &self.overlay_extras,
                     );
                 }
                 return Ok(target.read_rgba(gpu));
@@ -565,32 +539,23 @@ impl Inner {
 impl Engine {
     /// Opens a session over `store`, rendering on `gpu` (`None`: headless without an
     /// adapter; screenshots then fail). Starts the decode workers.
-    pub fn start(
-        store: Arc<dyn SceneStore>,
-        gpu: Option<GpuContext>,
-        options: EngineOptions,
-    ) -> Result<Engine, EngineError> {
+    pub fn start(store: Arc<Hdf5Store>, gpu: Option<GpuContext>) -> Engine {
+        Self::start_with(store, gpu, Overrides::default())
+    }
+
+    /// [`Self::start`] with test or benchmark overrides.
+    #[doc(hidden)]
+    pub fn start_with(store: Arc<Hdf5Store>, gpu: Option<GpuContext>, o: Overrides) -> Engine {
         let t_start = Instant::now();
-        let scene = scene_info(&*store);
+        let scene = store.scene().clone();
+        let chunks = o.chunks.unwrap_or_else(|| crate::plan::Chunks::of(&store, &scene));
         let scene_ms = t_start.elapsed().as_secs_f64() * 1e3;
-        let chunks = crate::crop::Chunks::of(&*store, &scene);
-        if scene.levels.is_empty() {
-            return Err(svs_store::StoreError::Invalid("the store has no levels".into()).into());
-        }
-        let luts = store.meta().luts.clone();
-        let overlay_extras =
-            crate::render::overlay::OverlayExtras::of(&scene, &store.meta().time_aggregate);
         let t_renderer = Instant::now();
-        let renderer = gpu.as_ref().map(|g| {
-            let statics =
-                StaticScene { luts: luts.clone(), rupture: store.rupture().cloned().map(Arc::new) };
-            Renderer::new(g, &scene, &statics)
-        });
+        let renderer = gpu.as_ref().map(|g| Renderer::new(g, &scene));
         let renderer_ms = t_renderer.elapsed().as_secs_f64() * 1e3;
         let core = Core {
-            cache: HashMap::new(),
+            resident: HashMap::new(),
             failed: HashSet::new(),
-            gpu_tex: HashMap::new(),
             target: None,
             viewport: [1, 1],
             tick_wanted: Vec::new(),
@@ -616,18 +581,19 @@ impl Engine {
             renderer: renderer.as_ref().map(|r| r.build_timings).unwrap_or_default(),
             total_ms: 0.0,
         };
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        let threads = o.threads.unwrap_or(cores.saturating_sub(1)).max(1);
+        let fetch: Arc<dyn crate::pool::Fetch> = o.fetch.unwrap_or(store);
         let inner = Inner {
-            pool: Pool::new(store.clone(), options.budgets.decode_threads),
-            store,
-            scene: Arc::new(scene),
+            pool: Pool::new(fetch, threads),
+            scene,
             gpu,
             renderer,
-            luts,
-            overlay_extras,
-            options,
+            threads,
+            ring_bytes: o.ring_bytes.unwrap_or(RING_BYTES),
         };
         let total_ms = t_start.elapsed().as_secs_f64() * 1e3;
-        Ok(Engine { inner, core, start_timings: StartTimings { total_ms, ..start_timings } })
+        Engine { inner, core, start_timings: StartTimings { total_ms, ..start_timings } }
     }
 
     /// Where [`Engine::start`] spent its time.
@@ -635,19 +601,9 @@ impl Engine {
         self.start_timings
     }
 
-    /// The store.
-    pub(crate) fn store(&self) -> &Arc<dyn SceneStore> {
-        &self.inner.store
-    }
-
     /// The GPU context, if any.
-    pub fn gpu(&self) -> Option<&GpuContext> {
+    pub(crate) fn gpu(&self) -> Option<&GpuContext> {
         self.inner.gpu.as_ref()
-    }
-
-    /// The renderer (with a GPU).
-    pub fn renderer(&self) -> Option<&Renderer> {
-        self.inner.renderer.as_ref()
     }
 
     /// One frame: absorbs finished decodes, plans `state` at `viewport` (physical px),
@@ -695,11 +651,6 @@ impl Engine {
         Some((t.color.clone(), t.size, self.core.stats.presented))
     }
 
-    /// The store's LUTs (the GUI paints the same overlays as screenshots).
-    pub(crate) fn luts(&self) -> &Luts {
-        &self.inner.luts
-    }
-
     /// The plan [`Self::tick`] used last.
     pub fn current_plan(&self) -> Option<&Plan> {
         self.core.plan.as_ref()
@@ -707,12 +658,12 @@ impl Engine {
 
     /// Keys held decoded in RAM (current frame, decode-ahead ring, pending screenshot).
     pub fn resident_keys(&self) -> Vec<DataKey> {
-        self.core.cache.keys().copied().collect()
+        self.core.resident.keys().copied().collect()
     }
 
     /// Bytes held decoded in RAM.
     pub fn resident_bytes(&self) -> u64 {
-        self.core.cache.values().map(|d| d.bytes).sum()
+        self.core.resident.values().map(|r| r.dec.bytes).sum()
     }
 
     /// Worker pool counters; `discarded` results (finished after they became stale) as the
@@ -721,22 +672,11 @@ impl Engine {
         (self.inner.pool.counters(), self.core.discarded)
     }
 
-    /// Renders `state` at `width`×`height` with the overlays its layers turn on, once its
-    /// planes are resident at the levels selected for that size (waits up to `timeout`;
-    /// decodes happen on the workers). No tick: playback and the tick's plan are untouched.
-    /// RGBA8 rows, top first.
-    pub(crate) fn screenshot_rgba(
-        &mut self,
-        state: &ViewState,
-        width: u32,
-        height: u32,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, String> {
-        self.inner.screenshot(&mut self.core, state, [width, height], true, timeout)
-    }
-
-    /// [`Self::screenshot_rgba`], with overlays or the scene only.
-    pub fn screenshot_rgba_with(
+    /// Renders `state` at `width`×`height`, with the overlays its layers turn on or the
+    /// scene only, once its planes are resident at the levels selected for that size (waits
+    /// up to `timeout`; decodes happen on the workers). No tick: playback and the tick's
+    /// plan are untouched. RGBA8 rows, top first.
+    pub fn screenshot_rgba(
         &mut self,
         state: &ViewState,
         width: u32,
@@ -762,8 +702,13 @@ impl Engine {
         let core = &self.core;
         Stats {
             frame: core.stats.clone(),
-            ram_bytes: core.cache.values().map(|d| d.bytes).sum(),
-            vram_bytes: core.gpu_tex.values().map(GpuTex::bytes).sum(),
+            ram_bytes: self.resident_bytes(),
+            vram_bytes: core
+                .resident
+                .values()
+                .filter_map(|r| r.tex.as_ref())
+                .map(GpuTex::bytes)
+                .sum(),
             pending_decodes: self.inner.pool.pending() as u32,
             data_limited: core.data_limited,
             ready: core.ready,
@@ -798,6 +743,13 @@ pub struct Stats {
     pub ready: bool,
 }
 
+impl PlaneLevel {
+    /// `volume`, `face:{name}` or `slice:{n}` (status panel, benchmarks).
+    pub fn label(&self) -> String {
+        self.plane.map_or_else(|| "volume".to_string(), |o| o.label())
+    }
+}
+
 /// What the last presented frame cost. Decode figures are the work done for that frame's
 /// planes, whenever it happened (decode-ahead included).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -825,8 +777,8 @@ pub struct FrameStats {
 /// The level a drawn plane was selected at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaneLevel {
-    /// `face:{i_lo,i_hi,j_lo,j_hi,top,bottom}`, `slice:{n}` or `volume`.
-    pub plane: String,
+    /// The plane (`None`: the coarsest volume).
+    pub plane: Option<crate::plan::Owner>,
     /// Selected level.
     pub level: u8,
     /// Level drawn (`None`: sampled from the coarsest volume).
@@ -850,7 +802,7 @@ mod tests {
     fn advance_steps_wraps_stops_and_ignores_a_pause() {
         let p = format!("{}/../../testdata/stores/fake_single.svs.h5", env!("CARGO_MANIFEST_DIR"));
         let store = svs_store::Hdf5Store::open(std::path::Path::new(&p)).expect("fixture");
-        let sc = scene_info(&store);
+        let sc = store.scene().clone();
         let last = (sc.nt() - 1) as u32;
         let step = |frame: u32, direction: i8, looping: bool, playing: bool| {
             let mut s = ViewState::initial(&sc);

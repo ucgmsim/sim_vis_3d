@@ -3,43 +3,17 @@
 //! zoom towards the cursor). Pure f64 code in world km, testable without a window.
 
 use crate::camera::{Camera, Projection, Ray};
-use crate::faces::Face;
-use crate::plan::{self, Owner, Plane};
-use crate::state::ViewState;
+use crate::plan::Face;
+use crate::plan::{self, Owner};
+use crate::state::{ViewState, user_position_km, world_component};
 use glam::DVec3;
 use svs_store::{Axis, SceneInfo};
-
-/// What an axis plane's user position means (§3).
-pub(crate) fn axis_meaning(axis: Axis) -> &'static str {
-    match axis {
-        Axis::X => "grid north",
-        Axis::Y => "grid east",
-        Axis::Z => "depth",
-    }
-}
-
-/// World component along an axis plane's normal: X (fixed i) is world Y, Y (fixed j) is
-/// world X, Z is world Z.
-pub(crate) fn world_component(axis: Axis) -> usize {
-    match axis {
-        Axis::X => 1,
-        Axis::Y => 0,
-        Axis::Z => 2,
-    }
-}
-
-/// The user position (km: grid north, grid east, or depth positive down) of a world point
-/// along an axis.
-pub fn user_position_of(axis: Axis, p: DVec3) -> f64 {
-    let v = p[world_component(axis)];
-    if axis == Axis::Z { -v } else { v }
-}
 
 /// The user position (km) of a face of the block.
 pub fn face_position_km(scene: &SceneInfo, state: &ViewState, face: Face) -> f64 {
     let cuts = state.cut_indices(scene);
     let a = face.axis();
-    scene.grid.user_position_km(a, cuts[a.index()][usize::from(face.is_hi())] as usize)
+    user_position_km(scene, a, cuts[a.index()][usize::from(face.is_hi())])
 }
 
 /// What the pointer is over.
@@ -80,21 +54,10 @@ fn hit_rect(ray: &Ray, c: &[DVec3; 4]) -> Option<f64> {
     ((-eps..=1.0 + eps).contains(&a) && (-eps..=1.0 + eps).contains(&b)).then_some(t)
 }
 
-/// The planes of the view's piece plan (visible faces, then visible free slices, hidden
-/// ones included), in world km. The planes do not depend on the viewport.
-pub(crate) fn planes(scene: &SceneInfo, state: &ViewState, viewport: [u32; 2]) -> Vec<Plane> {
-    plan::plan(scene, state, viewport.map(|v| v.max(1)), None).planes
-}
-
 /// The nearest plane (visible face or free slice, hidden slices included) under `ray`.
 /// Within a hair of each other (a slice lying on a face) the slice wins, so it can be
 /// dragged off the face.
-pub(crate) fn hit_test(
-    scene: &SceneInfo,
-    state: &ViewState,
-    viewport: [u32; 2],
-    ray: &Ray,
-) -> Option<Hit> {
+pub(crate) fn hit_test(scene: &SceneInfo, state: &ViewState, ray: &Ray) -> Option<Hit> {
     let grid = &scene.grid;
     // On a curvilinear store faces and slices are drawn displaced by the relief;
     // hits are found by ray-marching the displaced surfaces (`crate::render::pick::march`)
@@ -118,7 +81,7 @@ pub(crate) fn hit_test(
             best = Some((t, prio, hit));
         }
     };
-    for p in planes(scene, state, viewport) {
+    for p in plan::planes(scene, state) {
         let (target, prio) = match p.owner {
             Owner::Face(face) => (Target::Face(face), 0),
             Owner::Slice(n) => (Target::Slice(n), 1),

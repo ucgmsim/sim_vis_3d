@@ -13,7 +13,7 @@
 //!   signal handler sets a flag and writes a byte to a pipe; a thread blocked on the pipe
 //!   wakes the (possibly idle) window, whose next frame asks it to close.
 
-use crate::engine::{Engine, EngineOptions};
+use crate::engine::Engine;
 use crate::state::ViewState;
 use crate::{open_store, parse_size};
 use clap::Args;
@@ -148,13 +148,11 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
             }
             let rs = cc.wgpu_render_state.clone().ok_or("eframe gave no wgpu render state")?;
             let store = opening.join().map_err(|_| "the store-opening thread panicked")??;
-            let time_aggregate = store.meta().time_aggregate.clone();
-            let scene = svs_store::scene_info(&*store);
+            let scene = store.scene().clone();
             let initial_view = match state_json {
                 Some(json) => {
-                    let (mut s, mut notes) =
+                    let (s, notes) =
                         crate::state::load(&scene, json).map_err(|e| format!("--state: {e}"))?;
-                    notes.extend(s.clamp(&scene));
                     for n in &notes {
                         eprintln!("svs view: note: {n}");
                     }
@@ -167,13 +165,9 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
                 rs.device.clone(),
                 rs.queue.clone(),
             );
-            let engine = Engine::start(store, Some(gpu), EngineOptions::default())?;
-            let opts = crate::gui::GuiOptions {
-                title: title.clone(),
-                luts: engine.luts().clone(),
-                extras: crate::render::overlay::OverlayExtras::of(&scene, &time_aggregate),
-            };
-            let gui = crate::gui::Gui::new(engine, initial_view, opts).with_render_state(rs);
+            let engine = Engine::start(store, Some(gpu));
+            let gui =
+                crate::gui::Gui::new(engine, initial_view, title.clone()).with_render_state(rs);
             Ok(Box::new(ViewApp { gui }))
         }),
     );

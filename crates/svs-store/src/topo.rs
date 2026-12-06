@@ -38,7 +38,7 @@ pub struct ElevationLevel {
 
 impl ElevationLevel {
     /// Bilinear elevation at fractional level-0 indices (clamped to the grid).
-    pub fn at(&self, fi: f64, fj: f64) -> f64 {
+    pub(crate) fn at(&self, fi: f64, fj: f64) -> f64 {
         let f = f64::from(self.factor);
         let off = (f - 1.0) / 2.0;
         let [ni, nj] = self.shape;
@@ -76,10 +76,10 @@ pub(crate) const LIGHT_AZIMUTH_DEG: f64 = 315.0;
 /// Hill-shade light altitude (degrees).
 pub(crate) const LIGHT_ALTITUDE_DEG: f64 = 45.0;
 /// Hill-shade ambient: the darkest factor a slope facing away from the light gets.
-pub const SHADE_AMBIENT: f64 = 0.5;
+pub(crate) const SHADE_AMBIENT: f64 = 0.5;
 /// Additive sky light of the hill shade, weighted by the colour's darkness
 /// (1 − luma) and by the Lambert term, so relief reads on near-black colours.
-pub const SHADE_SKY: f64 = 0.24;
+pub(crate) const SHADE_SKY: f64 = 0.24;
 impl Topography {
     /// Builds the relief. `elevation_m` is `[i][j]` of the grid's (ni, nj); `layer_depth_m`
     /// and `layer_weight` have nk entries.
@@ -312,7 +312,7 @@ impl Topography {
 
     /// Hill-shade factor for a surface normal (world, unit, exaggerated frame):
     /// `1 + strength·(1 − ambient)·(max(n·L, 0)/L_z − 1)`; exactly 1 on flat ground.
-    pub fn shade_factor(n: DVec3, light: DVec3, strength: f64) -> f64 {
+    pub(crate) fn shade_factor(n: DVec3, light: DVec3, strength: f64) -> f64 {
         let lambert = n.dot(light).max(0.0) / light.z;
         1.0 + strength * (1.0 - SHADE_AMBIENT) * (lambert - 1.0)
     }

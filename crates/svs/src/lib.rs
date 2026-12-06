@@ -11,7 +11,7 @@
 //! reach the modules; nothing outside this repository uses it.
 //!
 //! - [`state`]: the km/seconds view state and its clamp; [`camera`], [`colour`];
-//! - [`plan`] (with [`faces`], [`lod`], [`crop`]): the piece plan, the draw list;
+//! - [`plan`]: the piece plan (visible faces, level selection, crops), the draw list;
 //! - [`engine`] and [`pool`]: residency, decode workers, playback;
 //! - [`render`]: wgpu, overlays, context, relief, picking;
 //! - [`gui`]: egui panels and 3D-view interaction;
@@ -19,11 +19,8 @@
 
 pub mod camera;
 pub mod colour;
-pub mod crop;
 pub mod engine;
-pub mod faces;
 pub mod gui;
-pub mod lod;
 pub mod plan;
 pub mod pool;
 pub mod render;
@@ -33,7 +30,7 @@ mod view;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 use std::sync::Arc;
-use svs_store::SceneStore;
+use svs_store::Hdf5Store;
 
 /// The sim-vis-3d viewer.
 #[derive(Debug, Parser)]
@@ -66,8 +63,8 @@ pub(crate) fn parse_size(s: &str) -> Result<[u32; 2], String> {
 }
 
 /// Opens the store.
-pub(crate) fn open_store(path: &std::path::Path) -> Result<Arc<dyn SceneStore>, String> {
-    match svs_store::Hdf5Store::open(path) {
+pub(crate) fn open_store(path: &std::path::Path) -> Result<Arc<Hdf5Store>, String> {
+    match Hdf5Store::open(path) {
         Ok(s) => Ok(Arc::new(s)),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }

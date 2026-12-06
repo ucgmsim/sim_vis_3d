@@ -21,9 +21,6 @@ zstd.workspace = true
 # Parallel inflate of the gzip relief grid at open.
 flate2 = "1"
 
-[build-dependencies]
-serde_json.workspace = true
-
 [dev-dependencies]
 serde_json.workspace = true
 

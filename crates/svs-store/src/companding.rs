@@ -13,7 +13,7 @@
 //! The shader (svs-render) evaluates the same decode in f32 from the uniforms of
 //! [`Companding::shader_params`].
 
-use crate::CoreError;
+use crate::StoreError;
 use serde::{Deserialize, Serialize};
 
 /// Decades below `vref` that the codes resolve (D = 4).
@@ -37,19 +37,19 @@ pub struct Companding {
 
 impl Companding {
     /// A checked descriptor: 0 < vref ≤ vclip finite, decades > 0 finite, 2 ≤ bits ≤ 8.
-    pub fn new(vref: f64, vclip: f64, decades: f64, bits: u32) -> Result<Self, CoreError> {
+    pub(crate) fn new(vref: f64, vclip: f64, decades: f64, bits: u32) -> crate::Result<Self> {
         let c = Companding { vref, vclip, decades, bits };
         c.validate()?;
         Ok(c)
     }
 
     /// D = 4, b = 8.
-    pub fn standard(vref: f64, vclip: f64) -> Result<Self, CoreError> {
+    pub fn standard(vref: f64, vclip: f64) -> crate::Result<Self> {
         Self::new(vref, vclip, DEFAULT_COMPANDING_DECADES, DEFAULT_COMPANDING_BITS)
     }
 
     /// The checks of [`Self::new`].
-    pub(crate) fn validate(&self) -> Result<(), CoreError> {
+    pub(crate) fn validate(&self) -> crate::Result<()> {
         let ok = self.vref.is_finite()
             && self.vclip.is_finite()
             && self.vref > 0.0
@@ -57,7 +57,7 @@ impl Companding {
             && self.decades.is_finite()
             && self.decades > 0.0
             && (2..=8).contains(&self.bits);
-        if ok { Ok(()) } else { Err(CoreError::Domain(format!("invalid companding {self:?}"))) }
+        if ok { Ok(()) } else { Err(StoreError::Other(format!("invalid companding {self:?}"))) }
     }
 
     /// 2^b − 2: the number of steps between code 1 and the top code.
@@ -76,17 +76,19 @@ impl Companding {
     }
 
     /// The floor `vref·10^−D` (m/s): values at or below it are code 0.
-    pub fn floor(&self) -> f64 {
+    #[cfg(test)]
+    pub(crate) fn floor(&self) -> f64 {
         10f64.powf(self.log_floor())
     }
 
     /// The code of a physical value (§0.1 formula, f64).
-    pub fn encode(&self, v: f32) -> u8 {
+    #[cfg(test)]
+    pub(crate) fn encode(&self, v: f32) -> u8 {
         self.encode_f64(f64::from(v))
     }
 
     /// The code of a binary64 value (`format.compand`).
-    pub fn encode_f64(&self, v: f64) -> u8 {
+    pub(crate) fn encode_f64(&self, v: f64) -> u8 {
         if v.is_nan() || v <= 0.0 {
             return 0;
         }

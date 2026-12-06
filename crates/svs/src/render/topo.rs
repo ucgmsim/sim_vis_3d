@@ -176,12 +176,18 @@ impl TopoGpu {
 
     /// Cells of the mesh lattice along world component `c` over `len_km`.
     fn segments(&self, c: usize, len_km: f64) -> u32 {
+        let step = if c < 2 { self.frame_step.load(Ordering::Relaxed) } else { 1 };
+        self.segments_for(c, len_km, step)
+    }
+
+    /// Mesh segments along world component `c` (X ↔ j, Y ↔ i, Z ↔ k) over `len_km` at
+    /// `step` nodes per segment, capped.
+    pub(crate) fn segments_for(&self, c: usize, len_km: f64, step: u32) -> u32 {
         let g = &self.topo.grid;
-        // World X ↔ j, Y ↔ i, Z ↔ k.
-        let (h, step, cap) = match c {
-            0 => (g.h_m[1], self.frame_step.load(Ordering::Relaxed), MAX_SEGMENTS),
-            1 => (g.h_m[0], self.frame_step.load(Ordering::Relaxed), MAX_SEGMENTS),
-            _ => (g.h_m[2], 1, MAX_VERTICAL_SEGMENTS),
+        let (h, cap) = match c {
+            0 => (g.h_m[1], MAX_SEGMENTS),
+            1 => (g.h_m[0], MAX_SEGMENTS),
+            _ => (g.h_m[2], MAX_VERTICAL_SEGMENTS),
         };
         let cells = len_km.abs() * 1000.0 / (h * f64::from(step));
         ((cells - 1e-6).ceil().max(1.0) as u32).min(cap)

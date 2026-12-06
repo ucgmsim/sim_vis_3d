@@ -191,10 +191,11 @@ queues decodes, uploads, advances playback), a rayon decode pool, and a screensh
 that renders offscreen on the same wgpu device, so screenshots never depend on the window
 being drawn. Vulkan is forced on Linux.
 
-- `svs-store`: the `SceneStore` trait (grid-indexed reads of frames, planes, lateral crops,
-  statics, the surface, rupture, relief, context, decode cost), `Hdf5Store` (mmap, chunk
-  tables read lazily and bounds-checked on first use, parallel zstd and predictor undo).
-  It also holds the schema constants (`svs_store::schema`) and the plain scene model.
+- `svs-store`: `Hdf5Store` (opens the store and builds its `SceneInfo`; grid-indexed reads of
+  frames, planes, lateral crops, statics and the surface; mmap, chunk rows bounds-checked on
+  use, parallel zstd and predictor undo). It also holds the hand-written schema constants
+  (`svs_store::schema`, checked against `schema/svs-format.json` by a test) and the plain
+  scene model.
   Its tests and those of `svs` read the two fixture stores in `testdata/stores`.
 - `svs` (one crate, modules):
   - `engine`, `plan`, `pool`: residency, levels of detail, decode-ahead, playback and screenshots.

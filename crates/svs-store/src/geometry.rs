@@ -5,7 +5,7 @@
 //! `geometry.py` places context and rupture. Indices round with `floor(u + 0.5)` (half
 //! up).
 
-use crate::CoreError;
+use crate::StoreError;
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +41,7 @@ impl Axis {
 
     /// World directions of the plane image's local x (columns), local y (rows) and local
     /// z = x × y (`geometry._PLANE_AXES`; exact unit vectors).
-    pub const fn plane_axes(self) -> [[f64; 3]; 3] {
+    pub(crate) const fn plane_axes(self) -> [[f64; 3]; 3] {
         match self {
             Axis::Z => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             Axis::X => [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]],
@@ -65,15 +65,15 @@ impl Axis {
 
 /// World positions (km, Z up) to SW4 positions (m, z down): `(1000 Y, 1000 X, −1000 Z)`.
 ///
-pub fn world_km_to_sw4(xyz_km: [f64; 3]) -> [f64; 3] {
+pub(crate) fn world_km_to_sw4(xyz_km: [f64; 3]) -> [f64; 3] {
     [xyz_km[1] * M_PER_KM, xyz_km[0] * M_PER_KM, -xyz_km[2] * M_PER_KM]
 }
 
 /// `floor(u + 0.5)` clamped to `[0, extent − 1]`; non-finite `u` is an error
 /// (`geometry._round_clamp`).
-fn round_clamp(u: f64, extent: usize) -> Result<usize, CoreError> {
+fn round_clamp(u: f64, extent: usize) -> crate::Result<usize> {
     if !u.is_finite() {
-        return Err(CoreError::NonFinite("plane position"));
+        return Err(StoreError::other("non-finite input: plane position"));
     }
     let r = (u + 0.5).floor();
     let last = extent.saturating_sub(1);
@@ -87,11 +87,14 @@ fn round_clamp(u: f64, extent: usize) -> Result<usize, CoreError> {
     }
 }
 
-fn check_index(value: usize, extent: usize, what: &str) -> Result<(), CoreError> {
+fn check_index(value: usize, extent: usize, what: &str) -> crate::Result<()> {
     if value < extent {
         Ok(())
     } else {
-        Err(CoreError::OutOfRange(format!("{what} {value} is outside [0, {}]", extent as i64 - 1)))
+        Err(StoreError::Other(format!(
+            "out of range: {what} {value} is outside [0, {}]",
+            extent as i64 - 1
+        )))
     }
 }
 
@@ -171,6 +174,11 @@ impl NodeGrid {
         self.node_world_km_f64([node[0] as f64, node[1] as f64, node[2] as f64])
     }
 
+    /// World Z (km, up) of (fractional) layer `k`: `−(z0 + k h_k) / 1000`.
+    pub fn z_km(&self, k: f64) -> f64 {
+        -(self.origin_m[2] + k * self.h_m[2]) / M_PER_KM
+    }
+
     /// [`Self::node_world_km`] at fractional (or negative) indices.
     pub fn node_world_km_f64(&self, ijk: [f64; 3]) -> DVec3 {
         let [x0, y0, z0] = self.origin_m;
@@ -186,8 +194,8 @@ impl NodeGrid {
     /// u = (c − c0)/h along the normal (c in SW4 m: 1000 Y for `X`, 1000 X for `Y`,
     /// −1000 Z for `Z`), floor(u + 0.5) in f64, clamped to [0, n − 1]. Only the
     /// coordinate along the normal is read. Non-finite input (or c overflowing to ±inf)
-    /// is [`CoreError::NonFinite`].
-    pub fn plane_index(&self, axis: Axis, world_km: [f64; 3]) -> Result<usize, CoreError> {
+    /// is an error.
+    pub fn plane_index(&self, axis: Axis, world_km: [f64; 3]) -> crate::Result<usize> {
         let c = world_km_to_sw4(world_km)[axis.index()];
         self.index_along(axis, c)
     }
@@ -206,7 +214,7 @@ impl NodeGrid {
 
     /// The nearest index to an SW4 coordinate `c_m` along `axis`
     /// (`geometry._index_along`).
-    fn index_along(&self, axis: Axis, c_m: f64) -> Result<usize, CoreError> {
+    fn index_along(&self, axis: Axis, c_m: f64) -> crate::Result<usize> {
         let u = self.u_along(axis, c_m);
         round_clamp(u, self.shape[axis.index()])
     }
@@ -220,16 +228,16 @@ impl NodeGrid {
         (self.origin_m[n] + index as f64 * self.h_m[n]) / M_PER_KM
     }
 
-    /// [`Self::user_position_km`], checked: [`CoreError::OutOfRange`] unless
+    /// [`Self::user_position_km`], checked: an error unless
     /// `index < n` along `axis`.
-    pub fn try_user_position_km(&self, axis: Axis, index: usize) -> Result<f64, CoreError> {
+    pub fn try_user_position_km(&self, axis: Axis, index: usize) -> crate::Result<f64> {
         check_index(index, self.shape[axis.index()], "plane index")?;
         Ok(self.user_position_km(axis, index))
     }
 
     /// Inverse of [`Self::user_position_km`], with [`Self::plane_index`]'s rounding and
     /// clamp: c = position_km·1000 along `axis`.
-    pub fn index_from_user(&self, axis: Axis, position_km: f64) -> Result<usize, CoreError> {
+    pub fn index_from_user(&self, axis: Axis, position_km: f64) -> crate::Result<usize> {
         self.index_along(axis, position_km * M_PER_KM)
     }
 

@@ -5,8 +5,6 @@
 //!
 //! The backtraces are taken inside a `SIGUSR2` handler on each thread (`tgkill`); that is
 //! not async-signal-safe, which is acceptable for a process about to abort.
-//!
-//! Shared by the GPU test binaries of several crates (`#[path]`-included).
 
 #![allow(dead_code)]
 

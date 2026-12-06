@@ -8,9 +8,9 @@
 //! - LUT index floor(s·255 + 0.5); masked or non-finite → [`MASKED_RGB`].
 
 use serde::{Deserialize, Serialize};
+use svs_store::DisplayKind;
 use svs_store::LutName;
 use svs_store::lut::LUT_SIZE;
-use svs_store::{CoreError, DisplayKind};
 
 /// Grey for masked or non-finite values (`colour.MASKED_RGB`).
 pub const MASKED_RGB: [u8; 3] = [90, 90, 90];
@@ -64,24 +64,18 @@ pub struct Normaliser {
 
 impl Normaliser {
     /// A checked normaliser: vmax and decades positive and finite.
-    pub(crate) fn new(scale: Scale, vmax: f64, decades: f64) -> Result<Self, CoreError> {
+    pub(crate) fn new(scale: Scale, vmax: f64, decades: f64) -> Result<Self, String> {
         let n = Normaliser { scale, vmax, decades };
         n.validate()?;
         Ok(n)
     }
 
-    fn validate(&self) -> Result<(), CoreError> {
+    fn validate(&self) -> Result<(), String> {
         if !(self.vmax.is_finite() && self.vmax > 0.0) {
-            return Err(CoreError::Domain(format!(
-                "vmax must be positive and finite, not {}",
-                self.vmax
-            )));
+            return Err(format!("vmax must be positive and finite, not {}", self.vmax));
         }
         if !(self.decades.is_finite() && self.decades > 0.0) {
-            return Err(CoreError::Domain(format!(
-                "decades must be positive and finite, not {}",
-                self.decades
-            )));
+            return Err(format!("decades must be positive and finite, not {}", self.decades));
         }
         Ok(())
     }
@@ -118,23 +112,23 @@ pub(crate) fn normaliser_for(
     vmax: f64,
     scale: Option<Scale>,
     decades: Option<f64>,
-) -> Result<Normaliser, CoreError> {
+) -> Result<Normaliser, String> {
     let spec = display_spec(kind);
     Normaliser::new(scale.unwrap_or(spec.scale), vmax, decades.unwrap_or(DEFAULT_DECADES))
 }
 
 /// Vs normaliser: log with vmax = p99, decades = log10(p99/p1) (`colour.vs_normaliser`).
 /// Errors unless 0 < p1 < p99.
-pub fn vs_normaliser(p1: f64, p99: f64) -> Result<Normaliser, CoreError> {
+pub fn vs_normaliser(p1: f64, p99: f64) -> Result<Normaliser, String> {
     if !(0.0 < p1 && p1 < p99) {
-        return Err(CoreError::Domain(format!("Vs range needs 0 < p1 < p99, not [{p1}, {p99}]")));
+        return Err(format!("Vs range needs 0 < p1 < p99, not [{p1}, {p99}]"));
     }
     Normaliser::new(Scale::Log, p99, (p99 / p1).log10())
 }
 
 /// Slip normaliser: linear on [0, slip_max_m] (`colour.slip_normaliser`). Errors unless
 /// slip_max_m is positive and finite.
-pub(crate) fn slip_normaliser(slip_max_m: f64) -> Result<Normaliser, CoreError> {
+pub(crate) fn slip_normaliser(slip_max_m: f64) -> Result<Normaliser, String> {
     Normaliser::new(Scale::Linear, slip_max_m, DEFAULT_DECADES)
 }
 

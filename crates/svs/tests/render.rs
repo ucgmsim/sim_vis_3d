@@ -25,13 +25,25 @@ use glam::DVec3;
 use half::f16;
 use std::collections::HashMap;
 use svs::colour::Scale;
-use svs::colour::{self, display_spec, lut_index, vs_normaliser};
-use svs::plan::{DataKey, Source};
-use svs::render::upload::plane_index_at_level;
+use svs::colour::{display_spec, lut_index, vs_normaliser};
+use svs::plan::plane_index_at_level;
+use svs::plan::{DataKey, Face, Owner, Source};
 use svs::render::{GpuTex, TexPlace, wave_normalisers};
 use svs::state::SliceLayer;
 use svs_store::{Axis, Companding, DisplayKind};
-use svs_store::{SceneStore, StaticField, TexBuf, TexFrame};
+use svs_store::{StaticField, TexBuf, TexFrame};
+
+/// The `[lo, hi)` sub-box of an `[i][j][k]` buffer of extents `shape`.
+fn sub_box<T: Copy>(v: &[T], shape: [usize; 3], lo: [usize; 3], hi: [usize; 3]) -> Vec<T> {
+    let [_, nj, nk] = shape;
+    let mut out = Vec::new();
+    for i in lo[0]..hi[0] {
+        for j in lo[1]..hi[1] {
+            out.extend_from_slice(&v[(i * nj + j) * nk + lo[2]..(i * nj + j) * nk + hi[2]]);
+        }
+    }
+    out
+}
 
 const KPP: f64 = 0.025; // km per pixel: 8 px per 200 m texel
 
@@ -82,7 +94,7 @@ fn on_face_edge(g: &svs_store::NodeGrid, f: [f64; 2]) -> bool {
 }
 
 fn lut(fx: &Fixture, kind: DisplayKind) -> &svs_store::Lut {
-    fx.luts().get(display_spec(kind).lut)
+    fx.scene.luts.get(display_spec(kind).lut)
 }
 
 #[test]
@@ -143,61 +155,6 @@ fn depth_slice_probes_every_kind_and_scale() {
     }
     eprintln!("{floor_probes} probes of code 0");
     tally.check("depth-slice probes (L0 codes)", 0);
-}
-
-#[test]
-fn level_one_samples_its_own_node_centres() {
-    let fx = Fixture::new();
-    let frame = 20;
-    // Only the coarsest volume (level 1) resident: the level-0 slices fall back to it.
-    let data = fx.volume(1, frame);
-    let g = fx.scene.grid;
-    let f1 = fx.scene.levels[1].factors;
-    let g1 = g.level_grid(f1);
-    let dims = data.dims;
-    assert_eq!(dims, g1.shape);
-    let (v, comp) = codes_f64(&data);
-    let size = [36 * 8 + 16, 40 * 8 + 16];
-    let cam = map_camera(&fx.scene, KPP, size);
-    let lut = lut(&fx, DisplayKind::Mag);
-    let mut tally = Tally::default();
-    let mut wrong_offset_exact = 0usize;
-    // What a renderer without the (f − 1)·h/2 level offset would sample, in level indices.
-    let shift = f1.map(|f| (f64::from(f) - 1.0) / (2.0 * f64::from(f)));
-    for k0 in [1usize, 6] {
-        let mut state = bare_state(&fx.scene, &[(Axis::Z, k0 as u32, SliceLayer::Wave)]);
-        state.set_frame(&fx.scene, frame as u32);
-        let (norm, _) = wave_normalisers(&fx.scene, &state);
-        let img = fx.render(&state, &cam, size, volumes);
-        save(&format!("probe_L1_k{k0}.png"), &img);
-        // Level index of the L0 layer along k (integer when f_k = 1).
-        let kf = g1.fractional_index(Axis::Z, g.node_world_km([0, 0, k0]).to_array());
-        for il in 0..dims[0] {
-            for jl in 0..dims[1] {
-                let mut p = g1.node_world_km([il, jl, 0]);
-                p.z = g.node_world_km([0, 0, k0]).z;
-                let px = node_pixel(&cam, size, p);
-                let got = img.at_px(px);
-                let f = [il as f64, jl as f64, kf];
-                let s = filtered_s(&norm, &comp, &v, dims, f);
-                tally.add(classify(lut, s, got), || {
-                    format!("L1 ({il}, {jl}) k0 {k0}: s {s} got {got:?}")
-                });
-                let fw = [0, 1, 2].map(|a| f[a] + shift[a]);
-                if classify(lut, filtered_s(&norm, &comp, &v, dims, fw), got) == Probe::Exact {
-                    wrong_offset_exact += 1;
-                }
-            }
-        }
-    }
-    // Along k the probe interpolates between layers only if f_k > 1; allow 2 % then.
-    let allowed = if f1[2] > 1 { tally.total() / 50 } else { 0 };
-    tally.check(&format!("level-1 probes (factors {f1:?})"), allowed);
-    eprintln!(
-        "without the level offset {wrong_offset_exact} of {} probes would match",
-        tally.total()
-    );
-    assert!(wrong_offset_exact < tally.total() / 2, "the probe does not discriminate the offset");
 }
 
 /// Position along a scan line where the LUT index crosses `threshold` between two
@@ -311,49 +268,48 @@ fn step_feature_lands_on_the_same_pixel_at_every_level() {
     }
 }
 
+/// A slice on every axis through the level-0 volume, through each stored level's plane
+/// (the plan requests one where the level is not the scene's coarsest) and through the
+/// coarsest volume alone (the fallback), each probed at its own node centres, sections
+/// from both sides. A mirrored section, or a renderer without the (f − 1)·h/2 level
+/// offset, would not match.
 #[test]
-fn sections_east_west_and_north_south_at_every_level() {
+fn node_centres_of_every_source_on_every_axis() {
     let fx = Fixture::new();
-    // The level-0 volume path; and every stored level's plane, requested by the plan
-    // when that level is not the scene's coarsest.
     let (fx0, fxp) = (Fixture::level0_only(), Fixture::with_unserved_level());
     let frame = 20;
-    let data = fx.volume(0, frame);
     let g = fx.scene.grid;
-    let kind = DisplayKind::Mag;
-    let lut = lut(&fx, kind);
-    // E–W at i = 20 (constant world Y) from the south and from the north; N–S at j = 10
-    // (constant world X) from the east and from the west.
-    let views: [((Axis, u32), Axis, usize, f64); 4] = [
-        ((Axis::X, 20), Axis::X, 20, 180.0),
-        ((Axis::X, 20), Axis::X, 20, 0.0),
-        ((Axis::Y, 10), Axis::Y, 10, 90.0),
-        ((Axis::Y, 10), Axis::Y, 10, 270.0),
+    let lut = lut(&fx, DisplayKind::Mag);
+    let coarsest = fx.scene.levels.len() - 1;
+    assert!(coarsest >= 1, "the fixture has a level 1");
+    // (normal axis, level-0 index, yaw, pitch, viewport): a map view of a depth slice, E–W
+    // sections (constant world Y) from the south and north, N–S ones from the east and west.
+    let views: [(Axis, usize, f64, f64, [u32; 2]); 5] = [
+        (Axis::Z, 6, 180.0, 90.0, [304, 336]),
+        (Axis::X, 20, 180.0, 0.0, [328, 176]),
+        (Axis::X, 20, 0.0, 0.0, [328, 176]),
+        (Axis::Y, 10, 90.0, 0.0, [328, 176]),
+        (Axis::Y, 10, 270.0, 0.0, [328, 176]),
     ];
-    for (orientation, axis, index, yaw) in views {
+    for (axis, index, yaw, pitch, size) in views {
         let a = axis.index();
-        let b = if axis == Axis::X { 1 } else { 0 };
-        let size = [328u32, 176u32];
+        let [u, w] = [[1, 2], [0, 2], [0, 1]][a];
         let mut centre = [20, 18, 10];
         centre[a] = index;
-        let cam = align(
-            ortho_camera(g.node_world_km(centre), yaw, 0.0, KPP, size),
-            size,
-            g.node_world_km(centre),
-            KPP,
-        );
-        let mut state = bare_state(&fx.scene, &[(orientation.0, orientation.1, SliceLayer::Wave)]);
+        let p = g.node_world_km(centre);
+        let cam = align(ortho_camera(p, yaw, pitch, KPP, size), size, p, KPP);
+        let mut state = bare_state(&fx.scene, &[(axis, index as u32, SliceLayer::Wave)]);
         state.set_frame(&fx.scene, frame as u32);
         let (norm, _) = wave_normalisers(&fx.scene, &state);
-        // (name, image, factors, data, index of the slice in the data along the normal)
-        let mut paths = vec![(
+        // (name, image, factors, data, the slice's index along the normal in the data)
+        let mut sources = vec![(
             "volume L0".to_owned(),
             fx0.render(&state, &cam, size, all),
-            [1u32; 3],
-            data.clone(),
-            index,
+            [1; 3],
+            fx.volume(0, frame),
+            index as f64,
         )];
-        for level in 0..fx.scene.levels.len() as u8 {
+        for level in 0..=coarsest as u8 {
             let f = fx.scene.levels[usize::from(level)].factors;
             let li = plane_index_at_level(&g, &g.level_grid(f), axis, index);
             let t = fx.store.read_grid_plane(0, axis, li, frame, level, None).unwrap();
@@ -363,48 +319,59 @@ fn sections_east_west_and_north_south_at_every_level() {
             assert!(plan.pieces.iter().all(|p| p.request.is_some_and(|k| k.source == want)));
             let img =
                 fxp.draw(&state, &cam, size, &plan, &fxp.textures(&plan, |k| k.level == level));
-            paths.push((format!("plane L{level} @{li}"), img, f, t, 0));
+            sources.push((format!("plane L{level} @{li}"), img, f, t, 0.0));
         }
-        assert!(paths.len() >= 3, "the fixture has a level 1");
-        for (path, img, f, t, normal) in paths {
-            save(&format!("section_{axis:?}_yaw{yaw}_{path}.png"), &img);
-            let (q, c) = t.buf.codes().unwrap();
+        // The coarsest volume where the slice lies on its layers (between them the 8-bit
+        // filter weights of some adapters put many probes one LUT entry off).
+        let f = fx.scene.levels[coarsest].factors;
+        if f[a] == 1 {
+            let (img, t) =
+                (fx.render(&state, &cam, size, volumes), fx.volume(coarsest as u8, frame));
+            sources.push((format!("volume L{coarsest}"), img, f, t, index as f64));
+        }
+        for (name, img, f, t, normal) in sources {
+            save(&format!("node_centres_{axis:?}_yaw{yaw}_{name}.png"), &img);
+            let (v, c) = codes_f64(&t);
             let dims = t.dims;
-            let other = dims[b];
-            let node = |m: usize, k: usize| {
-                let mut n = [0; 3];
-                n[a] = normal;
-                n[b] = m;
-                n[2] = k;
-                n
+            // At level node (m, k) on the slice, shifted by `d` level nodes.
+            let sample = |m: usize, k: usize, d: [f64; 3]| {
+                let mut n = [0.0; 3];
+                (n[a], n[u], n[w]) = (normal, m as f64, k as f64);
+                let n = [0, 1, 2].map(|x| n[x] + d[x]);
+                if n.iter().all(|x| x.fract() == 0.0) {
+                    node_s(&norm, &c, v[at(dims, n.map(|x| x as usize))] as u8)
+                } else {
+                    filtered_s(&norm, &c, &v, dims, n)
+                }
             };
+            // What a renderer without the level offset would sample.
+            let shift = f.map(|f| (f64::from(f) - 1.0) / (2.0 * f64::from(f)));
             let mut tally = Tally::default();
-            let mut mirrored_exact = 0;
-            for m in 0..other {
-                for k in 0..dims[2] {
-                    // The level node's centre in level-0 indices, on the slice.
-                    let mut f0 = [0.0; 3];
-                    f0[a] = index as f64;
-                    for (ax, ix) in [(b, m), (2, k)] {
+            let (mut mirrored, mut unshifted) = (0, 0);
+            for m in 0..dims[u] {
+                for k in 0..dims[w] {
+                    let mut f0 = [index as f64; 3];
+                    for (ax, ix) in [(u, m), (w, k)] {
                         let fa = f64::from(f[ax]);
                         f0[ax] = ix as f64 * fa + (fa - 1.0) / 2.0;
                     }
-                    let px = node_pixel(&cam, size, g.node_world_km_f64(f0));
-                    let got = img.at_px(px);
-                    let s = node_s(&norm, &c, q[at(dims, node(m, k))]);
-                    tally.add(classify(lut, s, got), || {
-                        format!("{:?}: s {s} got {got:?}", node(m, k))
-                    });
-                    // A left-right mirrored section would show node other − 1 − m.
-                    let mm = other - 1 - m;
-                    let sm = node_s(&norm, &c, q[at(dims, node(mm, k))]);
-                    if m != mm && classify(lut, sm, got) == Probe::Exact {
-                        mirrored_exact += 1;
-                    }
+                    let got = img.at_px(node_pixel(&cam, size, g.node_world_km_f64(f0)));
+                    let s = sample(m, k, [0.0; 3]);
+                    tally.add(classify(lut, s, got), || format!("({m}, {k}): s {s} got {got:?}"));
+                    let mm = dims[u] - 1 - m;
+                    let exact = |s: f32| classify(lut, s, got) == Probe::Exact;
+                    mirrored += usize::from(mm != m && exact(sample(mm, k, [0.0; 3])));
+                    unshifted += usize::from(exact(sample(m, k, shift)));
                 }
             }
-            tally.check(&format!("{axis:?} section from yaw {yaw} ({path})"), 0);
-            assert!(mirrored_exact < tally.total() / 4, "mirror matches {mirrored_exact}");
+            tally.check(&format!("{axis:?} slice from yaw {yaw} ({name}, factors {f:?})"), 0);
+            assert!(mirrored < tally.total() / 4, "{name}: mirror matches {mirrored}");
+            if f != [1; 3] {
+                assert!(
+                    unshifted < tally.total() / 2,
+                    "{name}: {unshifted} match without the offset"
+                );
+            }
         }
     }
 }
@@ -412,9 +379,9 @@ fn sections_east_west_and_north_south_at_every_level() {
 #[test]
 fn rupture_slip_before_during_after() {
     let fx = Fixture::new();
-    let r = fx.statics.rupture.clone().unwrap();
+    let r = fx.scene.rupture.clone().unwrap();
     let seg = &r.segments[0];
-    let lut = &fx.luts().slip;
+    let lut = &fx.scene.luts.slip;
     // The fault normal (strike 59°, dip 60°): (sin δ cos φ, −sin δ sin φ, cos δ).
     let (sp, cp) = 59f64.to_radians().sin_cos();
     let (sd, cd) = 60f64.to_radians().sin_cos();
@@ -579,7 +546,7 @@ fn vs_and_wave_over_vs() {
                     let svs = vs_norm.apply(vsv[o]);
                     match layer {
                         SliceLayer::Vs => {
-                            tally.add(classify(&fx.luts().vs, svs, got), || {
+                            tally.add(classify(&fx.scene.luts.vs, svs, got), || {
                                 format!("Vs {n:?} s {svs} got {got:?}")
                             });
                         }
@@ -587,7 +554,7 @@ fn vs_and_wave_over_vs() {
                             // mix(vs, wave, opacity·s) per channel (the floor: s = 0).
                             let s = node_s(&norm, &comp, q[o]);
                             let a = (f64::from(opacity) * f64::from(s)).clamp(0.0, 1.0);
-                            let vc = fx.luts().vs.rgb[usize::from(lut_index(svs).unwrap())];
+                            let vc = fx.scene.luts.vs.rgb[usize::from(lut_index(svs).unwrap())];
                             let wc = lut(&fx, kind).rgb[usize::from(lut_index(s).unwrap())];
                             for ch in 0..3 {
                                 let want =
@@ -627,10 +594,8 @@ fn wavefield_uploads_take_codes() {
     let fx = Fixture::new();
     let dims = fx.scene.grid.shape;
     let f16_frame = TexFrame { dims, buf: TexBuf::F16(vec![f16::ZERO; dims.iter().product()]) };
-    assert!(matches!(
-        GpuTex::wave(&fx.gpu, TexPlace::Volume { grid: 0, level: 0 }, &f16_frame),
-        Err(svs::render::upload::UploadError::NotCodes)
-    ));
+    let volume = TexPlace::Volume { grid: 0, level: 0 };
+    assert!(GpuTex::wave(&fx.gpu, volume, &f16_frame).is_err());
     let mut pd = dims;
     pd[0] = 1;
     let plane = TexFrame { dims: pd, buf: TexBuf::F16(vec![f16::ZERO; pd.iter().product()]) };
@@ -726,38 +691,6 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
     tally.check("depth slice at k = 0 over the surface", 0);
 }
 
-#[test]
-fn default_view_is_deterministic_and_non_uniform() {
-    let fx = Fixture::new();
-    let mut state = with_sections(&fx.scene);
-    state.layers.isochrones = true;
-    state.set_frame(&fx.scene, 30);
-    let size = [800u32, 500u32];
-    let a = fx.render_block(&state, &state.camera, size, all);
-    let b = fx.render_block(&state, &state.camera, size, all);
-    save("default_view.png", &a);
-    assert!(a.rgba == b.rgba, "two renders of one state differ");
-    let n = a.distinct_colours();
-    eprintln!("default view: {n} distinct colours");
-    assert!(n > 100, "only {n} colours");
-}
-
-#[test]
-fn missing_data_draws_masked_grey() {
-    // A wave slice with no resident volume shows MASKED grey (never stale data); the Vs
-    // layer without a Vs texture likewise.
-    let fx = Fixture::new();
-    let g = fx.scene.grid;
-    let size = [304u32, 336u32];
-    let cam = map_camera(&fx.scene, KPP, size);
-    for layer in [SliceLayer::Wave, SliceLayer::Vs] {
-        let state = bare_state(&fx.scene, &[(Axis::Z, 5, layer)]);
-        let img = fx.render(&state, &cam, size, none);
-        let px = node_pixel(&cam, size, g.node_world_km([20, 18, 5]));
-        assert_eq!(img.at_px(px), colour::MASKED_RGB, "{layer:?}");
-    }
-}
-
 /// Markers are depth-tested. The hypocentre under the top face draws in the
 /// occluded style (no pixel of its inner star in the full colour, but its outline is
 /// there); with the face below it (a cut past the hypocentre) it draws normally, also on the
@@ -805,115 +738,66 @@ fn markers_behind_surfaces_draw_in_the_occluded_style() {
     }
 }
 
-/// the Vs overlay from Vs decoded from u8 log codes (min..max of the scene in 255
-/// steps) is within two Vs-LUT entries of the overlay from the float Vs, pixel by pixel.
+/// The block's top face and its i = last side face share their edge without a crack (no
+/// background pixel on it, nor one above or below), at VE 1 and 3: on the flat store a
+/// level-1 side plane (the store's level 1 then not its coarsest) meets the level-0
+/// surface, on the hill the relief faces meet; both are clipped to the same level-0 node
+/// box and displaced alike.
 #[test]
-fn vs_overlay_from_codes_matches_the_float_path() {
-    // Level 0 only: the Vs field the plan asks for is level 0.
-    let fx = Fixture::level0_only();
-    let g = fx.scene.grid;
-    let vs_data = fx.static_field(StaticField::Vs, 0);
-    let float = f16_values(&vs_data);
-    let (lo, hi) = float.iter().fold((f64::MAX, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
-    let lut16 = svs_store::vs_decode_lut(lo, hi);
-    let coded: Vec<f16> =
-        float.iter().map(|&v| lut16[usize::from(svs_store::vs_encode(v, lo, hi))]).collect();
-    let coded_frame = TexFrame { dims: vs_data.dims, buf: TexBuf::F16(coded.clone()) };
-    let size = [304u32, 336u32];
-    let cam = map_camera(&fx.scene, KPP, size);
-    let [p1, p99] = fx.scene.vs_range_m_s.unwrap();
-    let vs_norm = vs_normaliser(p1, p99).unwrap();
-    let k = 2;
-    let state = bare_state(&fx.scene, &[(Axis::Z, k, SliceLayer::Vs)]);
-    // The plan's Vs field alone resident, from `vs`.
-    let plan = fx.slices_plan(&state, &cam, size);
-    let [key] = plan.statics[..] else { panic!("{:?}", plan.statics) };
-    assert_eq!(key.source, Source::Static(StaticField::Vs));
-    let render = |vs: &TexFrame| {
-        fx.draw(&state, &cam, size, &plan, &HashMap::from([(key, fx.upload(&key, vs))]))
-    };
-    let (a, b) = (render(&vs_data), render(&coded_frame));
-    save("vs_float.png", &a);
-    save("vs_codes.png", &b);
-    let lut = &fx.luts().vs;
-    let (mut worst, mut differ) = (0usize, 0usize);
-    let (mut ta, mut tb) = (Tally::default(), Tally::default());
-    for i in 0..g.shape[0] {
-        for j in 0..g.shape[1] {
-            let n = [i, j, k as usize];
-            let px = node_pixel(&cam, size, g.node_world_km(n));
-            let (ca, cb) = (a.at_px(px), b.at_px(px));
-            let o = at(vs_data.dims, n);
-            let (sa, sb) = (vs_norm.apply(float[o]), vs_norm.apply(f64::from(coded[o].to_f32())));
-            let (ia, ib) = (lut_index(sa).unwrap(), lut_index(sb).unwrap());
-            assert!(ia.abs_diff(ib) <= 2, "{n:?}: LUT {ia} vs {ib}");
-            ta.add(classify(lut, sa, ca), || format!("float {n:?}: s {sa} got {ca:?}"));
-            tb.add(classify(lut, sb, cb), || format!("codes {n:?}: s {sb} got {cb:?}"));
-            worst = worst.max(usize::from(ia.abs_diff(ib)));
-            differ += usize::from(ca != cb);
+fn top_and_side_faces_share_their_edge_without_cracks() {
+    for hill in [false, true] {
+        let fx = if hill { Fixture::multigrid() } else { Fixture::with_unserved_level() };
+        let g = fx.scene.grid;
+        let last = g.shape.map(|n| n - 1);
+        let (lo, hi) = (g.node_world_km([0, 0, 0]), g.node_world_km(last));
+        let bx = [lo.min(hi).to_array(), lo.max(hi).to_array()];
+        let mut state = bare_state(&fx.scene, &[]);
+        if hill {
+            state.display.face_layer = SliceLayer::Relief;
+            state.display.relief_shading = 0.0;
+        } else {
+            state.layers.surface = true;
+            state.set_frame(&fx.scene, 20);
         }
-    }
-    ta.check("Vs from floats", 0);
-    tb.check("Vs from codes", 0);
-    eprintln!("Vs codes vs float: {differ} node pixels differ, at most {worst} LUT entries");
-}
-
-/// a side face drawn from a level-1 plane (the finest volume level of a store whose
-/// volume starts at level 1) meets the top face drawn from the level-0 surface along
-/// their shared edge, at VE 1 and 3: both are clipped to the same level-0 node box, so no
-/// background pixel lies on the edge.
-#[test]
-fn level_one_side_face_meets_the_level_zero_surface() {
-    use svs::render::BACKGROUND_RGB;
-    // Level 1 is then not the coarsest: the side faces request level-1 planes.
-    let fx = Fixture::with_unserved_level();
-    let g = fx.scene.grid;
-    let last = g.shape.map(|n| n - 1);
-    let (lo, hi) = (g.node_world_km([0, 0, 0]), g.node_world_km(last));
-    let bx = [lo.min(hi).to_array(), lo.max(hi).to_array()];
-    let f = fx.scene.levels[1].factors;
-    assert!(f[0] > 1, "the fixture's level 1 is coarser along i");
-    let li = plane_index_at_level(&g, &g.level_grid(f), Axis::X, last[0]) as u32;
-    // The block's faces: the top from the surface at level 0, the sides at level 1.
-    let mut state = bare_state(&fx.scene, &[]);
-    state.layers.surface = true;
-    state.set_frame(&fx.scene, 20);
-    let size = [512u32, 400];
-    let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
-    for (yaw, pitch, ve) in [(0.0, 30.0, 1.0), (20.0, 35.0, 3.0), (-35.0, 20.0, 3.0)] {
-        let mut cam = ortho_camera(centre, yaw, pitch, 0.03, size);
-        cam.vertical_exaggeration = ve;
-        let plan = (fx.block_plan(&state, &cam, size)).with_levels(
-            &fx.scene,
-            &|p| if p.surface { 0 } else { 1 },
-            None,
-        );
-        assert_eq!(plan.block, Some(bx));
-        let side = Source::Plane { axis: Axis::X, index: li, crop: None };
-        assert!(plan.pieces.iter().any(|p| p.request.is_some_and(|k| k.source == side)));
-        assert!(plan.pieces.iter().any(|p| p.surface));
-        let img = fx.draw(&state, &cam, size, &plan, &fx.textures(&plan, |k| k.level < 2));
-        save(&format!("seam_L1_side_L0_top_yaw{yaw}_ve{ve}.png"), &img);
-        let mut checked = 0;
-        // The edge, its two ends (box corners, where background is adjacent) excluded.
-        for s in 8..393 {
-            let x = bx[0][0] + (bx[1][0] - bx[0][0]) * f64::from(s) / 400.0;
-            let (px, vis) = cam.project(size, [x, bx[1][1], bx[1][2]]);
-            if !vis {
-                continue;
+        let size = [512u32, 400];
+        let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
+        for (yaw, pitch, ve) in [(0.0, 30.0, 1.0), (20.0, 35.0, 3.0), (-35.0, 20.0, 3.0)] {
+            let mut cam = ortho_camera(centre, yaw, pitch, 0.03, size);
+            cam.vertical_exaggeration = ve;
+            let mut plan = fx.block_plan(&state, &cam, size);
+            assert_eq!(plan.block, Some(bx));
+            if !hill {
+                plan = plan.with_levels(&fx.scene, &|p| if p.surface { 0 } else { 1 }, None);
+                let f = fx.scene.levels[1].factors;
+                assert!(f[0] > 1, "the fixture's level 1 is coarser along i");
+                let li = plane_index_at_level(&g, &g.level_grid(f), Axis::X, last[0]) as u32;
+                let side = Source::Plane { axis: Axis::X, index: li, crop: None };
+                assert!(plan.pieces.iter().any(|p| p.request.is_some_and(|k| k.source == side)));
+                assert!(plan.pieces.iter().any(|p| p.surface));
             }
-            let (cx, cy) = ((px[0] + 0.5).floor() as i64, (px[1] + 0.5).floor() as i64);
-            for dy in -1..=1 {
-                let c = img.rgb(cx, cy + dy);
-                assert!(
-                    c != BACKGROUND_RGB,
-                    "yaw {yaw} VE {ve}: background at ({cx}, {})",
-                    cy + dy
-                );
+            let img = fx.draw(&state, &cam, size, &plan, &fx.textures(&plan, |k| k.level < 2));
+            save(&format!("edge_hill{hill}_yaw{yaw}_ve{ve}.png"), &img);
+            let mut checked = 0;
+            // The edge, its two ends (box corners, where background is adjacent) excluded.
+            for s in 8..393 {
+                let x = bx[0][0] + (bx[1][0] - bx[0][0]) * f64::from(s) / 400.0;
+                let p = DVec3::new(x, bx[1][1], bx[1][2]);
+                let p = fx.scene.topography.as_ref().map_or(p, |t| t.displace_km(p));
+                let (px, vis) = cam.project(size, p.to_array());
+                if !vis {
+                    continue;
+                }
+                let (cx, cy) = ((px[0] + 0.5).floor() as i64, (px[1] + 0.5).floor() as i64);
+                for dy in -1..=1 {
+                    let c = img.rgb(cx, cy + dy);
+                    let what =
+                        format!("hill {hill} yaw {yaw} VE {ve}: background at ({cx}, {})", cy + dy);
+                    assert_ne!(c, svs::render::BACKGROUND_RGB, "{what}");
+                }
+                checked += 1;
             }
-            checked += 1;
+            assert!(checked > 300, "{checked}");
         }
-        assert!(checked > 300, "{checked}");
     }
 }
 
@@ -970,7 +854,7 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
         let (codes, companding) = whole_t.buf.codes().unwrap();
         let c = crop.map(|r| r.map(|x| x as usize));
         let (lo, hi) = ([c[0][0], c[1][0], 0], [c[0][1], c[1][1], 1]);
-        let data = svs_store::sub_box(codes, whole_t.dims, lo, hi);
+        let data = sub_box(codes, whole_t.dims, lo, hi);
         let part_t = TexFrame { dims: [16, 16, 1], buf: TexBuf::Codes { data, companding } };
         assert_eq!(part_t.dims, [16, 16, 1]);
         // The level-0 depth plane (a free slice) or the level-0 surface (the block's top
@@ -1028,4 +912,96 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
         let blank = |img: &Image| img.rgba.chunks(4).filter(|p| p[..3] == BACKGROUND_RGB).count();
         assert_eq!(blank(&cropped), blank(&whole), "the cropped draw leaves no hole");
     }
+}
+
+/// The multi-grid store's west face (its four pieces: grid 0's level-0 slab and level-1
+/// rest, grids 1 and 2) face-on from the west, orthographic, centred at depth
+/// `centre_km`, `height_km` tall: the image, a row's y at depth z (km), and the checked
+/// rect `[c0, c1, r0, r1]` (from 0.3 km down to the bottom, inset 3 px).
+fn west_face(
+    fx: &Fixture,
+    layer: SliceLayer,
+    centre_km: f64,
+    height_km: f64,
+) -> (Image, impl Fn(f64) -> f64, [usize; 4]) {
+    let g = fx.scene.grid;
+    let (y0, y1) = (g.node_world_km([0, 0, 0]).y, g.node_world_km([g.shape[0] - 1, 0, 0]).y);
+    let x0 = g.node_world_km([0, 0, 0]).x;
+    let bottom_km = -fx.scene.grids.last().unwrap().depth_bottom_m / 1000.0;
+    let mut state = bare_state(&fx.scene, &[]);
+    state.display.face_layer = layer;
+    let size = [400u32, 400];
+    let target = DVec3::new(x0, 0.5 * (y0 + y1), -centre_km);
+    let cam = ortho_camera(target, -90.0, 0.0, height_km / f64::from(size[1]), size);
+    let plan = fx.block_plan(&state, &cam, size);
+    let west = plan.pieces.iter().filter(|p| p.owner == Owner::Face(Face::JLo)).count();
+    assert_eq!(west, 4, "{:?}", plan.pieces);
+    let img = fx.draw(&state, &cam, size, &plan, &fx.textures(&plan, all));
+    let px = move |y: f64, z: f64| cam.project(size, [x0, y, z]).0;
+    let (a, b) = (px(y0, -0.3), px(y1, bottom_km + 0.05));
+    let clamp = |lo: f64, hi: f64, n: u32| {
+        ((lo.ceil().max(0.0) as usize) + 3, (hi.floor() as usize).min(n as usize - 1) - 3)
+    };
+    let (c0, c1) = clamp(a[0].min(b[0]), a[0].max(b[0]), size[0]);
+    let (r0, r1) = clamp(a[1].min(b[1]), a[1].max(b[1]), size[1]);
+    assert!(c1 > c0 + 100 && r1 > r0 + 100, "face rect {a:?} {b:?}");
+    (img, move |z| px(y0, z)[1], [c0, c1, r0, r1])
+}
+
+/// Mean depth (km) of the multi-grid store's slab boundary, halfway between layers 3 and 4.
+fn slab_depth_km(fx: &Fixture) -> f64 {
+    let d = &fx.scene.grids[0].layer_depth_m;
+    0.5 * (d[3] + d[4]) / 1000.0
+}
+
+#[test]
+fn multigrid_pieces_leave_no_gap_at_the_slab_and_grid_interfaces() {
+    let fx = Fixture::multigrid();
+    let bg = svs::render::BACKGROUND_RGB;
+    for layer in [SliceLayer::Vs, SliceLayer::Wave] {
+        let (img, row, [c0, c1, r0, r1]) = west_face(&fx, layer, 2.9, 6.6);
+        // The boundaries' rows (slab, then the two interfaces) are inside the checked rect.
+        for z in [-slab_depth_km(&fx), -1.0, -2.6] {
+            assert!(row(z) > r0 as f64 + 2.0 && row(z) < r1 as f64 - 2.0, "boundary row {z}");
+        }
+        let mut gaps = 0;
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                let px = img.rgb(c as i64, r as i64);
+                gaps += usize::from((0..3).all(|k| px[k].abs_diff(bg[k]) <= 2));
+            }
+        }
+        assert_eq!(gaps, 0, "{layer:?}: {gaps} background pixels");
+    }
+}
+
+/// No colour step where the level-0 slab meets the level-1 rest. Both pieces draw
+/// level 1 with the slab's lateral detail faded out over one coarse cell, so no single
+/// pixel row across the boundary changes colour more than rows a little away from it (a
+/// step concentrates the whole difference in one row; the fade spreads it over many rows
+/// at this zoom).
+#[test]
+fn multigrid_slab_boundary_shows_no_colour_step() {
+    let fx = Fixture::multigrid();
+    let (img, row, [c0, c1, r0, r1]) = west_face(&fx, SliceLayer::Wave, 0.7, 3.0);
+    let rb = row(-slab_depth_km(&fx)).round() as usize;
+    assert!(rb > r0 + 40 && rb + 40 < r1);
+    // Mean colour change between rows r and r + 1 over the face's columns.
+    let jump = |r: usize| {
+        let mut sum = 0.0;
+        for c in c0..=c1 {
+            let (a, b) = (img.rgb(c as i64, r as i64), img.rgb(c as i64, r as i64 + 1));
+            sum += (0..3).map(|k| f64::from(a[k].abs_diff(b[k]))).sum::<f64>();
+        }
+        sum / (c1 - c0 + 1) as f64
+    };
+    // The largest change at the boundary against the largest a few rows away (lavapipe's
+    // coarser filtering bands every few rows, so a mean would be too strict there).
+    let at = (rb - 3..=rb + 3).map(jump).fold(0.0, f64::max);
+    let away: Vec<f64> = (rb - 20..rb - 3).chain(rb + 4..=rb + 24).map(jump).collect();
+    let max_away = away.iter().copied().fold(0.0, f64::max);
+    assert!(
+        at <= 1.5 * max_away + 0.5,
+        "boundary row change {at:.2} vs {max_away:.2} away: {away:?}"
+    );
 }

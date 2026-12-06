@@ -6,7 +6,7 @@ mod common;
 #[test]
 fn overlays_paint_shapes_deterministically() {
     let store = common::single_store();
-    let scene = svs_store::scene_info(&*store);
+    let scene = (**store.scene()).clone();
     let mut state = common::with_sections(&scene);
     let l = &mut state.layers;
     (l.colour_bar, l.compass, l.time_label, l.labels) = (true, true, true, true);
@@ -16,8 +16,7 @@ fn overlays_paint_shapes_deterministically() {
             let ctx = ui.ctx();
             let painter = ctx.layer_painter(egui::LayerId::background());
             let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
-            let luts = &svs_store::SceneStore::meta(&*store).luts;
-            svs::render::overlay::paint(&painter, rect, &scene, luts, &state, false);
+            svs::render::overlay::paint(&painter, rect, &scene, &state, false);
         });
         {
             out.textures_delta.clear();
@@ -44,7 +43,7 @@ fn overlays_paint_shapes_deterministically() {
 #[test]
 fn compass_labels_clear_the_arrowheads_and_stay_inside() {
     let store = common::single_store();
-    let scene = svs_store::scene_info(&*store);
+    let scene = (**store.scene()).clone();
     let mut cam = svs::state::ViewState::initial(&scene).camera;
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
     let label = egui::vec2(40.0, 16.0);
@@ -77,7 +76,7 @@ fn colour_bars_name_their_ranges_and_add_vs() {
     use svs::render::overlay::colour_bars;
     use svs::state::{SliceLayer, ViewState};
     let store = common::single_store();
-    let scene = svs_store::scene_info(&*store);
+    let scene = (**store.scene()).clone();
     let mut s = ViewState::initial(&scene);
     let own = scene.display.surface_vmax.values().next().copied();
     let bars = colour_bars(&scene, &s);
@@ -112,10 +111,10 @@ fn colour_bars_name_their_ranges_and_add_vs() {
 /// An envelope store (`time_aggregate = "max"`) is labelled with its window.
 #[test]
 fn envelope_stores_are_labelled() {
-    use svs::render::overlay::OverlayExtras;
+    use svs::render::overlay::envelope_badge;
     let store = common::single_store();
-    let scene = svs_store::scene_info(&*store);
-    assert_eq!(OverlayExtras::of(&scene, "none").envelope_badge(), None);
-    let e = OverlayExtras::of(&scene, "max");
-    assert_eq!(e.envelope_badge().as_deref(), Some("envelope (max over 0.10 s)"));
+    let mut scene = (**store.scene()).clone();
+    assert_eq!(envelope_badge(&scene), None);
+    scene.envelope_window_s = Some(0.1);
+    assert_eq!(envelope_badge(&scene).as_deref(), Some("envelope (max over 0.10 s)"));
 }

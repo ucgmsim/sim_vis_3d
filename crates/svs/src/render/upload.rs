@@ -43,40 +43,6 @@ pub(crate) fn decode_params(data: &TexBuf) -> [f32; 4] {
     }
 }
 
-/// Upload errors (all caught before wgpu sees the data).
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub enum UploadError {
-    /// Buffer length differs from the product of the dimensions.
-    #[error("texture data has {got} values, dims {dims:?} need {want}")]
-    Length {
-        /// Dimensions `[ni, nj, nk]`.
-        dims: [usize; 3],
-        /// Values needed.
-        want: usize,
-        /// Values given.
-        got: usize,
-    },
-    /// An extent is zero or above the device's 3D texture limit.
-    #[error("texture dims {dims:?} outside 1..={limit}")]
-    Dims {
-        /// Dimensions `[ni, nj, nk]`.
-        dims: [usize; 3],
-        /// `max_texture_dimension_3d`.
-        limit: u32,
-    },
-    /// A wavefield texture (volume, plane, surface) given f16 instead of codes.
-    #[error("wavefield textures take companded codes, not f16")]
-    NotCodes,
-    /// Writing into an existing texture of another size or format.
-    #[error("existing texture is {have:?}, data needs {want:?}")]
-    Mismatch {
-        /// The texture's (size, format).
-        have: (wgpu::Extent3d, wgpu::TextureFormat),
-        /// The data's.
-        want: (wgpu::Extent3d, wgpu::TextureFormat),
-    },
-}
-
 /// Whether a block is stored in the "ij" layout: a block one node deep in k (a
 /// surface frame, a depth plane, a surface static) with more than one i row is uploaded as
 /// width = nj, height = ni, depth 1 instead of width = nk = 1, height = nj, depth = ni. The
@@ -105,18 +71,14 @@ fn extent(dims: [usize; 3]) -> wgpu::Extent3d {
     }
 }
 
-fn check(
-    gpu: &crate::render::GpuContext,
-    dims: [usize; 3],
-    data: &TexBuf,
-) -> Result<(), UploadError> {
+fn check(gpu: &crate::render::GpuContext, dims: [usize; 3], data: &TexBuf) -> Result<(), String> {
     let limit = gpu.device.limits().max_texture_dimension_3d;
     if dims.iter().any(|&n| n == 0 || n > limit as usize) {
-        return Err(UploadError::Dims { dims, limit });
+        return Err(format!("texture dims {dims:?} outside 1..={limit}"));
     }
     let want: usize = dims.iter().product();
     if data.len() != want {
-        return Err(UploadError::Length { dims, want, got: data.len() });
+        return Err(format!("texture data has {} values, dims {dims:?} need {want}", data.len()));
     }
     Ok(())
 }
@@ -127,7 +89,7 @@ pub fn texture_3d(
     label: &str,
     dims: [usize; 3],
     data: &TexBuf,
-) -> Result<wgpu::Texture, UploadError> {
+) -> Result<wgpu::Texture, String> {
     check(gpu, dims, data)?;
     let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -214,20 +176,6 @@ pub(crate) fn plane_affine(
     tex_from_world(origin, level_grid.h_m, dims)
 }
 
-/// The index of the plane of `level_grid` nearest to the level-0 plane `axis` = `index0`
-/// of `grid` (rounding as `plane_index`): the plane texture an axis slice at `index0`
-/// uses at that level.
-pub fn plane_index_at_level(
-    grid: &NodeGrid,
-    level_grid: &NodeGrid,
-    axis: Axis,
-    index0: usize,
-) -> usize {
-    let mut node = [0; 3];
-    node[axis.index()] = index0;
-    level_grid.plane_index(axis, grid.node_world_km(node).to_array()).unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,16 +229,5 @@ mod tests {
                 assert!((along - 0.5).abs() < 1e-12, "{factors:?} {axis:?}");
             }
         }
-    }
-
-    #[test]
-    fn plane_index_at_a_level() {
-        let grid = grid();
-        let g = grid.level_grid([4, 4, 2]);
-        // Level-0 i = 12 at x0 + 2400 m; level i' = (2400 − 300)/800 = 2.625 → 3.
-        assert_eq!(plane_index_at_level(&grid, &g, Axis::X, 12), 3);
-        // k = 7 at 1400 m; (1400 − 100)/400 = 3.25 → 3.
-        assert_eq!(plane_index_at_level(&grid, &g, Axis::Z, 7), 3);
-        assert_eq!(plane_index_at_level(&grid, &grid, Axis::Y, 9), 9);
     }
 }

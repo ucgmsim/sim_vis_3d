@@ -1,4 +1,5 @@
-//! Camera maths: basis, matrices, project/unproject round trips, exaggeration.
+//! Camera maths: basis, exaggeration, one project/unproject/matrices round trip, the
+//! orthographic scale and points behind the camera.
 
 use glam::DVec3;
 use svs::camera::{Camera, Projection};
@@ -71,9 +72,14 @@ fn eye_from_yaw_and_pitch() {
     assert!((e - DVec3::new(1.0, 2.0, (-6.0 + 10.0) / 2.0)).length() < 1e-12, "{e}");
 }
 
+/// Projection, unprojection and the matrices agree for every camera: a visible point
+/// lies on the ray back through its pixel, ahead of its origin; a point on a pixel's ray
+/// projects back to that pixel; integer pixel coordinates are pixel centres (the target
+/// lands on the view's centre); the matrices compose, put the eye at the view origin and
+/// the target straight ahead.
 #[test]
-fn project_then_ray_round_trip() {
-    let size = [1920, 1080];
+fn project_rays_and_matrices_round_trip() {
+    let size = [800, 500];
     let points = [
         [9.5, 7.0, -2.0],
         [6.0, 6.0, 0.0],
@@ -91,18 +97,9 @@ fn project_then_ray_round_trip() {
             let ray = c.ray_through_pixel(size, px);
             let d = dist_point_ray(DVec3::from_array(p), ray.origin_km, ray.dir);
             assert!(d < 1e-9, "{c:?} {p:?}: ray misses by {d} km");
-            // The point is ahead of the ray origin.
-            assert!((DVec3::from_array(p) - ray.origin_km).dot(ray.dir) > 0.0);
+            assert!((DVec3::from_array(p) - ray.origin_km).dot(ray.dir) > 0.0, "behind");
             checked += 1;
         }
-    }
-    assert!(checked > 40, "only {checked} visible points");
-}
-
-#[test]
-fn ray_then_project_round_trip() {
-    let size = [800, 500];
-    for c in cameras() {
         for px in [[0.0, 0.0], [399.5, 249.5], [799.0, 499.0], [123.25, 401.75]] {
             let ray = c.ray_through_pixel(size, px);
             // A point a little way along the ray (in front of the near plane).
@@ -111,18 +108,16 @@ fn ray_then_project_round_trip() {
             assert!(visible, "{c:?} {px:?}");
             assert!((back[0] - px[0]).abs() < 1e-7 && (back[1] - px[1]).abs() < 1e-7, "{back:?}");
         }
+        let (px, visible) = c.project(size, c.target_km);
+        assert!(visible && (px[0] - 399.5).abs() < 1e-9 && (px[1] - 249.5).abs() < 1e-9, "{px:?}");
+        let m = c.matrices(size);
+        assert!((m.view_proj - m.proj * m.view).abs_diff_eq(glam::DMat4::ZERO, 1e-12));
+        assert!((m.view * m.eye_km.extend(1.0)).truncate().length() < 1e-9);
+        let t = c.target_km;
+        let t = m.view * glam::DVec4::new(t[0], t[1], t[2] * c.exaggeration(), 1.0);
+        assert!((t.truncate() - DVec3::new(0.0, 0.0, -c.distance_km)).length() < 1e-9);
     }
-}
-
-#[test]
-fn target_projects_to_viewport_centre() {
-    // Integer pixel coordinates are pixel centres: the centre of an 800 × 500 view is
-    // (399.5, 249.5).
-    for c in cameras() {
-        let (px, visible) = c.project([800, 500], c.target_km);
-        assert!(visible);
-        assert!((px[0] - 399.5).abs() < 1e-9 && (px[1] - 249.5).abs() < 1e-9, "{px:?}");
-    }
+    assert!(checked > 40, "only {checked} visible points");
 }
 
 #[test]
@@ -144,18 +139,4 @@ fn orthographic_scale_and_behind_camera() {
     assert!(!p.project([1000, 1000], [0.0, 0.0, 20.0]).1);
     assert!(!p.project([1000, 1000], [0.0, 0.0, 9.95]).1, "inside the near plane");
     assert!(p.project([1000, 1000], [0.0, 0.0, 9.0]).1);
-}
-
-#[test]
-fn matrices_agree_with_project() {
-    let c = &cameras()[0];
-    let m = c.matrices([640, 480]);
-    assert!((m.view_proj - m.proj * m.view).abs_diff_eq(glam::DMat4::ZERO, 1e-12));
-    // The eye maps to view-space origin.
-    let v = m.view * m.eye_km.extend(1.0);
-    assert!(v.truncate().length() < 1e-9);
-    // The target is straight ahead at distance d.
-    let t = c.target_km;
-    let t = m.view * glam::DVec4::new(t[0], t[1], t[2] * c.exaggeration(), 1.0);
-    assert!((t.truncate() - DVec3::new(0.0, 0.0, -c.distance_km)).length() < 1e-9);
 }

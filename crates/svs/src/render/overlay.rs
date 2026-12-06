@@ -8,7 +8,7 @@
 //! each label beyond its arrowhead ([`compass_layout`]); with "surface own range" on and
 //! the surface shown, the colour bar carries two tick scales, "surface" on the left and
 //! "volume" on the right; a Vs bar is added whenever a visible face or slice shows Vs
-//! ([`colour_bars`]); an envelope store says so in the time label ([`OverlayExtras`]).
+//! ([`colour_bars`]); an envelope store says so in the time label ([`envelope_badge`]).
 
 use crate::colour::{Normaliser, Scale};
 use crate::colour::{display_spec, vs_normaliser};
@@ -17,29 +17,12 @@ use crate::state::{SliceLayer, ViewState};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use glam::DVec3;
 use svs_store::Axis;
+use svs_store::SceneInfo;
 use svs_store::schema::LutName;
-use svs_store::{Luts, SceneInfo};
 
-/// What the overlays need to know beyond the scene and state.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct OverlayExtras {
-    /// `Some(window_s)` for an envelope store (`time_aggregate = "max"`): each
-    /// frame is the per-node maximum over this window.
-    pub(crate) envelope_window_s: Option<f64>,
-}
-
-impl OverlayExtras {
-    /// The extras of a store: an envelope's window is its stored frame spacing.
-    pub fn of(scene: &SceneInfo, time_aggregate: &str) -> Self {
-        let t = &scene.frame_times_s;
-        let dt = if t.len() >= 2 { (t[t.len() - 1] - t[0]) / (t.len() - 1) as f64 } else { 0.0 };
-        OverlayExtras { envelope_window_s: (time_aggregate == "max").then_some(dt) }
-    }
-
-    /// The badge text of an envelope store ("envelope (max over 0.50 s)").
-    pub fn envelope_badge(&self) -> Option<String> {
-        self.envelope_window_s.map(|w| format!("envelope (max over {w:.2} s)"))
-    }
+/// The badge text of an envelope store ("envelope (max over 0.50 s)").
+pub fn envelope_badge(scene: &SceneInfo) -> Option<String> {
+    scene.envelope_window_s.map(|w| format!("envelope (max over {w:.2} s)"))
 }
 
 /// Tick values of a colour bar: log, each decade from vmin to vmax; linear, 5 ticks from
@@ -71,14 +54,13 @@ const MAG_UNIT: &str = "m/s";
 /// The generated label of slice number `n` (its index + 1) normal to `axis` at level-0
 /// `index` ("E–W section 2, grid north 18.0 km").
 pub fn slice_label(scene: &SceneInfo, n: usize, axis: Axis, index: u32) -> String {
-    let g = &scene.grid;
-    let index = index as usize;
-    let pos = g.user_position_km(axis, index);
-    match axis {
-        Axis::Z => format!("depth slice {n}, depth {pos:.1} km"),
-        Axis::X => format!("E–W section {n}, grid north {pos:.1} km"),
-        Axis::Y => format!("N–S section {n}, grid east {pos:.1} km"),
-    }
+    use crate::state::{axis_meaning, user_position_km};
+    let pos = user_position_km(scene, axis, index);
+    let kind = match axis {
+        Axis::Z => "depth slice".to_string(),
+        _ => format!("{} section", crate::state::words(axis)),
+    };
+    format!("{kind} {n}, {} {pos:.1} km", axis_meaning(axis))
 }
 
 /// One colour bar to draw.
@@ -208,32 +190,17 @@ pub fn compass_layout(
     })
 }
 
-/// Paints the overlays into `rect` of `painter` without extras ([`paint_with`]).
+/// Paints the overlays the state's layers turn on (`colour_bar`, `compass`, `time_label`,
+/// `labels`, the context layers) into `rect` of `painter`; `loading` (the frame shown is
+/// not yet the state's) paints the time label amber. Deterministic: no hover, no animation.
 pub fn paint(
     painter: &egui::Painter,
     rect: Rect,
     scene: &SceneInfo,
-    luts: &Luts,
     state: &ViewState,
     loading: bool,
 ) {
-    paint_with(painter, rect, scene, luts, state, loading, &OverlayExtras::default());
-}
-
-/// Paints the overlays the state's layers turn on (`colour_bar`, `compass`, `time_label`,
-/// `labels`, the context layers) into `rect` of `painter`; `loading` (the frame shown is
-/// not yet the state's) paints the time label amber. Deterministic: no hover, no animation.
-/// `luts` are the store's tables (`StoreMeta::luts`; `SceneInfo` carries none).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_with(
-    painter: &egui::Painter,
-    rect: Rect,
-    scene: &SceneInfo,
-    luts: &Luts,
-    state: &ViewState,
-    loading: bool,
-    extras: &OverlayExtras,
-) {
+    let luts = &scene.luts;
     let l = &state.layers;
     let text = Color32::from_gray(235);
     let font = FontId::proportional(13.0);
@@ -251,7 +218,7 @@ pub(crate) fn paint_with(
             state.frame(scene),
             nt.saturating_sub(1)
         );
-        if let Some(b) = extras.envelope_badge() {
+        if let Some(b) = envelope_badge(scene) {
             t.push_str(" · ");
             t.push_str(&b);
         }
@@ -400,11 +367,9 @@ pub fn context_labels(
         c.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())
     });
     if let Some(v) = cached {
-        LABEL_CACHE_STATS.with(|s| s.set((s.get().0 + 1, s.get().1)));
         return v;
     }
     let v = place_context_labels(painter, scene, state, size);
-    LABEL_CACHE_STATS.with(|s| s.set((s.get().0, s.get().1 + 1)));
     LABEL_CACHE.with(|c| *c.borrow_mut() = Some((key, v.clone())));
     v
 }
@@ -461,12 +426,6 @@ impl PartialEq for LabelKey {
 thread_local! {
     static LABEL_CACHE: std::cell::RefCell<Option<(LabelKey, Vec<crate::render::context::PlacedLabel>)>> =
         const { std::cell::RefCell::new(None) };
-    static LABEL_CACHE_STATS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
-}
-
-/// (hits, misses) of this thread's label-placement cache ([`context_labels`]).
-pub fn label_cache_stats() -> (u64, u64) {
-    LABEL_CACHE_STATS.with(|s| s.get())
 }
 
 fn place_context_labels(

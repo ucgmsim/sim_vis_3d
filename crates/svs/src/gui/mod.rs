@@ -31,16 +31,15 @@ pub mod panels;
 use crate::camera::Camera;
 use crate::engine::Engine;
 use crate::engine::Stats;
-use crate::faces::Face;
+use crate::plan::Face;
 use crate::plan::Owner;
-use crate::render::overlay::OverlayExtras;
 use crate::state::{Playback, ViewPreset, ViewState};
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::DVec3;
 use interact::{Hit, Target};
 use std::sync::Arc;
 use std::time::Instant;
-use svs_store::{Axis, Luts, SceneInfo};
+use svs_store::{Axis, SceneInfo};
 
 /// One user action: an edit of the state and playback, returning a note for the status
 /// line.
@@ -83,17 +82,6 @@ impl ViewTexture {
     }
 }
 
-/// What the GUI is told about the store besides the session.
-#[derive(Debug, Clone)]
-pub struct GuiOptions {
-    /// Title (store file name).
-    pub title: String,
-    /// The store's LUTs (overlay colour bars).
-    pub luts: Luts,
-    /// Envelope badge etc.
-    pub extras: OverlayExtras,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum DragMode {
     Orbit,
@@ -117,7 +105,8 @@ pub struct Gui {
     playback: Playback,
     /// Milliseconds the last tick took (plan, upload, draw).
     tick_ms: f64,
-    opts: GuiOptions,
+    /// Title (store file name).
+    title: String,
     out: Vec<Edit>,
     /// The drag's edit this frame (each frame replaces it: drags set absolute values).
     drag_edit: Option<Edit>,
@@ -136,7 +125,6 @@ pub struct Gui {
     pixels_per_point: f32,
     face_opacity: f32,
     fps: panels::FpsMeter,
-    plot_cache: Option<panels::PlotCache>,
     plot_transform: Option<egui_plot::PlotTransform>,
     /// The 3D view's image (`None`: no window, as in the headless tests).
     view_texture: Option<ViewTexture>,
@@ -145,7 +133,7 @@ pub struct Gui {
 impl Gui {
     /// A GUI over an engine, starting from `state` (clamped; notes go to the status
     /// line).
-    pub fn new(engine: Engine, mut state: ViewState, opts: GuiOptions) -> Self {
+    pub fn new(engine: Engine, mut state: ViewState, title: String) -> Self {
         let scene = engine.shared_scene();
         let message = state.clamp(&scene).pop();
         Gui {
@@ -154,7 +142,7 @@ impl Gui {
             state,
             playback: Playback::default(),
             tick_ms: 0.0,
-            opts,
+            title,
             out: Vec::new(),
             drag_edit: None,
             select_added: false,
@@ -169,7 +157,6 @@ impl Gui {
             pixels_per_point: 1.0,
             face_opacity: 0.6,
             fps: panels::FpsMeter::default(),
-            plot_cache: None,
             plot_transform: None,
             view_texture: None,
         }
@@ -238,7 +225,7 @@ impl Gui {
             None => return self.hover.map(|h| interact::shown_outline(self.scene(), &h.outline)),
         };
         let outline = owner.and_then(|o| {
-            interact::planes(self.scene(), state, self.view_px)
+            crate::plan::planes(self.scene(), state)
                 .into_iter()
                 .find(|p| p.owner == o)
                 .map(|p| p.outline)
@@ -471,21 +458,13 @@ impl Gui {
             }
             None => {
                 painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 24, 28));
-                paint_loading(&painter, rect, &self.opts.title, ctx.input(|i| i.time));
+                paint_loading(&painter, rect, &self.title, ctx.input(|i| i.time));
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
         // The time label is amber while the frame shown is not yet the state's.
         let loading = presented && stats.frame.frame != state.frame(self.scene());
-        crate::render::overlay::paint_with(
-            &painter,
-            rect,
-            self.scene(),
-            &self.opts.luts,
-            state,
-            loading,
-            &self.opts.extras,
-        );
+        crate::render::overlay::paint(&painter, rect, self.scene(), state, loading);
         self.interact(&ctx, &resp, state);
         self.decorate(&painter, state);
     }
@@ -526,9 +505,8 @@ impl Gui {
         // Hover (not while dragging).
         if self.drag.is_none() {
             self.hover = if resp.hovered() {
-                hover_pos.and_then(|p| {
-                    interact::hit_test(scene, state, self.view_px, &self.ray_at(&state.camera, p))
-                })
+                hover_pos
+                    .and_then(|p| interact::hit_test(scene, state, &self.ray_at(&state.camera, p)))
             } else {
                 None
             };
@@ -578,8 +556,7 @@ impl Gui {
             && let Some(origin) = press_origin
         {
             let primary = resp.drag_started_by(egui::PointerButton::Primary);
-            let hit =
-                interact::hit_test(scene, state, self.view_px, &self.ray_at(&state.camera, origin));
+            let hit = interact::hit_test(scene, state, &self.ray_at(&state.camera, origin));
             let mode = match hit {
                 Some(h) if primary && !shift => match h.target {
                     Target::Face(face) => DragMode::Face { face, grab: h.point_km },
@@ -635,7 +612,7 @@ impl Gui {
                     if let Some(s) = interact::drag_along(&drag.camera, &ray, *grab, n) {
                         let axis = face.axis();
                         // The cut is an index-space position.
-                        let km = interact::user_position_of(
+                        let km = crate::state::user_position_of(
                             axis,
                             interact::flat_point(&self.scene, *grab + n * s),
                         );
@@ -645,7 +622,7 @@ impl Gui {
                         self.readout = Some(format!(
                             "{}: {km:.2} km {}",
                             face.label(),
-                            interact::axis_meaning(face.axis())
+                            crate::state::axis_meaning(face.axis())
                         ));
                     }
                 }
@@ -653,7 +630,7 @@ impl Gui {
                     let ray = self.ray_at(&drag.camera, p);
                     if let Some(s) = interact::drag_along(&drag.camera, &ray, *grab, *normal) {
                         let a = axis;
-                        let km = interact::user_position_of(
+                        let km = crate::state::user_position_of(
                             *a,
                             interact::flat_point(&self.scene, *grab + *normal * s),
                         );
@@ -662,7 +639,7 @@ impl Gui {
                         self.readout = Some(format!(
                             "slice {}: {km:.2} km {}",
                             n + 1,
-                            interact::axis_meaning(*a)
+                            crate::state::axis_meaning(*a)
                         ));
                     }
                 }
@@ -716,7 +693,7 @@ impl Gui {
                 "{}: {:.2} km {}",
                 face.label(),
                 interact::face_position_km(scene, state, face),
-                interact::axis_meaning(face.axis())
+                crate::state::axis_meaning(face.axis())
             ),
             Target::Slice(n) => {
                 let label = state.slices.get(n).and_then(|s| {

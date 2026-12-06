@@ -113,9 +113,8 @@ impl BlockBox {
             let hi = cuts[a][1].min(grid.shape[a].saturating_sub(1) as u32);
             [cuts[a][0].min(hi), hi]
         });
-        let a = grid.node_world_km(cuts.map(|c| c[0] as usize));
-        let b = grid.node_world_km(cuts.map(|c| c[1] as usize));
-        BlockBox { cuts, lo_km: a.min(b), hi_km: a.max(b) }
+        let (lo_km, hi_km) = crate::render::geom::node_box_km(grid, cuts);
+        BlockBox { cuts, lo_km, hi_km }
     }
 
     /// Whether a point is strictly inside the box.
@@ -131,20 +130,22 @@ impl BlockBox {
 
 /// A visible block face.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FacePlane {
+pub(crate) struct FacePlane {
     /// Which face.
     pub face: Face,
     /// Level-0 index along the face's axis.
     pub index0: u32,
-    /// The face rectangle (world km), corner order around the edge.
-    pub corners: [DVec3; 4],
     /// The block box as a draw clip (`[lo, hi]` world km).
     pub clip: [[f64; 3]; 2],
 }
 
 /// The faces of the cut block whose outward normal points at the camera (at most three),
 /// in [`Face::ALL`] order. None when the eye is inside the block.
-pub fn visible_faces(grid: &NodeGrid, cuts: [[u32; 2]; 3], camera: &Camera) -> Vec<FacePlane> {
+pub(crate) fn visible_faces(
+    grid: &NodeGrid,
+    cuts: [[u32; 2]; 3],
+    camera: &Camera,
+) -> Vec<FacePlane> {
     let b = BlockBox::of(grid, cuts);
     let eye = camera.eye_km();
     let (_, _, forward) = camera.basis();
@@ -161,34 +162,14 @@ pub fn visible_faces(grid: &NodeGrid, cuts: [[u32; 2]; 3], camera: &Camera) -> V
             }
             let a = face.axis().index();
             let index0 = b.cuts[a][usize::from(face.is_hi())];
-            Some(FacePlane {
-                face,
-                index0,
-                corners: face_corners(face, lo, hi),
-                clip: [lo, hi].map(|v| v.to_array()),
-            })
+            Some(FacePlane { face, index0, clip: [lo, hi].map(|v| v.to_array()) })
         })
         .collect()
 }
 
-/// The rectangle of `face` on the box `[lo, hi]`.
-fn face_corners(face: Face, lo: DVec3, hi: DVec3) -> [DVec3; 4] {
-    let n = face.outward_normal();
-    let c = (0..3).find(|&c| n[c] != 0.0).unwrap_or(2);
-    let free: Vec<usize> = (0..3).filter(|&k| k != c).collect();
-    let corner = |s: bool, t: bool| {
-        let mut p = lo;
-        p[c] = if n[c] > 0.0 { hi[c] } else { lo[c] };
-        p[free[0]] = if s { hi[free[0]] } else { lo[free[0]] };
-        p[free[1]] = if t { hi[free[1]] } else { lo[free[1]] };
-        p
-    };
-    [corner(false, false), corner(true, false), corner(true, true), corner(false, true)]
-}
-
 /// Whether a free slice lies entirely inside the closed block, so the opaque faces hide it
 /// from a camera outside (never requested).
-pub fn slice_hidden_by_block(
+pub(crate) fn slice_hidden_by_block(
     grid: &NodeGrid,
     cuts: [[u32; 2]; 3],
     camera: &Camera,

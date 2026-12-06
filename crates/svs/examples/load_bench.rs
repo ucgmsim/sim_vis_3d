@@ -5,8 +5,8 @@
 //!
 //! `nix develop --command cargo run --release -p svs --example load_bench -- STORE [SECONDS]`
 //!
-//! Phases: store open (libhdf5 + attributes, chunk tables, rupture, relief, context,
-//! calibration), GPU device, engine start (renderer pipelines, workers), first complete
+//! Phases: store open (libhdf5 + attributes, chunk tables, rupture, relief, context),
+//! GPU device, engine start (renderer pipelines, workers), first complete
 //! frame (its decode / upload / render ms from `Engine::stats`; this thread ticks). Then: steady playback
 //! (speed 8, looping) of the default view and of a close-up, 30 random scrubs, 10 cut
 //! drags of one layer, resident memory (VmRSS, VmHWM) and GPU memory (`nvidia-smi`).
@@ -14,11 +14,11 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use svs::engine::{Budgets, Engine, EngineOptions};
+use svs::engine::{Engine, Overrides};
 use svs::plan::Source;
 use svs::state::{CutSide, Playback, ViewState};
 use svs_store::Axis;
-use svs_store::{Hdf5Store, SceneStore};
+use svs_store::Hdf5Store;
 
 const SIZE: [u32; 2] = [1920, 1080];
 
@@ -154,7 +154,7 @@ fn playback(e: &mut Session, store: &Hdf5Store, secs: f64) -> Value {
                 last_frame = fs.frame;
             }
             for l in &fs.levels {
-                levels.insert(l.plane.clone(), l.shown.unwrap_or(l.level));
+                levels.insert(l.label(), l.shown.unwrap_or(l.level));
             }
         }
         std::thread::sleep(Duration::from_micros(500));
@@ -197,10 +197,8 @@ fn main() {
 
     let t = Instant::now();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let options =
-        EngineOptions { budgets: Budgets { decode_threads: threads }, ..EngineOptions::default() };
-    let dyn_store: Arc<dyn SceneStore> = store.clone();
-    let engine = Engine::start(dyn_store, Some(gpu), options).expect("engine");
+    let o = Overrides { threads: Some(threads), ..Overrides::default() };
+    let engine = Engine::start_with(store.clone(), Some(gpu), o);
     let state = ViewState::initial(engine.scene());
     let mut e = Session { engine, state, playback: Playback::default() };
     let engine_ms = ms(t);
@@ -212,7 +210,7 @@ fn main() {
     let first = json!({
         "decode_ms": fs.decode_ms, "upload_ms": fs.upload_ms, "render_ms": fs.render_ms,
         "values": fs.values_decoded, "bytes": fs.bytes_requested,
-        "levels": fs.levels.iter().map(|l| (l.plane.clone(), l.level)).collect::<Vec<_>>(),
+        "levels": fs.levels.iter().map(|l| (l.label(), l.level)).collect::<Vec<_>>(),
     });
     let to_first_frame_ms = ms(t_main);
     let rss_first_mb = status_kb("VmRSS:") as f64 / 1024.0;
@@ -336,7 +334,7 @@ fn main() {
         "open": {
             "hdf5_ms": timings.hdf5_ms, "chunk_tables_ms": timings.chunk_tables_ms,
             "rupture_ms": timings.rupture_ms, "topography_ms": timings.topography_ms,
-            "context_ms": timings.context_ms, "calibrate_ms": timings.calibrate_ms,
+            "context_ms": timings.context_ms,
         },
         "gpu_device_ms": gpu_ms,
         "open_and_gpu_ms": open_and_gpu_ms,

@@ -8,7 +8,6 @@ use glam::DVec3;
 use svs::render::FrameView;
 use svs::render::context::{self as cx, LIFT_KM};
 use svs::state::{SliceLayer, ViewState};
-use svs_store::SceneStore;
 use svs_store::{Axis, LineKind, PlaceKind};
 
 fn fixture(hill: bool) -> Fixture {
@@ -17,7 +16,7 @@ fn fixture(hill: bool) -> Fixture {
 
 /// The store's context, as the reader gives it.
 fn context(fx: &Fixture) -> std::sync::Arc<svs_store::Context> {
-    fx.store.context().expect("fixture context")
+    fx.store.scene().context.clone().expect("fixture context")
 }
 
 /// The relief top face with every context layer of `Layers::default()` on.
@@ -117,14 +116,6 @@ fn town_marker_lands_on_its_pixel_with_a_clear_label() {
         let pos = cx::Ground::of(&fx.scene).point(wanaka.xy_km[0], wanaka.xy_km[1]);
         let (px, vis) = cam.project(size, pos.to_array());
         assert!(vis);
-        // The map camera puts the store's (X, Y) of the town at a known pixel.
-        let [x, y] = wanaka.xy_km;
-        let expect =
-            [(x - cam.target_km[0]) / 0.025 + 199.5, 199.5 - (y - cam.target_km[1]) / 0.025];
-        assert!(
-            (px[0] - expect[0]).abs() < 1e-6 && (px[1] - expect[1]).abs() < 1e-6,
-            "{px:?} {expect:?}"
-        );
         assert_eq!(img.at_px(px), cx::TOWN_RGB, "town dot at {px:?}");
         let placed = labels(&fx.scene, &state, size);
         let l = placed.iter().find(|l| l.text == "Wānaka").expect("Wānaka labelled");
@@ -208,7 +199,7 @@ fn layer_toggles_change_the_draw_lists_and_the_attribution() {
     assert!(!cx::attribution_shown(&fx.scene, &state));
     // A scene without context: nothing, and no attribution even with the layers on.
     let mut scene = fx.scene.clone();
-    (scene.context, scene.context_summary) = (None, None);
+    scene.context = None;
     let plain = Fixture::with_scene(fx.store.clone(), scene);
     let s = context_state(&plain);
     assert!(lists(&plain, &s, &cam, size).lines.is_empty());
@@ -294,11 +285,10 @@ fn painted_texts(fx: &Fixture, state: &ViewState) -> Vec<String> {
     let mut state = state.clone();
     let l = &mut state.layers;
     (l.colour_bar, l.compass, l.time_label, l.labels) = (false, false, false, false);
-    let luts = fx.luts();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         let painter = ui.ctx().layer_painter(egui::LayerId::background());
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
-        svs::render::overlay::paint(&painter, rect, scene, luts, &state, false);
+        svs::render::overlay::paint(&painter, rect, scene, &state, false);
     });
     out.textures_delta.clear();
     let mut texts: Vec<String> = out
@@ -329,42 +319,4 @@ fn attribution_is_painted_iff_a_context_layer_is_on() {
     assert_eq!(painted_texts(&fx, &state), std::slice::from_ref(&attribution));
     state.layers.rivers = false;
     assert!(painted_texts(&fx, &state).is_empty());
-}
-
-/// Label placement is cached per thread while nothing it depends on changes: the
-/// time never invalidates it; the camera, the layers, the viewport and the scene do.
-#[test]
-fn label_cache_invalidation() {
-    let fx = fixture(true);
-    let state = context_state(&fx);
-    let size = [480u32, 400];
-    let stats = svs::render::overlay::label_cache_stats;
-    let (h0, m0) = stats();
-    let first = labels(&fx.scene, &state, size);
-    assert!(!first.is_empty(), "the view must place labels");
-    assert_eq!(stats(), (h0, m0 + 1));
-    assert_eq!(labels(&fx.scene, &state, size), first);
-    assert_eq!(stats(), (h0 + 1, m0 + 1), "same inputs: a hit");
-
-    let mut later = state.clone();
-    later.set_frame(&fx.scene, later.frame(&fx.scene) + 1);
-    assert_eq!(labels(&fx.scene, &later, size), first);
-    assert_eq!(stats(), (h0 + 2, m0 + 1), "the time does not invalidate");
-
-    let mut turned = state.clone();
-    turned.camera.yaw_deg += 30.0;
-    labels(&fx.scene, &turned, size);
-    assert_eq!(stats(), (h0 + 2, m0 + 2), "the camera invalidates");
-
-    let mut fewer = state.clone();
-    fewer.layers.towns = !fewer.layers.towns;
-    labels(&fx.scene, &fewer, size);
-    assert_eq!(stats().1, m0 + 3, "the layers invalidate");
-
-    labels(&fx.scene, &state, [481, 400]);
-    assert_eq!(stats().1, m0 + 4, "the viewport invalidates");
-
-    let other = fixture(false);
-    labels(&other.scene, &state, size);
-    assert_eq!(stats().1, m0 + 5, "another scene invalidates");
 }

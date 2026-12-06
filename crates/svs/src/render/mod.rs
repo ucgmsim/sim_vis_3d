@@ -27,22 +27,20 @@ pub(crate) mod topo;
 pub mod upload;
 
 use gpu::GpuContext;
-use upload::UploadError;
 
 use crate::colour::Scale;
 use crate::colour::{display_spec, normaliser_for, slip_normaliser};
+use crate::plan::DataKey;
 use crate::state::{SliceLayer, ViewState};
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::sync::Arc;
-use svs_store::Luts;
-use svs_store::{Axis, Companding, DisplayKind, LutName, NodeGrid, RuptureData, SceneInfo};
+
+use svs_store::{Axis, Companding, DisplayKind, LutName, NodeGrid, SceneInfo};
 use wgpu::util::DeviceExt;
 
 /// Colour target format: `Rgba8Unorm` holding sRGB-encoded bytes.
-pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Depth target format.
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Texture format of f16 static fields (Vs).
@@ -249,17 +247,6 @@ pub struct FrameView<'a> {
     pub block: Option<[[f64; 3]; 2]>,
 }
 
-/// Static scene content for drawing and picking.
-///
-/// names `StaticScene` without fields.
-#[derive(Debug, Clone)]
-pub struct StaticScene {
-    /// The store's LUTs.
-    pub luts: Luts,
-    /// Rupture products, if any.
-    pub rupture: Option<Arc<RuptureData>>,
-}
-
 /// `lg` with its first node moved to level (i, j) = `offset` (a cropped texture).
 fn shifted(lg: &NodeGrid, offset: [u32; 2]) -> NodeGrid {
     let mut g = *lg;
@@ -398,7 +385,7 @@ pub struct Renderer {
     slip_max_m: f64,
     hypocentre_km: Option<[f64; 3]>,
     isochrones: Option<(wgpu::Buffer, u32)>,
-    /// The relief of a curvilinear store; `None` draws exactly as before.
+    /// The relief of a curvilinear store; `None` for a flat store.
     topo: Option<topo::TopoGpu>,
     dummy_r32: wgpu::TextureView,
     /// How long [`Renderer::new`] spent on each part (engine-start instrumentation).
@@ -565,7 +552,7 @@ struct SliceDraw {
 
 impl Renderer {
     /// Builds pipelines and uploads the static scene (LUTs, rupture, markers).
-    pub fn new(gpu: &GpuContext, scene: &SceneInfo, statics: &StaticScene) -> Self {
+    pub fn new(gpu: &GpuContext, scene: &SceneInfo) -> Self {
         let mut t_lap = Lap::new();
         let mut build_timings = RendererTimings::default();
         let device = &gpu.device;
@@ -730,7 +717,7 @@ impl Renderer {
         // LUT: 256 × 3 Rgba8Unorm, rows magnitude, vs, slip ([`lut_row`]).
         let mut lut_bytes = Vec::with_capacity(256 * 4 * LUT_ROWS.len());
         for name in LUT_ROWS {
-            for c in &statics.luts.get(name).rgb {
+            for c in &scene.luts.get(name).rgb {
                 lut_bytes.extend_from_slice(&rgba(*c));
             }
         }
@@ -777,7 +764,7 @@ impl Renderer {
             Some(t) => topo::lift_points(&t.topo, pts),
             None => pts.to_vec(),
         };
-        if let Some(r) = &statics.rupture {
+        if let Some(r) = &scene.rupture {
             let nr = r.slip_time_s.len();
             if nr >= 2 {
                 slip_t0_dt = (r.slip_time_s[0], r.slip_time_s[1] - r.slip_time_s[0]);
@@ -985,22 +972,14 @@ impl Renderer {
             max_seg = g.h_m[0].min(g.h_m[1]) / 1000.0;
             if step > t.step {
                 // The top quad shrunk to the block (corner and edges clamped).
-                let q = geom::axis_quad(g, Axis::Z, 0);
-                let (mut corner, mut ex, mut ey) = (q.corner, q.edge_x, q.edge_y);
-                if let Some([lo, hi]) = view.block {
-                    let c = |p: DVec3| p.clamp(DVec3::from_array(lo), DVec3::from_array(hi));
-                    corner = c(q.corner);
-                    ex = c(q.corner + q.edge_x) - corner;
-                    ey = c(q.corner + q.edge_y) - corner;
+                let mut q = geom::axis_quad(g, Axis::Z, 0);
+                if let Some(b) = view.block {
+                    q = q.clipped(b);
                 }
-                let (a, b) = (corner, corner + ex + ey);
-                let cells = |len_km: f64, h: f64| {
-                    ((len_km.abs() * 1000.0 / (h * f64::from(step)) - 1e-6).ceil().max(1.0) as u32)
-                        .min(topo::MAX_SEGMENTS)
-                };
+                let (a, b) = (q.corner, q.corner + q.edge_x + q.edge_y);
                 ground.lattice = Some(context::Lattice {
-                    x: (a.x.min(b.x), a.x.max(b.x), cells(b.x - a.x, g.h_m[1])),
-                    y: (a.y.min(b.y), a.y.max(b.y), cells(b.y - a.y, g.h_m[0])),
+                    x: (a.x.min(b.x), a.x.max(b.x), t.segments_for(0, b.x - a.x, step)),
+                    y: (a.y.min(b.y), a.y.max(b.y), t.segments_for(1, b.y - a.y, step)),
                 });
             }
         }
@@ -1056,13 +1035,13 @@ impl Renderer {
     /// sampling the textures its keys name in `textures` (a missing key draws as absent),
     /// then rupture, lines and markers. Overlays (pass 8) are painted by the caller through
     /// [`overlay`].
-    pub fn draw<K: Copy + Eq + std::hash::Hash>(
+    pub fn draw<'t>(
         &self,
         gpu: &GpuContext,
         target: &RenderTarget,
         view: &FrameView,
-        list: &DrawList<K>,
-        textures: &HashMap<K, GpuTex>,
+        list: &DrawList,
+        textures: &dyn Fn(&DataKey) -> Option<&'t GpuTex>,
     ) {
         let device = &gpu.device;
         let state = view.state;
@@ -1088,13 +1067,13 @@ impl Renderer {
             })
         };
         let frame_buf = uniform("svs frame", bytemuck::bytes_of(&frame_u));
-        let static_of = |k: Option<K>| match k.and_then(|k| textures.get(&k)) {
+        let static_of = |k: Option<DataKey>| match k.and_then(|k| textures(&k)) {
             Some(GpuTex::Static { texture, level, decode }) => Some((texture, *level, *decode)),
             _ => None,
         };
         // Group 0 of one statics choice: the frame, its display uniform (its statics'
         // affines on its grid) and its static textures.
-        let make_group0 = |s: &GroupStatics<K>| {
+        let make_group0 = |s: &GroupStatics| {
             let (peak, vs) = (static_of(s.peak), static_of(s.vs));
             let display_u = &self.display_uniform_of(state, peak, vs, s.grid);
             let display_buf = uniform("svs display", bytemuck::bytes_of(display_u));
@@ -1133,7 +1112,7 @@ impl Renderer {
         };
         let group0 = make_group0(&list.base);
         // One group per distinct statics choice of the pieces (the base's reused).
-        let mut groups: Vec<(GroupStatics<K>, wgpu::BindGroup)> = Vec::new();
+        let mut groups: Vec<(GroupStatics, wgpu::BindGroup)> = Vec::new();
         for p in &list.pieces {
             if p.statics != list.base && !groups.iter().any(|g| g.0 == p.statics) {
                 groups.push((p.statics, make_group0(&p.statics)));
@@ -1223,17 +1202,13 @@ impl Renderer {
                 None => geom::cell_box_km(&self.scene.grid),
             };
             let grid = &self.scene.grid;
-            for part in self.scene.parts().iter().filter(|p| p.k_range[0].is_finite()) {
+            let parts = self.scene.parts();
+            for part in parts.iter().filter(|p| p.k_range[0].is_finite()) {
                 // Only grid interfaces (not slab boundaries): the first part of each grid.
-                if self
-                    .scene
-                    .parts()
-                    .iter()
-                    .any(|q| q.grid == part.grid && q.k_range[0] < part.k_range[0])
-                {
+                if parts.iter().any(|q| q.grid == part.grid && q.k_range[0] < part.k_range[0]) {
                     continue;
                 }
-                let z = -(grid.origin_m[2] + part.k_range[0] * grid.h_m[2]) / 1000.0;
+                let z = grid.z_km(part.k_range[0]);
                 if z <= lo.z || z >= hi.z {
                     continue;
                 }
@@ -1518,24 +1493,21 @@ impl GpuTex {
         gpu: &GpuContext,
         place: TexPlace,
         t: &svs_store::TexFrame,
-    ) -> Result<Self, UploadError> {
-        let companding = t.buf.companding().ok_or(UploadError::NotCodes)?;
+    ) -> Result<Self, String> {
+        let companding =
+            t.buf.companding().ok_or("wavefield textures take companded codes, not f16")?;
         let texture = upload::texture_3d(gpu, &format!("svs {place:?}"), t.dims, &t.buf)?;
         Ok(GpuTex::Wave { texture, companding, place })
     }
 
     /// Uploads a static field of `level`.
-    pub fn field(
-        gpu: &GpuContext,
-        level: u8,
-        t: &svs_store::TexFrame,
-    ) -> Result<Self, UploadError> {
+    pub fn field(gpu: &GpuContext, level: u8, t: &svs_store::TexFrame) -> Result<Self, String> {
         let texture = upload::texture_3d(gpu, &format!("svs static L{level}"), t.dims, &t.buf)?;
         Ok(GpuTex::Static { texture, level, decode: upload::decode_params(&t.buf) })
     }
 
     /// The texture.
-    pub fn texture(&self) -> &wgpu::Texture {
+    pub(crate) fn texture(&self) -> &wgpu::Texture {
         match self {
             GpuTex::Wave { texture, .. } | GpuTex::Static { texture, .. } => texture,
         }
@@ -1553,18 +1525,18 @@ impl GpuTex {
 /// The statics (bind group 0) a piece samples: grid `grid`'s affine for the Vs and peak
 /// textures named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GroupStatics<K> {
+pub struct GroupStatics {
     /// The grid the statics' affines are built on.
     pub(crate) grid: u8,
     /// Vs (a grid's coarsest Vs, or the stored surface Vs).
-    pub vs: Option<K>,
+    pub vs: Option<DataKey>,
     /// Peak.
-    pub(crate) peak: Option<K>,
+    pub(crate) peak: Option<DataKey>,
 }
 
 /// One resolved piece as the renderer draws it; `K` is the engine's texture key.
 #[derive(Debug, Clone, PartialEq)]
-pub struct DrawPiece<K> {
+pub struct DrawPiece {
     /// Normal axis.
     pub(crate) axis: Axis,
     /// The quad (flat km).
@@ -1574,22 +1546,22 @@ pub struct DrawPiece<K> {
     /// The top face from the surface pyramid.
     pub(crate) surface: bool,
     /// Its statics.
-    pub statics: GroupStatics<K>,
+    pub statics: GroupStatics,
     /// The texture sampled (`None`: none).
-    pub tex: Option<K>,
+    pub tex: Option<DataKey>,
     /// Slab blend: partner texture, z (km) and whether this piece samples level 0.
-    pub blend: Option<(K, [f64; 2], bool)>,
+    pub blend: Option<(DataKey, [f64; 2], bool)>,
     /// The plane's outline, on its first piece.
     pub outline: Option<[DVec3; 4]>,
 }
 
 /// What a frame draws: the pieces in order and the statics of everything else.
 #[derive(Debug, Clone, PartialEq)]
-pub struct DrawList<K> {
+pub struct DrawList {
     /// Pieces, in draw order (coplanar draws: the first wins).
-    pub pieces: Vec<DrawPiece<K>>,
+    pub pieces: Vec<DrawPiece>,
     /// Group 0 outside the pieces (grid 0's statics).
-    pub base: GroupStatics<K>,
+    pub base: GroupStatics,
 }
 
 impl Renderer {
@@ -1614,16 +1586,15 @@ impl Renderer {
     }
 
     /// The slice-pass draws of resolved pieces, in order, with their outlines.
-    fn piece_draws<K: Eq + std::hash::Hash>(
+    fn piece_draws<'t>(
         &self,
         state: &ViewState,
-        pieces: &[DrawPiece<K>],
-        textures: &HashMap<K, GpuTex>,
+        pieces: &[DrawPiece],
+        textures: &dyn Fn(&DataKey) -> Option<&'t GpuTex>,
     ) -> Vec<(SliceDraw, Vec<DVec3>)> {
         let far = [-1e30f32, -1e30, -1e30, 0.0];
         let far_hi = [1e30f32, 1e30, 1e30, 0.0];
-        let source =
-            |k: Option<&K>| k.and_then(|k| textures.get(k)).and_then(|t| self.wave_source(t));
+        let source = |k: Option<&DataKey>| k.and_then(textures).and_then(|t| self.wave_source(t));
         let mut out = Vec::with_capacity(pieces.len());
         for p in pieces {
             let (layer, opacity) = match (p.surface, p.layer) {

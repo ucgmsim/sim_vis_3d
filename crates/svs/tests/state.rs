@@ -10,18 +10,12 @@ use svs::state::{CutSide, DisplayState, Playback, SliceLayer};
 use svs::state::{ViewPreset, frame_of_time};
 use svs_store::{Axis, SceneInfo};
 
-fn fixture(name: &str) -> SceneInfo {
-    let p = format!("{}/../../testdata/stores/{name}.svs.h5", env!("CARGO_MANIFEST_DIR"));
-    let store = svs_store::Hdf5Store::open(std::path::Path::new(&p)).expect("fixture store");
-    svs_store::scene_info(&store)
-}
-
 fn scenes() -> Vec<(&'static str, SceneInfo)> {
     vec![
         ("analytic", scene()),
         ("coarse", coarse_scene()),
-        ("fake_single", fixture("fake_single")),
-        ("fake_multigrid", fixture("fake_multigrid")),
+        ("fake_single", (**common::single_store().scene()).clone()),
+        ("fake_multigrid", (**common::multigrid_store().scene()).clone()),
     ]
 }
 
@@ -96,19 +90,29 @@ fn each_km_snaps_to_its_node_as_the_edits_do_and_resnaps_to_itself() {
 }
 
 #[test]
-fn time_snaps_to_the_nearest_frame() {
+fn time_snaps_to_the_nearest_frame_with_a_note_only_when_it_moves() {
     for (name, sc) in scenes() {
-        let last = *sc.frame_times_s.last().unwrap();
+        let ft = &sc.frame_times_s;
+        let last = *ft.last().unwrap();
         for k in -3..=43 {
             let t = last * f64::from(k) / 40.0;
             let (s, _) = load(&sc, json!({ "time_s": t }));
             let want = frame_of_time(&sc, t).unwrap().index;
             assert_eq!(s.frame(&sc), want, "{name} {t}");
-            let exact = sc.frame_times_s[want as usize];
+            let exact = ft[want as usize];
             assert!((s.time_s - exact).abs() <= 1e-6 * exact.abs().max(1.0), "{name} {t}");
-            let (again, notes) = load(&sc, json!({ "time_s": s.time_s }));
-            assert_eq!(again.time_s, s.time_s);
-            assert!(notes.is_empty());
+            // The snapped (short decimal) form and the exact stored time load as the snapped
+            // form, without a note.
+            for asked in [s.time_s, exact] {
+                let (again, notes) = load(&sc, json!({ "time_s": asked }));
+                assert!(notes.is_empty() && again.time_s == s.time_s, "{name} {asked}: {notes:?}");
+            }
+        }
+        // A time between frames, or outside the record, moves with a note.
+        let (n, dt) = (ft.len() / 2, ft[1] - ft[0]);
+        for asked in [ft[n] + 0.3 * dt, ft[0] - 5.0 * dt, last + 5.0 * dt] {
+            let (_, notes) = load(&sc, json!({ "time_s": asked }));
+            assert!(notes.iter().any(|m| m.contains("time_s")), "{name} {asked}: {notes:?}");
         }
     }
 }
@@ -199,7 +203,7 @@ fn invalid_values_reset_with_a_note() {
 
 #[test]
 fn partial_agent_json() {
-    let sc = fixture("fake_multigrid");
+    let sc = (**common::multigrid_store().scene()).clone();
     let t = sc.frame_times_s[sc.frame_times_s.len() / 2];
     let (s, _) = load(&sc, json!({"time_s": t, "view": "map", "layers": {"rivers": true}}));
     assert_eq!(s.time_s, t);
@@ -228,30 +232,6 @@ fn set_path_edits_nested_values() {
     assert_eq!(s.display.face_layer, SliceLayer::Vs);
     assert_eq!(s.slices[0].label.as_deref(), Some("one"));
     assert_eq!(s.cuts.depth_km, [None, Some(2.0)]);
-}
-
-#[test]
-fn time_note_only_when_the_time_really_moves() {
-    for (name, sc) in scenes() {
-        let ft = &sc.frame_times_s;
-        let n = ft.len() / 2;
-        let canonical = load(&sc, json!({"time_s": ft[n]})).0.time_s;
-        // The short decimal form snaps back to the same frame and is written as is.
-        assert_eq!(frame_of_time(&sc, canonical).unwrap().index as usize, n, "{name}");
-        assert!((canonical - ft[n]).abs() <= 1e-6 * ft[n].abs().max(1.0), "{name}");
-        // Asking for the short form or the exact stored time: no note, canonical value.
-        for asked in [canonical, ft[n]] {
-            let (s, notes) = load(&sc, json!({ "time_s": asked }));
-            assert!(notes.is_empty(), "{name} {asked}: {notes:?}");
-            assert_eq!(s.time_s, canonical, "{name}");
-        }
-        // A time between frames, or outside the record, moves with a note.
-        let dt = ft[1] - ft[0];
-        for asked in [ft[n] + 0.3 * dt, ft[0] - 5.0 * dt, ft[ft.len() - 1] + 5.0 * dt] {
-            let (_, notes) = load(&sc, json!({ "time_s": asked }));
-            assert!(notes.iter().any(|m| m.contains("time_s")), "{name} {asked}: {notes:?}");
-        }
-    }
 }
 
 #[test]

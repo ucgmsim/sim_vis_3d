@@ -6,30 +6,29 @@
 //! CPU expectations decode the stored code with `Companding::decode` (node centres)
 //! or [`decode_filtered`] (a linearly filtered code, as the shader does).
 //!
-//! Engine fixtures: a counting (and optionally gated) store wrapper, engine construction
-//! and polling helpers. State fixtures: `SceneInfo` literals ([`scene`], [`coarse_scene`]).
+//! Engine fixtures: a recording (and optionally gated) fetch, and an engine with the
+//! state it ticks. State fixtures: `SceneInfo` literals ([`scene`], [`coarse_scene`]).
 
 #![allow(dead_code)]
 
 pub(crate) mod watchdog;
 
 use glam::DVec3;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use svs::camera::{Camera, Projection};
 use svs::colour::{self, lut_index};
-use svs::engine::{Budgets, DrawRecord, Engine, EngineOptions, Stats};
+use svs::engine::{Engine, Overrides};
 use svs::plan::{DataKey, Owner, Plan, Source};
-use svs::pool::PoolCounters;
+use svs::pool::Fetch;
 use svs::render::gpu::GpuContext;
-use svs::render::{FrameView, GpuTex, RenderTarget, Renderer, StaticScene};
-use svs::state::{CutSide, Layers, Playback, Slice, SliceLayer, ViewState};
-use svs_store::{Axis, Companding, Crop, Hdf5Store, LevelInfo, Lut, Luts, RuptureData};
-use svs_store::{DisplayDefaults, DisplayKind, GridInfo, MomentPair, NodeGrid, RuptureSummary};
-use svs_store::{SceneInfo, SceneStore, SegmentSummary, StaticField, StoreMeta, Sw4Georef};
+use svs::render::{FrameView, GpuTex, RenderTarget, Renderer};
+use svs::state::{CutSide, Playback, Slice, SliceLayer, ViewState};
+use svs_store::{Axis, Companding, Hdf5Store, LevelInfo, Lut, RuptureData};
+use svs_store::{DisplayDefaults, DisplayKind, GridInfo, NodeGrid};
+use svs_store::{SceneInfo, StaticField, Sw4Georef};
 use svs_store::{TexBuf, TexFrame};
 
 /// `fake_single.svs.h5`: one flat Cartesian grid (40 x 36 x 20 at 200 m, 60 frames) with a
@@ -57,10 +56,14 @@ pub(crate) fn multigrid_store() -> Arc<Hdf5Store> {
     open_shared(&S, FAKE_MULTIGRID)
 }
 
-/// The device, checked against `SVS_EXPECT_ADAPTER` when set.
+/// The process's shared device, its adapter checked against `SVS_EXPECT_ADAPTER` when set.
 pub(crate) fn gpu() -> GpuContext {
     watchdog::start();
-    GpuContext::for_tests()
+    let gpu = GpuContext::shared_headless().expect("headless device");
+    if let Ok(want) = std::env::var("SVS_EXPECT_ADAPTER") {
+        assert!(gpu.info.adapter.contains(&want), "adapter {:?} lacks {want:?}", gpu.info.adapter);
+    }
+    gpu
 }
 
 /// Everything the tests need about a fixture store's scene.
@@ -68,7 +71,6 @@ pub(crate) struct Fixture {
     pub gpu: GpuContext,
     pub store: Arc<Hdf5Store>,
     pub scene: SceneInfo,
-    pub statics: StaticScene,
     pub renderer: Renderer,
 }
 
@@ -87,17 +89,13 @@ impl Fixture {
     /// extent; `fake_multigrid` has none): for markers drawn on the relief.
     pub(crate) fn multigrid_with_single_rupture() -> Self {
         let (store, single) = (multigrid_store(), single_store());
-        let mut scene = svs_store::scene_info(&*store);
-        scene.rupture = svs_store::scene_info(&*single).rupture;
-        let statics = StaticScene {
-            luts: store.meta().luts.clone(),
-            rupture: single.rupture().cloned().map(Arc::new),
-        };
-        Self::assemble(store, scene, statics)
+        let mut scene = (**store.scene()).clone();
+        scene.rupture = single.scene().rupture.clone();
+        Self::with_scene(store, scene)
     }
 
     pub(crate) fn with_store(store: Arc<Hdf5Store>) -> Self {
-        let scene = svs_store::scene_info(&*store);
+        let scene = (**store.scene()).clone();
         Self::with_scene(store, scene)
     }
 
@@ -106,14 +104,7 @@ impl Fixture {
     /// read from the store, at levels the plan would not otherwise request.
     pub(crate) fn with_levels(factors: &[[u32; 3]]) -> Self {
         let store = single_store();
-        let mut scene = svs_store::scene_info(&*store);
-        scene.levels = factors
-            .iter()
-            .enumerate()
-            .map(|(l, f)| LevelInfo::of(&scene.grid, l as u8, *f))
-            .collect();
-        scene.grids[0].levels = scene.levels.clone();
-        scene.grids[0].level0_nk = scene.grid.shape[2];
+        let scene = with_levels((**store.scene()).clone(), factors);
         Self::with_scene(store, scene)
     }
 
@@ -128,7 +119,7 @@ impl Fixture {
     /// planes (and the store's level 0 is a whole volume, see [`Self::with_levels`]).
     pub(crate) fn with_unserved_level() -> Self {
         let mut f: Vec<[u32; 3]> =
-            svs_store::scene_info(&*single_store()).levels.iter().map(|l| l.factors).collect();
+            single_store().scene().levels.iter().map(|l| l.factors).collect();
         let last = *f.last().unwrap();
         f.push(last.map(|x| 2 * x));
         Self::with_levels(&f)
@@ -136,21 +127,9 @@ impl Fixture {
 
     /// A store drawn with a (possibly edited) scene.
     pub(crate) fn with_scene(store: Arc<Hdf5Store>, scene: SceneInfo) -> Self {
-        let statics = StaticScene {
-            luts: store.meta().luts.clone(),
-            rupture: store.rupture().cloned().map(Arc::new),
-        };
-        Self::assemble(store, scene, statics)
-    }
-
-    fn assemble(store: Arc<Hdf5Store>, scene: SceneInfo, statics: StaticScene) -> Self {
         let gpu = gpu();
-        let renderer = Renderer::new(&gpu, &scene, &statics);
-        Fixture { gpu, store, scene, statics, renderer }
-    }
-
-    pub(crate) fn luts(&self) -> &Luts {
-        &self.statics.luts
+        let renderer = Renderer::new(&gpu, &scene);
+        Fixture { gpu, store, scene, renderer }
     }
 
     /// Store frame of `level`'s volume (grid 0).
@@ -198,7 +177,7 @@ impl Fixture {
         keep: impl Fn(&DataKey) -> bool,
     ) -> HashMap<DataKey, GpuTex> {
         (plan.keys(plan.frame).into_iter().filter(|k| keep(k)))
-            .map(|k| (k, self.upload(&k, &svs::pool::fetch(&*self.store, &k).unwrap())))
+            .map(|k| (k, self.upload(&k, &self.store.fetch(&k).unwrap())))
             .collect()
     }
 
@@ -215,7 +194,7 @@ impl Fixture {
         let list = plan.resolve(&self.scene, &|k| textures.contains_key(k));
         let target = RenderTarget::new(&self.gpu, size);
         let view = FrameView { state: &state, size, block: plan.block };
-        self.renderer.draw(&self.gpu, &target, &view, &list, textures);
+        self.renderer.draw(&self.gpu, &target, &view, &list, &|k| textures.get(k));
         Image { w: size[0], h: size[1], rgba: target.read_rgba(&self.gpu) }
     }
 
@@ -244,6 +223,16 @@ impl Fixture {
         let plan = self.block_plan(state, cam, size);
         self.draw(state, cam, size, &plan, &self.textures(&plan, keep))
     }
+}
+
+/// `scene` (one grid) with its levels replaced by `factors` (level l has `factors[l]`)
+/// and level 0 a whole volume (no slab).
+pub(crate) fn with_levels(mut scene: SceneInfo, factors: &[[u32; 3]]) -> SceneInfo {
+    let levels = factors.iter().enumerate();
+    scene.levels = levels.map(|(l, f)| LevelInfo::of(&scene.grid, l as u8, *f)).collect();
+    scene.grids[0].levels = scene.levels.clone();
+    scene.grids[0].level0_nk = scene.grid.shape[2];
+    scene
 }
 
 /// `state` seen through `cam`.
@@ -367,25 +356,9 @@ pub(crate) fn bare_state(scene: &SceneInfo, slices: &[(Axis, u32, SliceLayer)]) 
     s.slices = (slices.iter())
         .map(|&(axis, index, layer)| Slice { layer, ..Slice::at(scene, axis, index) })
         .collect();
-    s.layers = Layers {
-        surface: false,
-        rupture: false,
-        hypocentre: false,
-        isochrones: false,
-        domain_box: false,
-        compass: false,
-        colour_bar: false,
-        time_label: false,
-        labels: false,
-        towns: false,
-        stations: false,
-        lakes: false,
-        coast: false,
-        rivers: false,
-        roads: false,
-        basins: false,
-        grid_outlines: false,
-    };
+    let mut layers = serde_json::to_value(&s.layers).unwrap();
+    layers.as_object_mut().unwrap().values_mut().for_each(|on| *on = false.into());
+    s.layers = serde_json::from_value(layers).unwrap();
     s
 }
 
@@ -444,6 +417,12 @@ impl Image {
         }
         image::save_buffer(path, &self.rgba, self.w, self.h, image::ExtendedColorType::Rgba8)
             .unwrap();
+    }
+
+    /// Number of background pixels.
+    pub(crate) fn background_pixels(&self) -> usize {
+        let bg = svs::render::BACKGROUND_RGB;
+        self.rgba.chunks(4).filter(|p| p[..3] == bg).count()
     }
 
     /// Number of distinct colours (a non-uniform image has many).
@@ -578,131 +557,39 @@ pub(crate) fn sample_path(name: &str) -> std::path::PathBuf {
 
 // Engine fixtures.
 
-/// One store call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Frame,
-    Plane(Axis, usize),
-    Surface,
-    Static(StaticField),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Call {
-    /// The grid read.
-    pub grid: u8,
-    pub kind: Kind,
-    pub level: u8,
-    pub frame: usize,
-    pub thread: ThreadId,
-    /// The crop of a cropped plane or surface read.
-    pub crop: Option<Crop>,
-}
-
-/// Wraps a store, recording every data call and optionally blocking them until opened.
+/// Wraps the store's fetch, recording every request (key and thread) and optionally
+/// blocking all requests, or plane and surface requests only, until opened.
 pub(crate) struct Counting {
     pub inner: Arc<Hdf5Store>,
-    /// The inner store's meta, or a copy with a coarser `volume_finest_level`.
-    meta: StoreMeta,
-    pub calls: Mutex<Vec<Call>>,
-    gate: Mutex<bool>,
-    gate_cv: Condvar,
-    /// Lateral chunk extents offered for crops (`None`: no crops).
-    pub chunk: Mutex<Option<[usize; 2]>>,
-    /// Plane and surface reads wait while set (volumes still answer).
-    planes_gate: Mutex<bool>,
-    planes_cv: Condvar,
+    calls: Mutex<Vec<(DataKey, ThreadId)>>,
+    /// (all requests open, plane and surface requests open).
+    gates: Mutex<(bool, bool)>,
+    cv: Condvar,
 }
 
 impl Counting {
-    pub(crate) fn new(inner: Arc<Hdf5Store>) -> Arc<Self> {
-        let meta = inner.meta().clone();
-        Self::with_meta(inner, meta)
-    }
-
-    fn with_meta(inner: Arc<Hdf5Store>, meta: StoreMeta) -> Arc<Self> {
+    /// `fake_single`.
+    pub(crate) fn single() -> Arc<Self> {
         Arc::new(Counting {
-            meta,
-            inner,
+            inner: single_store(),
             calls: Mutex::new(Vec::new()),
-            gate: Mutex::new(true),
-            gate_cv: Condvar::new(),
-            chunk: Mutex::new(None),
-            planes_gate: Mutex::new(true),
-            planes_cv: Condvar::new(),
+            gates: Mutex::new((true, true)),
+            cv: Condvar::new(),
         })
     }
 
-    /// `fake_single`.
-    pub(crate) fn single() -> Arc<Self> {
-        Self::new(single_store())
-    }
-
-    /// `fake_single` with no volume (nor peak, nor Vs) below level `n`, its slab
-    /// included: such reads fail as `Absent`, as `Hdf5Store`'s do, and are recorded like
-    /// the others.
-    pub(crate) fn with_volume_finest_level(n: u8) -> Arc<Self> {
-        let inner = single_store();
-        let mut meta = inner.meta().clone();
-        meta.volume_finest_level = n;
-        meta.grids[0].volume_finest_level = n;
-        meta.grids[0].level0_nk = 0;
-        Self::with_meta(inner, meta)
-    }
-
-    /// Whether this fake hides grid `grid`'s `level` (only levels of grid 0 below a
-    /// raised `volume_finest_level`, the slab included).
-    fn hidden(&self, grid: u8, level: u8) -> bool {
-        grid == 0 && level < self.meta.volume_finest_level && self.meta.grids[0].level0_nk == 0
-    }
-
-    fn absent(&self, grid: u8, level: u8) -> svs_store::Result<()> {
-        if self.hidden(grid, level) {
-            return Err(svs_store::StoreError::Absent(format!("volume level {level}")));
-        }
-        Ok(())
+    pub(crate) fn set_open(&self, open: bool) {
+        self.gates.lock().unwrap().0 = open;
+        self.cv.notify_all();
     }
 
     /// Opens or closes plane and surface reads only.
     pub(crate) fn set_planes_open(&self, open: bool) {
-        *self.planes_gate.lock().unwrap() = open;
-        self.planes_cv.notify_all();
+        self.gates.lock().unwrap().1 = open;
+        self.cv.notify_all();
     }
 
-    /// Offer crops of `chunk` lateral extents.
-    pub(crate) fn with_chunk(self: Arc<Self>, chunk: [usize; 2]) -> Arc<Self> {
-        *self.chunk.lock().unwrap() = Some(chunk);
-        self
-    }
-
-    pub(crate) fn set_open(&self, open: bool) {
-        *self.gate.lock().unwrap() = open;
-        self.gate_cv.notify_all();
-    }
-
-    /// `fake_multigrid`.
-    pub(crate) fn multigrid() -> Arc<Self> {
-        Self::new(multigrid_store())
-    }
-
-    fn record(&self, grid: u8, kind: Kind, level: u8, frame: usize, crop: Option<Crop>) {
-        self.calls.lock().unwrap().push(Call {
-            grid,
-            kind,
-            level,
-            frame,
-            thread: std::thread::current().id(),
-            crop,
-        });
-        if matches!(kind, Kind::Plane(..) | Kind::Surface) {
-            let g = self.planes_gate.lock().unwrap();
-            let _g = self.planes_cv.wait_while(g, |open| !*open).unwrap();
-        }
-        let g = self.gate.lock().unwrap();
-        let _g = self.gate_cv.wait_while(g, |open| !*open).unwrap();
-    }
-
-    pub(crate) fn calls(&self) -> Vec<Call> {
+    pub(crate) fn calls(&self) -> Vec<(DataKey, ThreadId)> {
         self.calls.lock().unwrap().clone()
     }
 
@@ -711,179 +598,111 @@ impl Counting {
     }
 }
 
-impl SceneStore for Counting {
-    fn meta(&self) -> &StoreMeta {
-        &self.meta
-    }
-    fn read_surface(
-        &self,
-        frame: usize,
-        level: u8,
-        crop: Option<Crop>,
-    ) -> svs_store::Result<TexFrame> {
-        self.record(0, Kind::Surface, level, frame, crop);
-        self.inner.read_surface(frame, level, crop)
-    }
-    fn rupture(&self) -> Option<&RuptureData> {
-        self.inner.rupture()
-    }
-    fn topography(&self) -> Option<Arc<svs_store::Topography>> {
-        self.inner.topography()
-    }
-    fn context(&self) -> Option<Arc<svs_store::Context>> {
-        self.inner.context()
-    }
-    fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> svs_store::Result<TexFrame> {
-        self.record(grid, Kind::Frame, level, frame, None);
-        self.absent(grid, level)?;
-        self.inner.read_grid_frame(grid, level, frame)
-    }
-    fn read_grid_plane(
-        &self,
-        grid: u8,
-        axis: Axis,
-        index: usize,
-        frame: usize,
-        level: u8,
-        crop: Option<Crop>,
-    ) -> svs_store::Result<TexFrame> {
-        self.record(grid, Kind::Plane(axis, index), level, frame, crop);
-        self.absent(grid, level)?;
-        self.inner.read_grid_plane(grid, axis, index, frame, level, crop)
-    }
-    fn read_grid_static(
-        &self,
-        grid: u8,
-        what: StaticField,
-        level: u8,
-    ) -> svs_store::Result<TexFrame> {
-        self.record(grid, Kind::Static(what), level, 0, None);
-        self.absent(grid, level)?;
-        self.inner.read_grid_static(grid, what, level)
-    }
-    fn lateral_chunk(&self, _grid: u8, _level: u8, _surface: bool) -> Option<[usize; 2]> {
-        *self.chunk.lock().unwrap()
+impl Fetch for Counting {
+    fn fetch(&self, key: &DataKey) -> svs_store::Result<TexFrame> {
+        self.calls.lock().unwrap().push((*key, std::thread::current().id()));
+        let plane = matches!(key.source, Source::Plane { .. } | Source::Surface { .. });
+        let g = self.gates.lock().unwrap();
+        let _g = self.cv.wait_while(g, |(all, planes)| !*all || (plane && !*planes)).unwrap();
+        self.inner.fetch(key)
     }
 }
 
-/// Options for tests: `threads` workers, ticking at `viewport`.
-#[derive(Debug, Clone)]
-pub(crate) struct Opts {
-    pub threads: usize,
-    pub ring_bytes: u64,
+/// An engine and the state and playback its caller owns (as the GUI holds them).
+pub(crate) struct Session {
+    pub engine: Engine,
+    pub state: ViewState,
+    pub playback: Playback,
     pub viewport: [u32; 2],
 }
 
-pub(crate) fn options(threads: usize, viewport: [u32; 2]) -> Opts {
-    Opts { threads, ring_bytes: svs::engine::DEFAULT_RING_BYTES, viewport }
-}
-
-/// An engine with the state and playback its caller owns (as the GUI holds them), behind
-/// `RefCell`s so the tests can share it by reference.
-pub(crate) struct Session {
-    pub engine: RefCell<Engine>,
-    state: RefCell<(ViewState, Playback)>,
-    scene: Arc<SceneInfo>,
+/// An engine over `store` with `threads` workers ticking at `viewport`, offering no crops
+/// unless `o` does.
+pub(crate) fn engine(
+    store: &Arc<Counting>,
+    gpu: Option<GpuContext>,
+    threads: usize,
     viewport: [u32; 2],
+    o: Overrides,
+) -> Session {
+    let o = Overrides {
+        threads: Some(threads),
+        fetch: Some(store.clone()),
+        chunks: Some(o.chunks.unwrap_or_default()),
+        ..o
+    };
+    let engine = Engine::start_with(store.inner.clone(), gpu, o);
+    let state = ViewState::initial(engine.scene());
+    Session { engine, state, playback: Playback::default(), viewport }
 }
 
 impl Session {
-    pub(crate) fn tick(&self, now: Instant) {
-        let (s, p) = &mut *self.state.borrow_mut();
-        self.engine.borrow_mut().tick(s, p, self.viewport, now);
+    pub(crate) fn tick(&mut self, now: Instant) {
+        self.engine.tick(&mut self.state, &mut self.playback, self.viewport, now);
     }
-    pub(crate) fn scene(&self) -> &SceneInfo {
-        &self.scene
+
+    pub(crate) fn scene(&self) -> Arc<SceneInfo> {
+        self.engine.shared_scene()
     }
-    pub(crate) fn state(&self) -> ViewState {
-        self.state.borrow().0.clone()
+
+    pub(crate) fn edit<R>(&mut self, f: impl FnOnce(&SceneInfo, &mut ViewState) -> R) -> R {
+        self.edit_playback(|sc, s, _| f(sc, s))
     }
-    pub(crate) fn stats(&self) -> Stats {
-        self.engine.borrow().stats()
+
+    /// [`Self::edit`] with the playback too (then clamped, as the GUI does).
+    pub(crate) fn edit_playback<R>(
+        &mut self,
+        f: impl FnOnce(&SceneInfo, &mut ViewState, &mut Playback) -> R,
+    ) -> R {
+        let scene = self.scene();
+        let r = f(&scene, &mut self.state, &mut self.playback);
+        self.state.clamp(&scene);
+        self.playback.clamp();
+        r
     }
-    pub(crate) fn current_plan(&self) -> Option<Plan> {
-        self.engine.borrow().current_plan().cloned()
+
+    /// Ticks (at real time) until `done` or 20 s.
+    pub(crate) fn tick_until(&mut self, mut done: impl FnMut(&Self) -> bool) {
+        let t0 = Instant::now();
+        while !done(self) {
+            let st = self.engine.stats();
+            assert!(t0.elapsed() < Duration::from_secs(20), "timed out; stats {st:?}");
+            self.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
-    pub(crate) fn last_screenshot_draw(&self) -> Option<DrawRecord> {
-        self.engine.borrow().last_screenshot_draw().cloned()
+
+    /// Ticks until the current state is presented complete (and not playing).
+    pub(crate) fn tick_until_ready(&mut self) {
+        // The status is published by a tick: tick once so it is not that of an earlier state.
+        self.tick(Instant::now());
+        self.tick_until(|e| e.engine.stats().ready);
     }
-    pub(crate) fn pool_counters(&self) -> (PoolCounters, u64) {
-        self.engine.borrow().pool_counters()
+
+    /// A screenshot of the current state (`overlays` or the scene only).
+    pub(crate) fn screenshot(&mut self, size: [u32; 2], overlays: bool) -> Image {
+        let t = Duration::from_secs(30);
+        let rgba = self.engine.screenshot_rgba(&self.state, size[0], size[1], overlays, t);
+        Image { w: size[0], h: size[1], rgba: rgba.unwrap() }
     }
-    pub(crate) fn read_frame_rgba(&self) -> Option<(Vec<u8>, [u32; 2])> {
-        self.engine.borrow().read_frame_rgba()
-    }
-    pub(crate) fn resident_bytes(&self) -> u64 {
-        self.engine.borrow().resident_bytes()
-    }
-    pub(crate) fn resident_keys(&self) -> Vec<DataKey> {
-        self.engine.borrow().resident_keys()
-    }
-    pub(crate) fn screenshot_rgba(&self, w: u32, h: u32, t: Duration) -> Result<Vec<u8>, String> {
-        self.screenshot_rgba_with(w, h, true, t)
-    }
-    pub(crate) fn screenshot_rgba_with(
-        &self,
-        w: u32,
-        h: u32,
-        overlays: bool,
-        t: Duration,
-    ) -> Result<Vec<u8>, String> {
-        let s = self.state();
-        self.engine.borrow_mut().screenshot_rgba_with(&s, w, h, overlays, t)
-    }
-    pub(crate) fn shutdown(&self) {
-        self.engine.borrow().shutdown();
+
+    /// The last ticked frame.
+    pub(crate) fn frame(&self) -> Image {
+        let (rgba, [w, h]) = self.engine.read_frame_rgba().unwrap();
+        Image { w, h, rgba }
     }
 }
 
-pub(crate) fn engine(store: Arc<Counting>, gpu: Option<GpuContext>, opts: Opts) -> Session {
-    let options = EngineOptions {
-        budgets: Budgets { decode_threads: opts.threads },
-        ring_bytes: opts.ring_bytes,
-    };
-    let e = Engine::start(store, gpu, options).expect("engine starts");
-    let scene = e.shared_scene();
-    let state = ViewState::initial(&scene);
-    Session {
-        engine: RefCell::new(e),
-        state: RefCell::new((state, Playback::default())),
-        scene,
-        viewport: opts.viewport,
+/// Crops of lateral extents `c` offered on every level of every grid and the surface.
+pub(crate) fn uniform_chunks(scene: &SceneInfo, c: [usize; 2]) -> svs::plan::Chunks {
+    let mut m = HashMap::new();
+    for (n, g) in scene.grids.iter().enumerate() {
+        for l in 0..g.levels.len() as u8 {
+            m.insert((n as u8, l, false), c);
+            m.insert((0, l, true), c);
+        }
     }
-}
-
-pub(crate) fn edit<R>(e: &Session, f: impl FnOnce(&SceneInfo, &mut ViewState) -> R) -> R {
-    edit_playback(e, |sc, s, _| f(sc, s))
-}
-
-/// [`edit`] with the playback too (then clamped, as the GUI does).
-pub(crate) fn edit_playback<R>(
-    e: &Session,
-    f: impl FnOnce(&SceneInfo, &mut ViewState, &mut Playback) -> R,
-) -> R {
-    let (s, p) = &mut *e.state.borrow_mut();
-    let r = f(&e.scene, s, p);
-    s.clamp(&e.scene);
-    p.clamp();
-    r
-}
-
-/// Ticks (at real time) until `done` or 20 s.
-pub(crate) fn tick_until(e: &Session, mut done: impl FnMut(&Session) -> bool) {
-    let t0 = Instant::now();
-    while !done(e) {
-        assert!(t0.elapsed() < Duration::from_secs(20), "timed out; stats {:?}", e.stats());
-        e.tick(Instant::now());
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-/// Ticks until the current state is presented complete (and not playing).
-pub(crate) fn tick_until_ready(e: &Session) {
-    // The status is published by a tick: tick once so it is not that of an earlier state.
-    e.tick(Instant::now());
-    tick_until(e, |e| e.stats().ready);
+    svs::plan::Chunks::from_map(m)
 }
 
 // State fixtures.
@@ -905,8 +724,6 @@ pub(crate) fn scene() -> SceneInfo {
         vmax.insert(*k, 0.1);
     }
     with_grid0(SceneInfo {
-        store_path: "/tmp/test.svs.h5".into(),
-        format_version: 1,
         grid: NodeGrid::isotropic(h, [0.0, 0.0, 0.0], shape),
         georef: Sw4Georef {
             azimuth_deg: 30.0,
@@ -924,28 +741,22 @@ pub(crate) fn scene() -> SceneInfo {
         volume_finest_level: 0,
         frame_times_s: (0..NT).map(|n| DT * (n as f64 + 1.0)).collect(),
         display: DisplayDefaults { vmax: vmax.clone(), surface_vmax: vmax },
-        stats: BTreeMap::new(),
+        luts: single_store().scene().luts.clone(),
+        envelope_window_s: None,
         vs_range_m_s: Some([500.0, 3500.0]),
-        vp_max_m_s: Some(6000.0),
-        f_max_hz: 2.0,
         curvilinear: false,
         topography: None,
         context: None,
-        context_summary: None,
         grids: Vec::new(),
-        rupture: Some(RuptureSummary {
-            segments: vec![SegmentSummary {
-                name: "seg0".into(),
-                n_cells: 200,
-                cell_grid_shape: [10, 20],
-            }],
-            n_cells: 200,
+        rupture: Some(Arc::new(RuptureData {
+            segments: vec![svs_store::RuptureSegment { name: "seg0".into(), ..Default::default() }],
             hypocentre_km: [3.1, 4.3, -2.5],
             hypocentre_segment: "seg0".into(),
             slip_max_m: 1.2,
-            m0_nm: MomentPair { generator: 1e17, sw4: 1.02e17 },
-            moment_rate_span_s: [-4.0, 12.0],
-        }),
+            m0_generator_nm: 1e17,
+            m0_sw4_nm: 1.02e17,
+            ..Default::default()
+        })),
     })
 }
 

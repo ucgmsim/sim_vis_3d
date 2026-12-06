@@ -1,29 +1,18 @@
 //! Relief on the hill of the multi-grid fixture store (`fake_multigrid`):
-//! silhouette height against the model at VE 1 and 3, shared edges without cracks,
+//! silhouette height against the model at VE 1 and 3 (shared edges: `render.rs`),
 //! hill-shading only on slopes.
 
 mod common;
 
 use common::*;
 use glam::DVec3;
-use svs::camera::{Camera, Projection};
+use svs::camera::Camera;
 use svs::render::BACKGROUND_RGB;
 use svs::state::{SliceLayer, ViewState};
 use svs_store::Axis;
 
-fn hill() -> Fixture {
-    Fixture::multigrid()
-}
-
 fn camera(target: DVec3, yaw: f64, pitch: f64, km_per_px: f64, size: [u32; 2], ve: f64) -> Camera {
-    Camera {
-        target_km: target.to_array(),
-        yaw_deg: yaw,
-        pitch_deg: pitch,
-        distance_km: 60.0,
-        projection: Projection::Orthographic { height_km: km_per_px * f64::from(size[1]) },
-        vertical_exaggeration: ve,
-    }
+    Camera { vertical_exaggeration: ve, ..ortho_camera(target, yaw, pitch, km_per_px, size) }
 }
 
 fn is_bg(c: [u8; 3]) -> bool {
@@ -37,7 +26,7 @@ fn relief_top(fx: &Fixture) -> ViewState {
 
 #[test]
 fn silhouette_height_matches_the_model_at_ve_1_and_3() {
-    let fx = hill();
+    let fx = Fixture::multigrid();
     let topo = fx.scene.topography.clone().expect("hill");
     let g = fx.scene.grid;
     let state = relief_top(&fx);
@@ -101,54 +90,8 @@ fn silhouette_height_matches_the_model_at_ve_1_and_3() {
 }
 
 #[test]
-fn top_and_side_faces_share_their_edge_without_cracks() {
-    let fx = hill();
-    let topo = fx.scene.topography.clone().unwrap();
-    let g = fx.scene.grid;
-    let last = g.shape.map(|n| n - 1);
-    let a = g.node_world_km([0, 0, 0]);
-    let b = g.node_world_km(last);
-    let bx = [a.min(b).to_array(), a.max(b).to_array()];
-    // The block's faces as bare relief: the top face (k = 0) and the i = last face (world
-    // Y = max), clipped to the node box.
-    let mut state = bare_state(&fx.scene, &[]);
-    state.display.face_layer = SliceLayer::Relief;
-    state.display.relief_shading = 0.0;
-    let size = [512u32, 400];
-    let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
-    for (yaw, ve) in [(0.0, 1.0), (20.0, 3.0), (-35.0, 3.0)] {
-        // Looking from +Y (the side face's outward normal) and from above.
-        let cam = camera(DVec3::new(centre.x, centre.y, -1.0), yaw, 35.0, 0.03, size, ve);
-        assert_eq!(fx.block_plan(&state, &cam, size).block, Some(bx));
-        let img = fx.render_block(&state, &cam, size, none);
-        img.save(&sample_path(&format!("topo_edge_yaw{yaw}_ve{ve}.png")));
-        let mut checked = 0;
-        // The sheet's corners (1 % at each end) are its silhouette, not the shared edge.
-        for s in 4..=396 {
-            let x = bx[0][0] + (bx[1][0] - bx[0][0]) * f64::from(s) / 400.0;
-            let p = topo.displace_km(DVec3::new(x, bx[1][1], bx[1][2]));
-            let (px, vis) = cam.project(size, p.to_array());
-            if !vis {
-                continue;
-            }
-            let (cx, cy) = ((px[0] + 0.5).floor() as i64, (px[1] + 0.5).floor() as i64);
-            for dy in -1..=1 {
-                let c = img.rgb(cx, cy + dy);
-                assert!(
-                    !is_bg(c),
-                    "yaw {yaw} VE {ve}: background at ({cx}, {}) on the edge",
-                    cy + dy
-                );
-            }
-            checked += 1;
-        }
-        assert!(checked > 300, "{checked}");
-    }
-}
-
-#[test]
 fn shading_changes_pixels_only_on_slopes() {
-    let fx = hill();
+    let fx = Fixture::multigrid();
     let topo = fx.scene.topography.clone().unwrap();
     let g = fx.scene.grid;
     let size = [304u32, 336];
@@ -167,7 +110,7 @@ fn shading_changes_pixels_only_on_slopes() {
             svs_store::Topography::shade_rgb(c.map(|v| f64::from(v) / 255.0), DVec3::Z, light, 1.0);
         f.map(|v| (v * 255.0).round() as i32)
     };
-    let (mut changed, mut steep_unchanged_ok) = (0, 0);
+    let mut changed = 0;
     for y in 0..size[1] as i64 {
         for x in 0..size[0] as i64 {
             let (a, b) = (flat.rgb(x, y), shaded.rgb(x, y));
@@ -193,8 +136,6 @@ fn shading_changes_pixels_only_on_slopes() {
                     slope > 1e-3,
                     "pixel ({x}, {y}) changed on near-flat ground (slope {slope}): {a:?} -> {b:?}, flat lift {e:?}, fi {fi} fj {fj}"
                 );
-            } else if slope > 0.2 {
-                steep_unchanged_ok += 1;
             }
         }
     }
@@ -206,14 +147,13 @@ fn shading_changes_pixels_only_on_slopes() {
     s.display.relief_shading = 1.0;
     let two = fl.render(&s, &map_camera(&fl.scene, 0.025, size), size, none);
     assert_eq!(one.rgba, two.rgba);
-    let _ = steep_unchanged_ok;
 }
 
 /// The relief reads on the wavefield's floor colour (near black) and does not
 /// wash out the top of the LUT; strength 0 draws the unshaded colours exactly.
 #[test]
 fn relief_reads_on_dark_floor_colours() {
-    let fx = hill();
+    let fx = Fixture::multigrid();
     let size = [304u32, 336];
     let cam = map_camera(&fx.scene, 0.025, size);
     // The shading slope scales with VE: exaggerate this store's relief to ~1 km.
@@ -264,7 +204,7 @@ fn relief_reads_on_dark_floor_colours() {
 /// is already coarser, at the nearest point of the displaced domain box.
 #[test]
 fn relief_mesh_step_follows_the_screen() {
-    let fx = hill();
+    let fx = Fixture::multigrid();
     let g = fx.scene.grid;
     let size = [304u32, 336];
     let cell_km = g.h_m[0].min(g.h_m[1]) / 1000.0;

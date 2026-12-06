@@ -4,7 +4,6 @@
 use crate::render::gpu::GpuContext;
 use crate::render::{COLOR_FORMAT, RenderTarget, overlay};
 use crate::state::ViewState;
-use svs_store::Luts;
 use svs_store::SceneInfo;
 
 pub(crate) struct OverlayPass {
@@ -29,16 +28,14 @@ impl OverlayPass {
         gpu: &GpuContext,
         target: &RenderTarget,
         scene: &SceneInfo,
-        luts: &Luts,
         state: &ViewState,
-        extras: &overlay::OverlayExtras,
     ) {
         let [w, h] = target.size;
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
         let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
         let mut out = self.ctx.run_ui(raw, |ui| {
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
-            overlay::paint_with(&painter, rect, scene, luts, state, false, extras);
+            overlay::paint(&painter, rect, scene, state, false);
         });
         let prims = self.ctx.tessellate(out.shapes, 1.0);
         for (id, deltas) in &out.textures_delta.set {

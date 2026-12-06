@@ -1,45 +1,36 @@
 //! [`Hdf5Store`]: the native reader of format-3 `*.svs.h5` stores: every grid under
 //! `/grids/{n}`, a single-grid store being `grid_count == 1`. libhdf5 (hdf5-metno) reads attributes and the small static
-//! datasets (time, LUTs, material, rupture, chunk tables) at open; coded wavefield chunks
+//! datasets (time, LUTs, material, rupture) at open; coded wavefield chunks
 //! never go through libhdf5's filter pipeline: the file is memory-mapped read-only and
 //! [`crate::raw`] reads, zstd-decodes and assembles only the chunks a request intersects,
 //! on rayon.
+//!
+//! The store is trusted to be what the Python writer and its `verify` produce (dtypes,
+//! ranks, filters, codecs, shapes); this reader checks only the format version, the
+//! request ranges, and every byte range it reads from the map against the file.
 //!
 //! Every dataset path comes from `crate::schema::paths` (or is derived from its templates),
 //! every attribute name from `crate::schema::attrs`.
 
 use crate::codec::Codec;
-use crate::raw::{ChunkId, Coded, Counters, IoStats};
-use crate::schema::{attrs, keys, layout, paths};
+use crate::raw::{Coded, Counters, IoStats};
+use crate::schema::{attrs, groups, keys, layout, paths};
 use crate::{
     Axis, DisplayDefaults, DisplayKind, Isochrones, LevelInfo, Lut, LutName, Luts, NodeGrid,
-    RuptureData, RuptureSegment, Sw4Georef,
+    RuptureData, RuptureSegment, SceneInfo, Sw4Georef,
 };
-use crate::{
-    Companding, CostEstimate, Result, SceneStore, StaticField, StoreError, StoreMeta, TexBuf,
-    TexFrame,
-};
-use hdf5::types::{IntSize, TypeDescriptor, VarLenAscii, VarLenUnicode};
-use std::collections::BTreeMap;
+use crate::{Companding, Result, StaticField, StoreError, TexBuf, TexFrame};
+use hdf5::H5Type;
+use hdf5::types::{VarLenAscii, VarLenUnicode};
 use std::path::Path;
-
-/// The parent group of a path template (`/rupture/slip_time_s` → `/rupture`).
-fn parent(template: &str) -> &str {
-    &template[..template.rfind('/').unwrap_or(0)]
-}
-
-/// The group holding one `{segment}` child per rupture segment of a template.
-fn per_segment_group(template: &str) -> &str {
-    let end = template.find("{segment}").unwrap_or(template.len());
-    template[..end].trim_end_matches('/')
-}
+use std::sync::Arc;
 
 fn h5e(ctx: &str) -> impl FnOnce(hdf5::Error) -> StoreError + '_ {
-    move |e| StoreError::Hdf5(format!("{ctx}: {e}"))
+    move |e| StoreError::other(format!("hdf5: {ctx}: {e}"))
 }
 
 fn invalid(msg: impl Into<String>) -> StoreError {
-    StoreError::Invalid(msg.into())
+    StoreError::other(format!("invalid store: {}", msg.into()))
 }
 
 /// Whether every component of `path` exists (H5Lexists needs the parents).
@@ -55,94 +46,57 @@ fn exists(file: &hdf5::File, path: &str) -> bool {
     true
 }
 
-fn attr(loc: &hdf5::Location, owner: &str, name: &str) -> Result<hdf5::Attribute> {
-    loc.attr(name).map_err(|_| invalid(format!("{owner}: missing attribute {name:?}")))
+/// Scalar attribute `name` of `loc`.
+fn a<T: H5Type>(loc: &hdf5::Location, name: &str) -> Result<T> {
+    loc.attr(name).and_then(|a| a.read_scalar::<T>()).map_err(|e| invalid(format!("{name}: {e}")))
 }
 
-fn attr_f64(loc: &hdf5::Location, owner: &str, name: &str) -> Result<f64> {
-    attr(loc, owner, name)?
-        .read_scalar::<f64>()
-        .map_err(|e| invalid(format!("{owner}: attribute {name:?} is not a number: {e}")))
+/// Attribute `name` of `loc`, `None` when absent.
+fn a_opt<T: H5Type>(loc: &hdf5::Location, name: &str) -> Result<Option<T>> {
+    let has = loc.attr_names().is_ok_and(|n| n.iter().any(|x| x == name));
+    if has { a(loc, name).map(Some) } else { Ok(None) }
 }
 
-fn attr_i64(loc: &hdf5::Location, owner: &str, name: &str) -> Result<i64> {
-    attr(loc, owner, name)?
-        .read_scalar::<i64>()
-        .map_err(|e| invalid(format!("{owner}: attribute {name:?} is not an integer: {e}")))
+/// 1-D attribute `name` of `loc` of `N` values.
+fn a_arr<const N: usize>(loc: &hdf5::Location, name: &str) -> Result<[f64; N]> {
+    let v = loc
+        .attr(name)
+        .and_then(|a| a.read_raw::<f64>())
+        .map_err(|e| invalid(format!("{name}: {e}")))?;
+    v.try_into().map_err(|v: Vec<f64>| invalid(format!("{name}: {} values, expected {N}", v.len())))
 }
 
-fn attr_f64s<const N: usize>(loc: &hdf5::Location, owner: &str, name: &str) -> Result<[f64; N]> {
-    let v = attr(loc, owner, name)?
-        .read_raw::<f64>()
-        .map_err(|e| invalid(format!("{owner}: attribute {name:?}: {e}")))?;
-    v.try_into().map_err(|v: Vec<f64>| {
-        invalid(format!("{owner}: attribute {name:?} has {} values, expected {N}", v.len()))
-    })
-}
-
-fn attr_str(loc: &hdf5::Location, owner: &str, name: &str) -> Result<String> {
-    let a = attr(loc, owner, name)?;
-    if let Ok(s) = a.read_scalar::<VarLenUnicode>() {
-        return Ok(s.as_str().to_owned());
-    }
-    a.read_scalar::<VarLenAscii>()
+/// String attribute (h5py writes UTF-8 or ASCII variable-length strings).
+fn a_str(loc: &hdf5::Location, name: &str) -> Result<String> {
+    a::<VarLenUnicode>(loc, name)
         .map(|s| s.as_str().to_owned())
-        .map_err(|e| invalid(format!("{owner}: attribute {name:?} is not a string: {e}")))
+        .or_else(|_| a::<VarLenAscii>(loc, name).map(|s| s.as_str().to_owned()))
 }
 
-fn attr_bool(loc: &hdf5::Location, owner: &str, name: &str) -> Result<bool> {
-    let a = attr(loc, owner, name)?;
-    // h5py writes numpy bools as an HDF5 enum of i8 {FALSE, TRUE}.
-    if let Ok(b) = a.read_scalar::<bool>() {
-        return Ok(b);
-    }
-    a.read_scalar::<i64>()
-        .map(|v| v != 0)
-        .map_err(|e| invalid(format!("{owner}: attribute {name:?} is not a bool: {e}")))
+/// Bool attribute (h5py writes numpy bools as an HDF5 enum of i8 {FALSE, TRUE}).
+fn a_bool(loc: &hdf5::Location, name: &str) -> Result<bool> {
+    a::<bool>(loc, name).or_else(|_| a::<i64>(loc, name).map(|v| v != 0))
 }
 
 fn dataset(file: &hdf5::File, path: &str) -> Result<hdf5::Dataset> {
     file.dataset(path).map_err(|_| invalid(format!("missing dataset {path}")))
 }
 
-fn check_dtype(ds: &hdf5::Dataset, path: &str, want: TypeDescriptor) -> Result<()> {
-    let got = ds.dtype().and_then(|t| t.to_descriptor()).map_err(h5e(path))?;
-    if got != want {
-        return Err(invalid(format!("{path}: dtype {got}, expected {want}")));
-    }
-    Ok(())
+/// A whole dataset, flattened.
+fn read<T: H5Type>(file: &hdf5::File, path: &str) -> Result<Vec<T>> {
+    dataset(file, path)?.read_raw::<T>().map_err(h5e(path))
 }
 
-/// A whole dataset with its shape.
-fn read_all<T: hdf5::H5Type>(file: &hdf5::File, path: &str) -> Result<(Vec<T>, Vec<usize>)> {
-    let ds = dataset(file, path)?;
-    let shape = ds.shape();
-    let v = ds.read_raw::<T>().map_err(h5e(path))?;
-    Ok((v, shape))
-}
-
-/// A whole dataset whose shape must be `(n, M)` (M = 0: 1-D), as rows.
-fn read_rows<T: hdf5::H5Type + Copy + Default, const M: usize>(
+/// A whole `(n, M)` dataset, as rows.
+fn read_rows<T: H5Type + Copy, const M: usize>(
     file: &hdf5::File,
     path: &str,
 ) -> Result<Vec<[T; M]>> {
-    let (v, shape) = read_all::<T>(file, path)?;
-    if shape.len() != 2 || shape[1] != M {
-        return Err(invalid(format!("{path}: shape {shape:?}, expected (n, {M})")));
-    }
-    Ok(v.as_chunks::<M>().0.to_vec())
-}
-
-fn read_1d<T: hdf5::H5Type>(file: &hdf5::File, path: &str) -> Result<Vec<T>> {
-    let (v, shape) = read_all::<T>(file, path)?;
-    if shape.len() != 1 {
-        return Err(invalid(format!("{path}: shape {shape:?}, expected 1-D")));
-    }
-    Ok(v)
+    Ok(read::<T>(file, path)?.as_chunks::<M>().0.to_vec())
 }
 
 thread_local! {
-    /// Time spent loading and checking chunk tables in the current `open`.
+    /// Time spent locating chunk tables in the current `open`.
     static TABLE_TIME: std::cell::Cell<std::time::Duration> =
         const { std::cell::Cell::new(std::time::Duration::ZERO) };
 }
@@ -152,7 +106,7 @@ thread_local! {
 pub struct OpenTimings {
     /// libhdf5 open, attributes, small datasets (everything not listed below).
     pub hdf5_ms: f64,
-    /// Chunk tables: reading and bounds-checking.
+    /// Chunk tables: locating and bounds-checking.
     pub chunk_tables_ms: f64,
     /// Rupture datasets.
     pub rupture_ms: f64,
@@ -160,123 +114,66 @@ pub struct OpenTimings {
     pub topography_ms: f64,
     /// `/context`.
     pub context_ms: f64,
-    /// Memory map and decode-cost calibration (one coarsest-level decode).
-    pub calibrate_ms: f64,
     /// The whole open.
     pub total_ms: f64,
 }
 
-/// Opens a coded dataset and its chunk table, checking dtype, rank, chunking, filter,
-/// codec, code step and companding, and every table row against the file length.
-fn load_coded(
-    file: &hdf5::File,
-    path: &str,
-    timed: bool,
-    nt: usize,
-    file_len: u64,
-) -> Result<Coded> {
+/// Opens a coded dataset (`nt` frames if timed, else `None`) and locates its chunk table,
+/// which must be a contiguous little-endian dataset inside the file (`file_len` bytes):
+/// its rows are read from the map.
+fn load_coded(file: &hdf5::File, path: &str, nt: Option<usize>, file_len: u64) -> Result<Coded> {
+    let at = |e: StoreError| invalid(format!("{path}: {e}"));
     let ds = dataset(file, path)?;
-    check_dtype(&ds, path, TypeDescriptor::Unsigned(IntSize::U1))?;
-    let shape = ds.shape();
     let chunk = ds.chunk().ok_or_else(|| invalid(format!("{path}: not chunked")))?;
-    let t = usize::from(timed);
-    if !(shape.len() == t + 2 || shape.len() == t + 3) || chunk.len() != shape.len() {
-        return Err(invalid(format!("{path}: shape {shape:?} / chunks {chunk:?} of wrong rank")));
-    }
-    if timed && (shape[0] != nt || chunk[0] != 1) {
-        return Err(invalid(format!(
-            "{path}: shape {shape:?} / chunks {chunk:?}, expected {nt} frames in chunks of 1"
-        )));
-    }
-    let mut s = [1usize; 3];
-    let mut c = [1usize; 3];
-    for (a, (&n, &k)) in shape[t..].iter().zip(&chunk[t..]).enumerate() {
-        s[a] = n;
-        c[a] = k;
-    }
-    if s.contains(&0) || c.contains(&0) {
-        return Err(invalid(format!("{path}: empty shape {shape:?} or chunks {chunk:?}")));
-    }
-    let filters: Vec<i32> = ds.filters().iter().map(|f| f.id()).collect();
-    if filters.len() != 1 || filters[0] != layout::ZSTD_FILTER_ID {
-        return Err(invalid(format!(
-            "{path}: filter pipeline {filters:?}, expected the single zstd filter {}",
-            layout::ZSTD_FILTER_ID
-        )));
-    }
-    let codec = Codec::parse(&attr_str(&ds, path, attrs::CODEC)?)
-        .map_err(|e| invalid(format!("{path}: {e}")))?;
-    if codec.needs_k() && shape.len() == t + 2 {
-        return Err(invalid(format!("{path}: codec {codec:?} on a 2-D dataset")));
-    }
-    let step = attr_i64(&ds, path, attrs::CODE_STEP)?;
-    let code_table = crate::codec::code_table(step).map_err(|e| invalid(format!("{path}: {e}")))?;
-    let comp = attr_str(&ds, path, attrs::COMPANDING)?;
-    if comp != layout::COMPANDING_KIND {
-        return Err(invalid(format!("{path}: companding {comp:?}, expected log")));
-    }
-    let decades = attr_f64(&ds, path, attrs::DECADES)?;
-    let bits = u32::try_from(attr_i64(&ds, path, attrs::BITS)?)
-        .map_err(|_| invalid(format!("{path}: bad bits")))?;
+    let t = usize::from(nt.is_some());
+    let pad = |v: &[usize]| std::array::from_fn(|a| v.get(t + a).copied().unwrap_or(1));
+    let (shape, chunk): ([usize; 3], [usize; 3]) = (pad(&ds.shape()), pad(&chunk));
+    let codec = Codec::parse(&a_str(&ds, attrs::CODEC)?).map_err(at)?;
+    let code_table = crate::codec::code_table(a(&ds, attrs::CODE_STEP)?).map_err(at)?;
     let companding = Companding::new(
-        attr_f64(&ds, path, attrs::VREF)?,
-        attr_f64(&ds, path, attrs::VCLIP)?,
-        decades,
-        bits,
+        a(&ds, attrs::VREF)?,
+        a(&ds, attrs::VCLIP)?,
+        a(&ds, attrs::DECADES)?,
+        crate::companding::DEFAULT_COMPANDING_BITS,
     )
-    .map_err(|e| invalid(format!("{path}: companding: {e}")))?;
-    if bits != 8 {
-        return Err(invalid(format!("{path}: {bits}-bit codes; the store holds u1")));
-    }
+    .map_err(at)?;
 
     let table_t0 = std::time::Instant::now();
+    let grid: [usize; 3] = std::array::from_fn(|a| shape[a].div_ceil(chunk[a]));
+    let frames = nt.unwrap_or(1);
+    let bytes = (frames * grid.iter().product::<usize>() * 16) as u64;
     let tpath = format!("{}{path}", layout::CHUNK_TABLE_PREFIX);
-    let tds = file
-        .dataset(&tpath)
-        .map_err(|_| invalid(format!("{path}: missing chunk table {tpath}")))?;
-    check_dtype(&tds, &tpath, TypeDescriptor::Unsigned(IntSize::U8))?;
-    let grid: [usize; 3] = std::array::from_fn(|a| s[a].div_ceil(c[a]));
-    let frames = if timed { nt } else { 1 };
-    let cpf: usize = grid.iter().product();
-    if tds.shape() != [frames, cpf, 2] {
-        return Err(invalid(format!(
-            "{tpath}: shape {:?}, expected [{frames}, {cpf}, 2]",
-            tds.shape()
-        )));
-    }
-    // A contiguous little-endian table inside the file is read from the map on use.
-    let bytes = (frames * cpf * 16) as u64;
-    let mapped = tds.offset().filter(|&o| {
-        !tds.is_chunked()
-            && cfg!(target_endian = "little")
-            && tds.dtype().is_ok_and(|t| t.byte_order() == hdf5::datatype::ByteOrder::LittleEndian)
-            && tds.storage_size() == bytes
-            && o.checked_add(bytes).is_some_and(|e| e <= file_len)
-    });
-    let table = match mapped {
-        Some(offset) => crate::raw::Table::Mapped { offset: offset as usize },
-        None => crate::raw::Table::Owned(tds.read_raw::<u64>().map_err(h5e(&tpath))?),
-    };
-    let coded = Coded {
+    let tds = dataset(file, &tpath)?;
+    let little = cfg!(target_endian = "little")
+        && tds.dtype().is_ok_and(|t| t.byte_order() == hdf5::datatype::ByteOrder::LittleEndian);
+    let table_offset = tds
+        .offset()
+        .filter(|&o| {
+            little
+                && !tds.is_chunked()
+                && tds.storage_size() == bytes
+                && o.checked_add(bytes).is_some_and(|e| e <= file_len)
+        })
+        .ok_or_else(|| {
+            invalid(format!(
+                "{tpath}: not a contiguous little-endian table of {bytes} bytes in the file"
+            ))
+        })?;
+    TABLE_TIME.with(|t| t.set(t.get() + table_t0.elapsed()));
+    Ok(Coded {
         path: path.to_owned(),
-        nt: frames,
-        shape: s,
-        chunk: c,
+        shape,
+        chunk,
         grid,
         codec,
         code_table,
         companding,
-        table,
-    };
-    coded.validate_table(file_len)?;
-    TABLE_TIME.with(|t| t.set(t.get() + table_t0.elapsed()));
-    Ok(coded)
+        table_offset: table_offset as usize,
+    })
 }
 
 /// One grid's coded datasets, `/grids/{n}/…`.
 struct GridData {
-    /// `n` of `/grids/{n}`.
-    group: u32,
     info: crate::GridInfo,
     /// `vol{L}/mag`, level order; `None` below `volume_finest_level` except a slab's
     /// level 0 (k extent `level0_nk`).
@@ -285,221 +182,132 @@ struct GridData {
     peak: Coded,
     /// `peak/mag_level0` of a slab.
     peak0: Option<Coded>,
-    costs: Vec<CostEstimate>,
 }
 
-impl GridData {
-    fn volume_path(&self, level: u32) -> String {
-        paths::grids_volume(self.group, level)
-    }
-
-    fn vs_code_path(&self, level: u32) -> String {
-        paths::grids_material_vs_code(self.group, level)
-    }
-
-    fn finest(&self) -> u8 {
-        self.info.volume_finest_level
-    }
-}
-
-/// Whether `loc` has attribute `name`.
-fn has_attr(loc: &hdf5::Location, name: &str) -> bool {
-    loc.attr_names().map(|n| n.iter().any(|a| a == name)).unwrap_or(false)
-}
-
-/// The attributes of a `/grids/{n}` group [`load_grid`] needs.
-struct GridSpec {
-    group: u32,
-    grid: NodeGrid,
-    n_levels: u32,
-    finest: u32,
-    level0_nk: usize,
-    curvilinear: bool,
-    depth_top_bottom: [f64; 2],
-    /// (fi, fj) per level from the surface pyramid (grid 0 only).
-    surface_ij: Option<Vec<[u32; 2]>>,
-}
-
-/// Loads one grid's coded datasets and describes it.
-fn load_grid(file: &hdf5::File, spec: GridSpec, nt: usize, file_len: u64) -> Result<GridData> {
-    let GridSpec { group, grid, n_levels, finest, level0_nk, curvilinear, .. } = spec;
-    let mut gd = GridData {
-        group,
-        info: crate::GridInfo::new(grid, Vec::new(), finest as u8, level0_nk, None, false),
-        vol: Vec::new(),
-        // Placeholder replaced below (Coded has no Default).
-        peak: load_coded(file, &paths::grids_peak(group), false, 1, file_len)?,
-        peak0: None,
-        costs: Vec::new(),
-    };
+/// Loads grid `n` (`/grids/{n}`): its attributes and coded datasets. `surface_ij`: grid 0's
+/// (fi, fj) per level, from the surface pyramid.
+fn load_grid(
+    file: &hdf5::File,
+    n: u32,
+    nt: usize,
+    file_len: u64,
+    surface_ij: Option<&[[u32; 2]]>,
+) -> Result<GridData> {
+    let gpath = groups::grid(n);
+    let g = file.group(&gpath).map_err(|_| invalid(format!("missing {gpath}")))?;
+    let h = a::<f64>(&g, attrs::H_M)?;
+    let shape = a_arr::<3>(&g, attrs::SHAPE)?.map(|v| v as usize);
+    let grid = NodeGrid::isotropic(h, a_arr::<3>(&g, attrs::ORIGIN_M)?, shape);
+    let n_levels = a::<i64>(&g, attrs::LEVELS)? as u32;
+    let finest = a::<i64>(&g, attrs::VOLUME_FINEST_LEVEL)? as u32;
+    let level0_nk = a_opt::<i64>(&g, attrs::LEVEL0_NK)?.map_or(0, |v| v.max(0) as usize);
+    let curvilinear = a_bool(&g, attrs::CURVILINEAR)?;
     let factors_of = |path: &str| -> Result<[u32; 3]> {
-        let ds = dataset(file, path)?;
-        let f = attr_f64s::<3>(&ds, path, attrs::FACTORS)?;
-        if f.iter().any(|&x| !(x >= 1.0 && x.fract() == 0.0)) {
-            return Err(invalid(format!("{path}: bad factors {f:?}")));
-        }
-        Ok(f.map(|x| x as u32))
+        Ok(a_arr::<3>(&*dataset(file, path)?, attrs::FACTORS)?.map(|x| x as u32))
     };
     // Below the finest volume level an axis halves at every level until it stops:
     // f_L = min(2^L, f_N) (fi, fj from the surface pyramid for grid 0).
-    let f_finest = factors_of(&gd.volume_path(finest))?;
-    let mut levels = Vec::new();
+    let f_finest = factors_of(&paths::grids_volume(n, finest))?;
+    let (mut levels, mut vol) = (Vec::new(), Vec::new());
     for l in 0..n_levels {
-        let vpath = gd.volume_path(l);
+        let vpath = paths::grids_volume(n, l);
         let slab = l == 0 && level0_nk > 0 && exists(file, &vpath);
-        let (v, f) = if l >= finest || slab {
-            (Some(load_coded(file, &vpath, true, nt, file_len)?), factors_of(&vpath)?)
+        let f = if l >= finest || slab {
+            vol.push(Some(load_coded(file, &vpath, Some(nt), file_len)?));
+            factors_of(&vpath)?
         } else {
-            let fk = (1u32 << l).min(f_finest[2]);
-            let [fi, fj] = match &spec.surface_ij {
-                Some(s) => s[l as usize],
-                None => [(1u32 << l).min(f_finest[0]), (1u32 << l).min(f_finest[1])],
-            };
-            (None, [fi, fj, fk])
+            vol.push(None);
+            let halve = |f: u32| (1u32 << l).min(f);
+            match surface_ij {
+                Some(s) => [s[l as usize][0], s[l as usize][1], halve(f_finest[2])],
+                None => f_finest.map(halve),
+            }
         };
-        let info = LevelInfo::of(&grid, l as u8, f);
-        // /vol0 of a `small` store or a slab stops above the slab depth (nkv_0 <= nk_0).
-        if let Some(v) = &v
-            && (v.shape[0] != info.shape[0]
-                || v.shape[1] != info.shape[1]
-                || v.shape[2] > info.shape[2])
-        {
-            return Err(invalid(format!(
-                "{vpath}: shape {:?} does not match the level's {:?}",
-                v.shape, info.shape
-            )));
-        }
-        levels.push(info);
-        gd.vol.push(v);
+        levels.push(LevelInfo::of(&grid, l as u8, f));
     }
-    let peak_shape = levels[finest as usize].shape;
-    if gd.peak.shape != peak_shape {
-        return Err(invalid(format!("peak shape {:?} != {:?}", gd.peak.shape, peak_shape)));
-    }
-    let nkv0 = gd.vol[0].as_ref().map_or(0, |v| v.shape[2]);
-    if finest > 0 && nkv0 > 0 {
-        let p0 = paths::grids_peak_level0(group);
-        gd.peak0 = Some(load_coded(file, &p0, false, 1, file_len)?);
-    }
-    let nk = grid.shape[2];
-    let layer_depth = if curvilinear {
-        Some(read_1d::<f32>(file, &paths::grids_layer_depth_m(group))?)
+    // /vol0 of a `small` store or a slab stops above the slab depth (nkv_0 <= nk_0).
+    let nkv0 = vol[0].as_ref().map_or(0, |v: &Coded| v.shape[2]);
+    let peak0 = if finest > 0 && nkv0 > 0 {
+        Some(load_coded(file, &paths::grids_peak_level0(n), None, file_len)?)
     } else {
         None
     };
-    if let Some(d) = &layer_depth
-        && d.len() != nk
-    {
-        return Err(invalid(format!("grid {group}: {} layer depths for nk = {nk}", d.len())));
-    }
-    let mut info = crate::GridInfo::new(
-        grid,
-        levels,
-        finest as u8,
-        nkv0,
-        layer_depth.map(|d| d.into_iter().map(f64::from).collect()),
-        curvilinear,
-    );
-    info.n = group as u8;
-    if curvilinear && group > 0 {
-        info.layer_weight = Some(read_1d::<f32>(file, &paths::grids_layer_weight(group))?);
+    let layer_depth = if curvilinear {
+        Some(
+            read::<f32>(file, &paths::grids_layer_depth_m(n))?.into_iter().map(f64::from).collect(),
+        )
+    } else {
+        // A Cartesian grid's layer depths are `z0 + k h`.
+        a_opt::<f64>(&g, attrs::Z_FIRST_M)?
+            .map(|z0| (0..shape[2]).map(|k| z0 + k as f64 * h).collect())
+    };
+    let mut info = crate::GridInfo::new(grid, levels, finest as u8, nkv0, layer_depth, curvilinear);
+    info.n = n as u8;
+    [info.depth_top_m, info.depth_bottom_m] =
+        [a(&g, attrs::DEPTH_TOP_M)?, a(&g, attrs::DEPTH_BOTTOM_M)?];
+    if curvilinear && n > 0 {
+        info.layer_weight = Some(read::<f32>(file, &paths::grids_layer_weight(n))?);
         // The grid's own e (its first stored layer's elevation), against which its w
         // was fitted.
-        let e = paths::grids_surface_elevation_m(group);
-        let (values, shape) = read_all::<f32>(file, &e)?;
-        if shape != [grid.shape[0], grid.shape[1]] {
-            return Err(invalid(format!("{e}: shape {shape:?}, expected the grid's (ni, nj)")));
-        }
-        info.surface_elevation_m = Some(values);
+        info.surface_elevation_m = Some(read::<f32>(file, &paths::grids_surface_elevation_m(n))?);
     }
-    [info.depth_top_m, info.depth_bottom_m] = spec.depth_top_bottom;
-    gd.info = info;
-    Ok(gd)
+    let peak = load_coded(file, &paths::grids_peak(n), None, file_len)?;
+    Ok(GridData { info, vol, peak, peak0 })
 }
 
 /// An open scene store.
 pub struct Hdf5Store {
-    meta: StoreMeta,
+    /// What the viewer knows about the store, built at open.
+    scene: Arc<SceneInfo>,
     file: hdf5::File,
     map: memmap2::Mmap,
-    /// Every grid's volume, peak and costs, top first.
+    /// Every grid's volume and peak, top first.
     grids: Vec<GridData>,
     /// `/surface{L}/mag`, level order.
     surface: Vec<Coded>,
-    /// `/peak/surface_mag`.
-    surface_peak: Coded,
-    rupture: Option<RuptureData>,
-    /// The relief (curvilinear stores with `/grid` datasets).
-    topography: Option<std::sync::Arc<crate::Topography>>,
-    /// The `/context` group.
-    context: Option<std::sync::Arc<crate::Context>>,
     counters: Counters,
     /// Phases of the open.
     open_timings: OpenTimings,
 }
 
 /// `/grid/surface_elevation_m` `(ni, nj)`, `/grid/layer_depth_m` `(nk,)` and
-/// `/grid/layer_weight` `(nk,)` of a curvilinear store, as a [`Topography`] (elevation
-/// pyramid built here, at open). `None` for flat stores.
+/// `/grid/layer_weight` `(nk,)` of a curvilinear top grid `grid`, as a [`Topography`]
+/// (elevation pyramid built here, at open).
 ///
 /// [`Topography`]: crate::Topography
-fn read_topography(
-    file: &hdf5::File,
-    meta: &StoreMeta,
-    map: &[u8],
-) -> Result<Option<std::sync::Arc<crate::Topography>>> {
-    let (elevation_path, depth_path, weight_path) = (
-        paths::grid_surface_elevation_m(),
-        paths::grid_layer_depth_m(),
-        paths::grid_layer_weight(),
-    );
-    let (elevation_p, depth_p, weight_p) =
-        (elevation_path.as_str(), depth_path.as_str(), weight_path.as_str());
-    if !meta.curvilinear {
-        return Ok(None);
-    }
-    let (elevation, shape) = read_f32_parallel(file, elevation_p, map)?;
-    let [ni, nj, _] = meta.grid.shape;
-    if shape != [ni, nj] {
-        return Err(invalid(format!("{elevation_p}: shape {shape:?}, expected [{ni}, {nj}]")));
-    }
-    let depth = read_1d::<f32>(file, depth_p)?;
-    let weight = read_1d::<f32>(file, weight_p)?;
-    crate::Topography::new(meta.grid, elevation, depth, weight)
-        .map(|t| Some(std::sync::Arc::new(t)))
-        .map_err(invalid)
+fn read_topography(file: &hdf5::File, grid: NodeGrid, map: &[u8]) -> Result<crate::Topography> {
+    let elevation = read_f32_parallel(file, paths::GRID_SURFACE_ELEVATION_M, map)?;
+    let depth = read::<f32>(file, paths::GRID_LAYER_DEPTH_M)?;
+    let weight = read::<f32>(file, paths::GRID_LAYER_WEIGHT)?;
+    crate::Topography::new(grid, elevation, depth, weight).map_err(invalid)
 }
 
-/// The `/context` group (`sim_vis_3d.store.format` `CONTEXT*`): places and the
-/// line kinds present; `None` when the group is absent. Malformed offsets, names or
-/// lengths are [`StoreError::Context`].
-fn read_context(file: &hdf5::File) -> Result<Option<std::sync::Arc<crate::Context>>> {
+/// The `/context` group (`sim_vis_3d.store.format` `CONTEXT*`): places and the line kinds
+/// present; `None` when the group is absent.
+fn read_context(file: &hdf5::File) -> Result<Option<crate::Context>> {
     use crate::context::{self as cx, LineKind};
-    // The group paths are the parents of the schema's place dataset paths.
-    let xy_path = paths::place_xy_km();
-    let places_group = xy_path.rsplit_once('/').map_or("", |p| p.0);
-    let group_path = places_group.rsplit_once('/').map_or("", |p| p.0);
-    if group_path.is_empty() || !exists(file, group_path) {
+    let group_path = groups::CONTEXT;
+    if !exists(file, group_path) {
         return Ok(None);
     }
     let group = file.group(group_path).map_err(h5e(group_path))?;
     let mut ctx = crate::Context {
-        sources_json: attr_str(&group, group_path, attrs::CONTEXT_SOURCES)?,
-        attribution: attr_str(&group, group_path, attrs::CONTEXT_ATTRIBUTION)?,
+        sources_json: a_str(&group, attrs::CONTEXT_SOURCES)?,
+        attribution: a_str(&group, attrs::CONTEXT_ATTRIBUTION)?,
         ..Default::default()
     };
-    let names = |offsets: String, utf8: String, n: usize| -> Result<Vec<String>> {
-        let (o, u) = (read_1d::<u32>(file, &offsets)?, read_1d::<u8>(file, &utf8)?);
-        Ok(cx::split_names(&offsets, &o, &u, n)?)
+    let names = |offsets: &str, utf8: &str, n: usize| -> Result<Vec<String>> {
+        let (o, u) = (read::<u32>(file, offsets)?, read::<u8>(file, utf8)?);
+        cx::split_names(offsets, &o, &u, n)
     };
-    let xy = read_rows::<f32, 2>(file, &xy_path)?;
-    let place_names = names(paths::place_name_offsets(), paths::place_name_utf8(), xy.len())?;
+    let xy = read_rows::<f32, 2>(file, paths::PLACE_XY_KM)?;
+    let place_names = names(paths::PLACE_NAME_OFFSETS, paths::PLACE_NAME_UTF8, xy.len())?;
     ctx.places = cx::places_from(
         &xy,
-        &read_1d::<f32>(file, &paths::place_elevation_m())?,
-        &read_1d::<u8>(file, &paths::place_kind())?,
-        &read_1d::<u32>(file, &paths::place_rank())?,
-        &read_1d::<u8>(file, &paths::place_source())?,
+        &read::<f32>(file, paths::PLACE_ELEVATION_M)?,
+        &read::<u8>(file, paths::PLACE_KIND)?,
+        &read::<u32>(file, paths::PLACE_RANK)?,
+        &read::<u8>(file, paths::PLACE_SOURCE)?,
         place_names,
     )?;
     for kind in LineKind::ALL {
@@ -509,182 +317,86 @@ fn read_context(file: &hdf5::File) -> Result<Option<std::sync::Arc<crate::Contex
             continue;
         }
         let vertices = read_rows::<f32, 2>(file, &vertices_path)?;
-        let offsets = read_1d::<u32>(file, &paths::line_offsets(k))?;
+        let offsets = read::<u32>(file, &paths::line_offsets(k))?;
         let nf = offsets.len().saturating_sub(1);
-        let closed = read_1d::<u8>(file, &paths::line_closed(k))?;
-        let source = read_1d::<u8>(file, &paths::line_source(k))?;
-        let line_names = names(paths::line_name_offsets(k), paths::line_name_utf8(k), nf)?;
-        let base = vertices_path.rsplit_once('/').map_or("", |p| p.0);
+        let closed = read::<u8>(file, &paths::line_closed(k))?;
+        let source = read::<u8>(file, &paths::line_source(k))?;
+        let line_names = names(&paths::line_name_offsets(k), &paths::line_name_utf8(k), nf)?;
+        let base = format!("{}/{k}", groups::CONTEXT_LINES);
         ctx.lines[kind.index()] =
-            cx::lines_from(base, &vertices, &offsets, &closed, &source, line_names)?;
+            cx::lines_from(&base, &vertices, &offsets, &closed, &source, line_names)?;
     }
-    Ok(Some(std::sync::Arc::new(ctx)))
+    Ok(Some(ctx))
 }
 
 impl Hdf5Store {
-    /// Opens a store: checks `format_version` against `crate::schema::FORMAT_VERSIONS`, reads
-    /// the metadata, LUTs, material attributes and rupture, loads and bounds-checks every
-    /// coded dataset's chunk table, memory-maps the file and calibrates the decode cost.
+    /// Opens a store: checks `format_version` against `crate::schema::FORMAT_VERSIONS`,
+    /// reads the metadata, LUTs, material attributes, rupture, relief and context, locates
+    /// every coded dataset's chunk table, and memory-maps the file. The grids' own
+    /// attributes (`/grids/{n}`) describe them; the root's copies of grid 0's are not read.
     pub fn open(path: &Path) -> Result<Self> {
         let open_t0 = std::time::Instant::now();
         TABLE_TIME.with(|t| t.set(std::time::Duration::ZERO));
         let shown = path.display().to_string();
-        let io = |source| StoreError::Io { path: shown.clone(), source };
-        let file_len = std::fs::metadata(path).map_err(io)?.len();
+        let io = |e: std::io::Error| StoreError::other(format!("{shown}: {e}"));
+        let raw = std::fs::File::open(path).map_err(io)?;
+        // SAFETY: the map is read-only and private to this process; the store is immutable
+        // once written (prepare writes to a temporary name and renames). A concurrent
+        // truncation by another process would fault; that is outside the contract.
+        let map = unsafe { memmap2::Mmap::map(&raw) }.map_err(io)?;
+        let file_len = map.len() as u64;
         let file = hdf5::File::open(path).map_err(h5e(&shown))?;
-        let owner = shown.as_str();
 
-        let found = attr_i64(&file, owner, attrs::FORMAT_VERSION)?;
+        let found = a::<i64>(&file, attrs::FORMAT_VERSION)?;
         let accepted = crate::schema::FORMAT_VERSIONS;
-        let found = u32::try_from(found).unwrap_or(u32::MAX);
-        if !accepted.contains(&found) {
-            return Err(StoreError::UnsupportedVersion { found, accepted });
-        }
-
-        let h_m = attr_f64(&file, owner, attrs::H_M)?;
-        let origin_m = attr_f64s::<3>(&file, owner, attrs::ORIGIN_M)?;
-        let shape_f = attr_f64s::<3>(&file, owner, attrs::SHAPE)?;
-        let bad_h = h_m.is_nan() || h_m <= 0.0;
-        if shape_f.iter().any(|&n| !(n >= 1.0 && n.fract() == 0.0)) || bad_h {
-            return Err(invalid(format!("{owner}: bad shape {shape_f:?} or h_m {h_m}")));
-        }
-        let grid = NodeGrid::isotropic(h_m, origin_m, shape_f.map(|n| n as usize));
-        let georef = Sw4Georef {
-            azimuth_deg: attr_f64(&file, owner, attrs::AZIMUTH_DEG)?,
-            lon_lat_origin: attr_f64s::<2>(&file, owner, attrs::LON_LAT_ORIGIN)?,
-            projection: attr_str(&file, owner, attrs::PROJECTION)?,
-        };
-        let frame_times_s = read_1d::<f64>(&file, &paths::time_frame_s())?;
-        let nt = frame_times_s.len();
-        if nt == 0 {
-            return Err(invalid(format!("{owner}: no frames")));
-        }
-        let n_levels = attr_i64(&file, owner, attrs::LEVELS)?;
-        if !(1..=32).contains(&n_levels) {
-            return Err(invalid(format!("{owner}: levels = {n_levels}")));
-        }
-
-        // the volume (and its peak and Vs) may start at a coarser level than the
-        // surface pyramid, which always starts at level 0.
-        let finest = attr_i64(&file, owner, attrs::VOLUME_FINEST_LEVEL)?;
-        if !(0..n_levels).contains(&finest) {
-            return Err(invalid(format!(
-                "{owner}: volume_finest_level = {finest} (levels = {n_levels})"
+        if !u32::try_from(found).is_ok_and(|f| accepted.contains(&f)) {
+            return Err(StoreError::other(format!(
+                "unsupported store format_version {found} (this reader accepts {accepted:?})"
             )));
         }
-        let finest = finest as u32;
-        let mut surface = Vec::new();
-        let mut surface_ij = Vec::new();
-        for l in 0..n_levels as u32 {
+
+        let georef = Sw4Georef {
+            azimuth_deg: a(&file, attrs::AZIMUTH_DEG)?,
+            lon_lat_origin: a_arr::<2>(&file, attrs::LON_LAT_ORIGIN)?,
+            projection: a_str(&file, attrs::PROJECTION)?,
+        };
+        let frame_times_s = read::<f64>(&file, paths::TIME_FRAME_S)?;
+        let nt = frame_times_s.len();
+
+        // The surface pyramid (grid 0's levels, from level 0; its (fi, fj) are grid 0's).
+        let g0 = file.group(&groups::grid(0)).map_err(h5e("grid 0"))?;
+        let (mut surface, mut surface_ij) = (Vec::new(), Vec::new());
+        for l in 0..a::<i64>(&g0, attrs::LEVELS)? as u32 {
             let spath = paths::surface(l);
-            let s = load_coded(&file, &spath, true, nt, file_len)?;
-            let ds = dataset(&file, &spath)?;
-            let f = attr_f64s::<3>(&ds, &spath, attrs::FACTORS)?;
-            let [fi, fj] = [f[0] as u32, f[1] as u32];
-            let shape = [grid.shape[0].div_ceil(fi as usize), grid.shape[1].div_ceil(fj as usize)];
-            if s.shape != [shape[0], shape[1], 1] {
-                return Err(invalid(format!("{spath}: shape {:?} for level {l}", s.shape)));
-            }
-            surface.push(s);
-            surface_ij.push([fi, fj]);
-        }
-        let surface_peak = load_coded(&file, &paths::surface_peak(), false, 1, file_len)?;
-        if surface_peak.shape != [grid.shape[0], grid.shape[1], 1] {
-            return Err(invalid(format!("surface peak shape {:?}", surface_peak.shape)));
+            surface.push(load_coded(&file, &spath, Some(nt), file_len)?);
+            let f = a_arr::<3>(&*dataset(&file, &spath)?, attrs::FACTORS)?;
+            surface_ij.push([f[0] as u32, f[1] as u32]);
         }
 
-        // Every `/grids/{n}` group; grid 0's description is also the root's.
-        let grid_count = attr_i64(&file, owner, attrs::GRID_COUNT)?;
-        if !(1..=255).contains(&grid_count) {
-            return Err(invalid(format!("{owner}: grid_count = {grid_count}")));
-        }
-        let curvilinear = attr_bool(&file, owner, attrs::CURVILINEAR)?;
         let mut grids = Vec::new();
         let mut k_offset = 0;
-        for n in 0..grid_count as u32 {
-            let gpath =
-                parent(parent(paths::GRIDS_VOLUME.template)).replace("{grid}", &n.to_string());
-            let g = file.group(&gpath).map_err(|_| invalid(format!("missing {gpath}")))?;
-            let o = gpath.as_str();
-            let h = attr_f64(&g, o, attrs::H_M)?;
-            let shape = attr_f64s::<3>(&g, o, attrs::SHAPE)?;
-            if h.is_nan() || h <= 0.0 || shape.iter().any(|&v| !(v >= 1.0 && v.fract() == 0.0)) {
-                return Err(invalid(format!("{o}: bad shape {shape:?} or h_m {h}")));
-            }
-            let ggrid = NodeGrid::isotropic(
-                h,
-                attr_f64s::<3>(&g, o, attrs::ORIGIN_M)?,
-                shape.map(|v| v as usize),
-            );
-            let gl = attr_i64(&g, o, attrs::LEVELS)?;
-            let gf = attr_i64(&g, o, attrs::VOLUME_FINEST_LEVEL)?;
-            if !(1..=32).contains(&gl) || !(0..gl).contains(&gf) {
-                return Err(invalid(format!("{o}: levels {gl}, volume_finest_level {gf}")));
-            }
-            let slab = if has_attr(&g, attrs::LEVEL0_NK) {
-                attr_i64(&g, o, attrs::LEVEL0_NK)?.max(0) as usize
-            } else {
-                0
-            };
-            let spec = GridSpec {
-                group: n,
-                grid: ggrid,
-                n_levels: gl as u32,
-                finest: gf as u32,
-                level0_nk: slab,
-                curvilinear: attr_bool(&g, o, attrs::CURVILINEAR)?,
-                depth_top_bottom: [
-                    attr_f64(&g, o, attrs::DEPTH_TOP_M)?,
-                    attr_f64(&g, o, attrs::DEPTH_BOTTOM_M)?,
-                ],
-                surface_ij: (n == 0).then(|| surface_ij.clone()),
-            };
-            let mut gd = load_grid(&file, spec, nt, file_len)?;
-            if !gd.info.curvilinear && has_attr(&g, attrs::Z_FIRST_M) {
-                let z0 = attr_f64(&g, o, attrs::Z_FIRST_M)?;
-                gd.info.layer_depth_m = (0..ggrid.shape[2]).map(|k| z0 + k as f64 * h).collect();
-            }
+        for n in 0..a::<i64>(&file, attrs::GRID_COUNT)? as u32 {
+            let ij = (n == 0).then_some(&surface_ij[..]);
+            let mut gd = load_grid(&file, n, nt, file_len, ij)?;
             gd.info.k_offset = k_offset;
-            k_offset += ggrid.shape[2];
+            k_offset += gd.info.grid.shape[2];
             grids.push(gd);
         }
-        if grids[0].info.grid.shape != grid.shape
-            || grids[0].info.levels.len() != n_levels as usize
-            || u32::from(grids[0].finest()) != finest
-            || grids[0].info.curvilinear != curvilinear
-        {
-            return Err(invalid(format!("{owner}: grid 0 does not match the root attributes")));
-        }
-        let levels = grids[0].info.levels.clone();
-
-        // /stats: every attribute.
-        let stats_path = parent(paths::FRAME_MAX.template);
-        let stats_group =
-            file.group(stats_path).map_err(|_| invalid(format!("missing {stats_path}")))?;
-        let mut stats = BTreeMap::new();
-        for name in stats_group.attr_names().map_err(h5e(stats_path))? {
-            stats.insert(name.clone(), attr_f64(&stats_group, stats_path, &name)?);
-        }
+        let grid = grids[0].info.grid;
+        let curvilinear = grids[0].info.curvilinear;
 
         // /display: vmax per kind, LUTs.
-        let lut_group = parent(paths::LUT.template);
-        let display_path = parent(lut_group);
+        let display_path = groups::DISPLAY;
         let display_group =
             file.group(display_path).map_err(|_| invalid(format!("missing {display_path}")))?;
         let mut display = DisplayDefaults::default();
         for &kind in DisplayKind::ALL {
-            let v = attr_f64(&display_group, display_path, &keys::display(kind))?;
-            let s = attr_f64(&display_group, display_path, &keys::surface_display(kind))?;
-            display.vmax.insert(kind, v);
-            display.surface_vmax.insert(kind, s);
+            display.vmax.insert(kind, a(&display_group, &keys::display(kind))?);
+            display.surface_vmax.insert(kind, a(&display_group, &keys::surface_display(kind))?);
         }
         let lut = |name: LutName| -> Result<Lut> {
             let p = paths::lut(name);
-            let (v, shape) = read_all::<u8>(&file, &p)?;
-            if shape != [256, 3] {
-                return Err(invalid(format!("{p}: shape {shape:?}")));
-            }
-            Lut::from_flat(&v).map_err(|e| invalid(format!("{p}: {e}")))
+            Lut::from_flat(&read::<u8>(&file, &p)?).map_err(|e| invalid(format!("{p}: {e}")))
         };
         let luts = Luts {
             magnitude: lut(LutName::Magnitude)?,
@@ -693,135 +405,78 @@ impl Hdf5Store {
         };
 
         // Material attributes (optional): the Vs codes'.
-        let code_path = paths::material_vs_surface_code();
-        let (vs_range_m_s, vp_max_m_s) = if exists(&file, &code_path) {
-            let ds = dataset(&file, &code_path)?;
-            let vp_max = attr_f64(&ds, &code_path, attrs::VP_MAX)?;
-            (
-                Some([
-                    attr_f64(&ds, &code_path, attrs::P1)?,
-                    attr_f64(&ds, &code_path, attrs::P99)?,
-                ]),
-                vp_max.is_finite().then_some(vp_max),
-            )
+        let code_path = paths::MATERIAL_VS_SURFACE_CODE;
+        let vs_range_m_s = if exists(&file, code_path) {
+            let ds = dataset(&file, code_path)?;
+            Some([a(&ds, attrs::P1)?, a(&ds, attrs::P99)?])
         } else {
-            (None, None)
+            None
         };
+        // An envelope store's window is its mean stored frame spacing.
+        let envelope = a_str(&file, attrs::TIME_AGGREGATE)? == layout::TIME_AGGREGATE_MAX;
+        let t = &frame_times_s;
+        let dt = if nt >= 2 { (t[nt - 1] - t[0]) / (nt - 1) as f64 } else { 0.0 };
 
-        let meta = StoreMeta {
-            path: shown.clone(),
-            format_version: found,
-            ssi_header_sha256: attr_str(&file, owner, attrs::SSI_HEADER_SHA256)?,
-            grid,
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
+        let t = std::time::Instant::now();
+        let rupture = read_rupture(&file)?.filter(|r| !r.segments.is_empty()).map(Arc::new);
+        let rupture_ms = ms(t);
+        let t = std::time::Instant::now();
+        let topography = if curvilinear { Some(read_topography(&file, grid, &map)?) } else { None };
+        let topography_ms = ms(t);
+        let t = std::time::Instant::now();
+        let context = read_context(&file)?.map(Arc::new);
+        let context_ms = ms(t);
+
+        // A multi-grid store is drawn in the stacked scene space (crate::stack): the
+        // scene grid spans every grid's layers and the relief maps scene layers to depth.
+        let infos: Vec<crate::GridInfo> = grids.iter().map(|g| g.info.clone()).collect();
+        let (scene_grid, topography) = if infos.len() > 1 {
+            let t = crate::stack::stack_topography(&infos, topography.as_ref()).ok();
+            (crate::stack::scene_grid(&infos), t)
+        } else {
+            (grid, topography)
+        };
+        let scene = SceneInfo {
+            grid: scene_grid,
             georef,
+            levels: infos[0].levels.clone(),
+            volume_finest_level: infos[0].volume_finest_level,
             frame_times_s,
-            levels,
-            volume_finest_level: finest as u8,
-            curvilinear,
-            f_max_hz: attr_f64(&file, owner, attrs::F_MAX_HZ)?,
-            stats,
             display,
             luts,
             vs_range_m_s,
-            vp_max_m_s,
-            layout_json: attr_str(&file, owner, attrs::LAYOUT)?,
-            time_stride: u32::try_from(attr_i64(&file, owner, attrs::TIME_STRIDE)?)
-                .map_err(|_| invalid(format!("{owner}: bad time_stride")))?,
-            time_aggregate: attr_str(&file, owner, attrs::TIME_AGGREGATE)?,
-            grids: grids.iter().map(|g| g.info.clone()).collect(),
-        };
-        let raw = std::fs::File::open(path).map_err(io)?;
-        // SAFETY: the map is read-only and private to this process; the store is immutable
-        // once written (prepare writes to a temporary name and renames). A concurrent
-        // truncation by another process would fault; that is outside the contract.
-        let map = unsafe { memmap2::Mmap::map(&raw) }.map_err(io)?;
-        if map.len() as u64 != file_len {
-            return Err(invalid(format!("{owner}: file changed while opening")));
-        }
-        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
-        let t = std::time::Instant::now();
-        let rupture = read_rupture(&file)?;
-        let rupture_ms = ms(t);
-        let t = std::time::Instant::now();
-        let topography = read_topography(&file, &meta, &map)?;
-        let topography_ms = ms(t);
-        let t = std::time::Instant::now();
-        let context = read_context(&file)?;
-        let context_ms = ms(t);
-        let t_cal = std::time::Instant::now();
-
-        let mut store = Hdf5Store {
-            meta,
-            file,
-            map,
-            grids,
-            surface,
-            surface_peak,
+            curvilinear,
+            envelope_window_s: envelope.then_some(dt),
             rupture,
-            topography,
+            topography: topography.map(Arc::new),
             context,
-            counters: Counters::default(),
-            open_timings: OpenTimings::default(),
+            grids: infos,
         };
-        store.calibrate()?;
         let total_ms = ms(open_t0);
         let chunk_tables_ms = TABLE_TIME.with(|t| t.get()).as_secs_f64() * 1e3;
-        let calibrate_ms = ms(t_cal);
-        store.open_timings = OpenTimings {
-            hdf5_ms: total_ms
-                - chunk_tables_ms
-                - rupture_ms
-                - topography_ms
-                - context_ms
-                - calibrate_ms,
+        let open_timings = OpenTimings {
+            hdf5_ms: total_ms - chunk_tables_ms - rupture_ms - topography_ms - context_ms,
             chunk_tables_ms,
             rupture_ms,
             topography_ms,
             context_ms,
-            calibrate_ms,
             total_ms,
         };
-        Ok(store)
+        Ok(Hdf5Store {
+            scene: Arc::new(scene),
+            file,
+            map,
+            grids,
+            surface,
+            counters: Counters::default(),
+            open_timings,
+        })
     }
 
-    /// Decode cost from one timed decode of the middle frame of the coarsest level at
-    /// open (≤ 2 M values, a few ms), scaled by values to every level.
-    fn calibrate(&mut self) -> Result<()> {
-        let top = self.grids[0].vol.len() - 1;
-        let t0 = std::time::Instant::now();
-        let frame = self.read_grid_frame(0, top as u8, self.meta.frame_times_s.len() / 2)?;
-        let per_value = t0.elapsed().as_secs_f64() / frame.dims.iter().product::<usize>() as f64;
-        self.counters.reset();
-        for g in &mut self.grids {
-            g.costs = g
-                .vol
-                .iter()
-                .map(|v| {
-                    v.as_ref().map_or_else(CostEstimate::default, |v| {
-                        let values = v.shape.iter().product::<usize>() as u64;
-                        CostEstimate {
-                            values_per_frame: values,
-                            chunks_per_frame: v.chunks_per_frame() as u64,
-                            seconds_per_frame: Some(per_value * values as f64),
-                        }
-                    })
-                })
-                .collect();
-        }
-        Ok(())
-    }
-
-    /// Every coded dataset (volumes and peaks of every grid, surfaces, the surface peak).
-    fn all_coded(&self) -> Vec<&Coded> {
-        let mut all: Vec<&Coded> = Vec::new();
-        for g in &self.grids {
-            all.extend(g.vol.iter().flatten());
-            all.push(&g.peak);
-            all.extend(g.peak0.iter());
-        }
-        all.extend(&self.surface);
-        all.push(&self.surface_peak);
-        all
+    /// What the viewer knows about the store.
+    pub fn scene(&self) -> &Arc<SceneInfo> {
+        &self.scene
     }
 
     fn grid_data(&self, grid: u8) -> Result<&GridData> {
@@ -845,42 +500,12 @@ impl Hdf5Store {
         self.counters.reset();
     }
 
-    /// Starts (or stops) logging every chunk the raw path touches; for tests.
-    pub fn log_chunks(&self, on: bool) {
-        self.counters.set_logging(on);
-    }
-
-    /// The chunks touched since logging started, emptying the log.
-    pub fn take_chunk_log(&self) -> Vec<ChunkId> {
-        self.counters.take_log()
-    }
-
-    /// `/peak/surface_mag`, `[ni, nj, 1]` codes (not part of [`SceneStore`]).
-    pub fn read_surface_peak(&self) -> Result<TexFrame> {
-        self.codes(&self.surface_peak, 0, [0; 3], self.surface_peak.shape)
-    }
-
-    /// Row `chunk` of frame `frame` of the chunk table of coded dataset `dataset`:
-    /// [byte offset, stored size].
-    pub fn chunk_table_row(&self, dataset: &str, frame: usize, chunk: usize) -> Option<[u64; 2]> {
-        let c = self.all_coded().into_iter().find(|c| c.path == dataset)?;
-        if frame >= c.nt || chunk >= c.chunks_per_frame() {
-            return None;
-        }
-        Some(c.raw_row(&self.map, frame * c.chunks_per_frame() + chunk))
-    }
-
-    /// Chunk grid and chunk shape of any coded dataset (e.g. `/grids/{n}/vol{L}/mag`).
-    pub fn chunk_layout_of(&self, dataset: &str) -> Option<([usize; 3], [usize; 3])> {
-        self.all_coded().into_iter().find(|c| c.path == dataset).map(|c| (c.grid, c.chunk))
-    }
-
     fn check_frame(&self, frame: usize) -> Result<()> {
-        let nt = self.meta.frame_times_s.len();
+        let nt = self.scene.frame_times_s.len();
         if frame < nt {
             Ok(())
         } else {
-            Err(StoreError::OutOfRange(format!("frame {frame} (nt = {nt})")))
+            Err(StoreError::other(format!("out of range: frame {frame} (nt = {nt})")))
         }
     }
 
@@ -890,7 +515,7 @@ impl Hdf5Store {
         if l < n {
             Ok(l)
         } else {
-            Err(StoreError::OutOfRange(format!("level {level} (levels = {n})")))
+            Err(StoreError::other(format!("out of range: level {level} (levels = {n})")))
         }
     }
 
@@ -899,16 +524,15 @@ impl Hdf5Store {
     fn volume_of<'a>(&self, g: &'a GridData, level: u8) -> Result<&'a Coded> {
         let l = usize::from(level);
         if l >= g.vol.len() {
-            return Err(StoreError::OutOfRange(format!(
-                "level {level} (levels = {})",
+            return Err(StoreError::other(format!(
+                "out of range: level {level} (levels = {})",
                 g.vol.len()
             )));
         }
         g.vol[l].as_ref().ok_or_else(|| {
             StoreError::Absent(format!(
                 "volume level {level} of grid {} (the volume starts at level {})",
-                g.info.n,
-                g.finest()
+                g.info.n, g.info.volume_finest_level
             ))
         })
     }
@@ -940,8 +564,8 @@ impl Hdf5Store {
                     g.info.n, v.shape[2]
                 )));
             }
-            return Err(StoreError::OutOfRange(format!(
-                "{axis:?} index {index} at level {level} (n = {})",
+            return Err(StoreError::other(format!(
+                "out of range: {axis:?} index {index} at level {level} (n = {})",
                 v.shape[a]
             )));
         }
@@ -959,7 +583,7 @@ impl Hdf5Store {
     /// The store has the peak at one level; coarser levels are derived here (from
     /// codes, so at code precision) for the engine's coarse resident volume.
     fn peak_of(&self, g: &GridData, l: usize) -> Result<TexFrame> {
-        let finest = usize::from(g.finest());
+        let finest = usize::from(g.info.volume_finest_level);
         if l == 0
             && finest > 0
             && let Some(p0) = &g.peak0
@@ -971,6 +595,9 @@ impl Hdf5Store {
                 "peak level {l} of grid {} (the volume starts at level {finest})",
                 g.info.n
             )));
+        }
+        if l >= g.info.levels.len() {
+            return Err(StoreError::other(format!("out of range: level {l}")));
         }
         let comp = g.peak.companding;
         let mut shape = g.peak.shape;
@@ -994,94 +621,67 @@ impl Hdf5Store {
 
     fn vs_of(&self, g: &GridData, l: usize) -> Result<TexFrame> {
         if l >= g.info.levels.len() {
-            return Err(StoreError::OutOfRange(format!("level {l}")));
+            return Err(StoreError::other(format!("out of range: level {l}")));
         }
-        // The level's stored extent (a slab's level 0 has level0_nk layers).
-        let want = g.vol[l].as_ref().map_or(g.info.levels[l].shape, |v| v.shape);
-        let path = g.vs_code_path(l as u32);
+        let path = paths::grids_material_vs_code(u32::from(g.info.n), l as u32);
         if !exists(&self.file, &path) {
             return Err(StoreError::Absent(format!(
                 "Vs level {l} of grid {} (no material, or Vs starts at level {})",
-                g.info.n,
-                g.finest()
+                g.info.n, g.info.volume_finest_level
             )));
         }
-        let (v, shape) = self.vs_codes(&path)?;
-        if shape != want {
-            return Err(invalid(format!("{path}: shape {shape:?}, expected {want:?}")));
-        }
-        Ok(TexFrame { dims: want, buf: TexBuf::F16(v) })
+        self.vs_codes(&path)
     }
 
-    fn static_of(&self, g: &GridData, what: StaticField, level: u8) -> Result<TexFrame> {
-        let l = usize::from(level);
-        match what {
-            StaticField::PeakMag => self.peak_of(g, l),
-            StaticField::Vs => self.vs_of(g, l),
-            StaticField::SurfaceVs if g.group == 0 => self.read_surface_vs(),
-            StaticField::SurfaceVs => Err(StoreError::Absent("surface Vs below grid 0".into())),
-        }
-    }
-}
-
-impl Hdf5Store {
-    /// A Vs code dataset decoded to f16 Vs (m/s): `format.vs_decode` in f64, rounded
-    /// to f32 then f16 (as the Python reader's float32 values cast to float16).
-    fn vs_codes(&self, path: &str) -> Result<(Vec<half::f16>, [usize; 3])> {
-        let ds = dataset(&self.file, path)?;
-        let (lo, hi) = (attr_f64(&ds, path, attrs::MIN)?, attr_f64(&ds, path, attrs::MAX)?);
-        if !(lo > 0.0 && hi >= lo) {
-            return Err(invalid(format!("{path}: Vs code range [{lo}, {hi}]")));
-        }
-        let (codes, shape) = read_zstd_u8(&ds, &self.map, path)?;
-        let lut = crate::vs_decode_lut(lo, hi);
-        Ok((codes.iter().map(|&q| lut[usize::from(q)]).collect(), shape))
-    }
-
-    /// `/material/surface_vs_code` decoded, `[ni, nj, 1]` f16 Vs (m/s) (not part of
-    /// [`SceneStore`]); `Absent` without material.
-    pub fn read_surface_vs(&self) -> Result<TexFrame> {
-        let [ni, nj, _] = self.meta.grid.shape;
-        let code_path = paths::material_vs_surface_code();
-        if !exists(&self.file, &code_path) {
+    /// `/material/surface_vs_code` decoded, `[ni, nj, 1]` f16 Vs (m/s); `Absent` without
+    /// material.
+    fn surface_vs(&self) -> Result<TexFrame> {
+        let code_path = paths::MATERIAL_VS_SURFACE_CODE;
+        if !exists(&self.file, code_path) {
             return Err(StoreError::Absent("material (the store has no Vs codes)".into()));
         }
-        let (v, shape) = self.vs_codes(&code_path)?;
-        if shape != [ni, nj, 1] {
-            return Err(invalid(format!("{code_path}: shape {shape:?}")));
-        }
-        Ok(TexFrame { dims: shape, buf: TexBuf::F16(v) })
+        self.vs_codes(code_path)
+    }
+
+    /// A Vs code dataset decoded to f16 Vs (m/s): `format.vs_decode` in f64, rounded
+    /// to f32 then f16 (as the Python reader's float32 values cast to float16).
+    fn vs_codes(&self, path: &str) -> Result<TexFrame> {
+        let ds = dataset(&self.file, path)?;
+        let lut = crate::vs_decode_lut(a(&ds, attrs::MIN)?, a(&ds, attrs::MAX)?);
+        let (v, dims) = read_zstd_u8(&ds, &self.map, path, &lut)?;
+        Ok(TexFrame { dims, buf: TexBuf::F16(v) })
     }
 }
 
-/// A whole 2-D or 3-D u8 zstd dataset without a chunk table (the Vs codes): libhdf5's
-/// chunk index gives each chunk's address and size, the bytes come from the map and are
-/// zstd-decoded here (libhdf5 has no zstd filter in this build). Returns the values and
-/// the shape padded to 3-D with trailing 1s.
-fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, [usize; 3])> {
-    check_dtype(ds, path, TypeDescriptor::Unsigned(IntSize::U1))?;
+/// A whole 2-D or 3-D u8 zstd dataset without a chunk table (the Vs codes), each code
+/// mapped through `lut`: libhdf5's chunk index gives each chunk's address and size, the
+/// bytes come from the map and are zstd-decoded and predictor-undone on rayon (libhdf5 has
+/// no zstd filter in this build). Returns the values and the shape padded to 3-D with
+/// trailing 1s.
+fn read_zstd_u8<T: Copy + Default>(
+    ds: &hdf5::Dataset,
+    map: &[u8],
+    path: &str,
+    lut: &[T],
+) -> Result<(Vec<T>, [usize; 3])> {
+    let codec =
+        Codec::parse(&a_str(ds, attrs::CODEC)?).map_err(|e| invalid(format!("{path}: {e}")))?;
     let (shape, chunk) = (ds.shape(), ds.chunk().unwrap_or_else(|| ds.shape()));
-    if !(2..=3).contains(&shape.len()) || chunk.len() != shape.len() || chunk.contains(&0) {
-        return Err(invalid(format!("{path}: shape {shape:?} / chunks {chunk:?}")));
-    }
-    let filters: Vec<i32> = ds.filters().iter().map(|f| f.id()).collect();
-    if filters.len() != 1 || filters[0] != layout::ZSTD_FILTER_ID {
-        return Err(invalid(format!("{path}: filter pipeline {filters:?}, expected zstd")));
-    }
-    let codec = Codec::parse(&attr_str(ds, path, attrs::CODEC)?)
-        .map_err(|e| invalid(format!("{path}: {e}")))?;
-    if codec.needs_k() && shape.len() == 2 {
-        return Err(invalid(format!("{path}: codec {codec:?} on a 2-D dataset")));
-    }
     let pad = |v: &[usize]| std::array::from_fn::<usize, 3, _>(|a| v.get(a).copied().unwrap_or(1));
     let (s, c) = (pad(&shape), pad(&chunk));
-    let mut out = vec![0u8; s.iter().product()];
-    let chunks = chunks_from_map(ds, map, path, s, c, c.iter().product(), |src, clen| {
-        zstd::bulk::decompress(src, clen)
-    })?;
-    for (o, mut bytes) in chunks {
-        codec.undo(&mut bytes, c, [0; 3], c);
-        scatter(&mut out, s, c, o, &bytes);
+    let chunks = chunks_from_map(
+        ds,
+        map,
+        path,
+        s,
+        c,
+        c.iter().product(),
+        zstd::bulk::decompress,
+        |bytes| codec.undo(bytes, c, [0; 3], c),
+    )?;
+    let mut out = vec![T::default(); s.iter().product()];
+    for (o, bytes) in chunks {
+        scatter(&mut out, s, c, o, &bytes, |q| lut[usize::from(q)]);
     }
     Ok((out, s))
 }
@@ -1089,7 +689,9 @@ fn read_zstd_u8(ds: &hdf5::Dataset, map: &[u8], path: &str) -> Result<(Vec<u8>, 
 /// Every chunk of a chunked dataset of extents `s`, chunks `c` (both padded to 3-D with
 /// 1s), decoded on rayon from the map: libhdf5's chunk index gives each chunk's address
 /// and size, `decode(stored, clen)` undoes the filter unless the chunk's filter mask says
-/// it was stored raw. Returns each chunk's offset (padded with 0s) and its `clen` bytes.
+/// it was stored raw, then `finish` runs on the `clen` decoded bytes. Returns each chunk's
+/// offset (padded with 0s) and its bytes.
+#[expect(clippy::too_many_arguments, reason = "private helper with two callers")]
 fn chunks_from_map(
     ds: &hdf5::Dataset,
     map: &[u8],
@@ -1098,6 +700,7 @@ fn chunks_from_map(
     c: [usize; 3],
     clen: usize,
     decode: impl Fn(&[u8], usize) -> std::io::Result<Vec<u8>> + Sync,
+    finish: impl Fn(&mut [u8]) + Sync,
 ) -> Result<Vec<([usize; 3], Vec<u8>)>> {
     use rayon::prelude::*;
     let n_chunks: usize = (0..3).map(|a| s[a].div_ceil(c[a])).product();
@@ -1112,41 +715,52 @@ fn chunks_from_map(
             let src = map
                 .get(addr..addr.saturating_add(size))
                 .ok_or_else(|| invalid(format!("{path}: chunk {index} outside the file")))?;
-            let bytes = if info.filter_mask & 1 == 0 {
-                decode(src, clen)
-                    .map_err(|e| StoreError::Decode(format!("{path} chunk {index}: {e}")))?
+            let mut bytes = if info.filter_mask & 1 == 0 {
+                decode(src, clen).map_err(|e| {
+                    StoreError::other(format!("decode failed: {path} chunk {index}: {e}"))
+                })?
             } else {
                 src.to_vec()
             };
             if bytes.len() != clen {
-                return Err(StoreError::Decode(format!(
-                    "{path} chunk {index}: {} bytes",
+                return Err(StoreError::other(format!(
+                    "decode failed: {path} chunk {index}: {} bytes",
                     bytes.len()
                 )));
             }
+            finish(&mut bytes);
             let o = std::array::from_fn(|a| info.offset.get(a).map_or(0, |&x| x as usize));
             Ok((o, bytes))
         })
         .collect()
 }
 
-/// Copies a decoded chunk `chunk` (extents `c`) at offset `o` into `out` (extents `s`),
-/// dropping what lies past the edge.
-fn scatter<T: Copy>(out: &mut [T], s: [usize; 3], c: [usize; 3], o: [usize; 3], chunk: &[T]) {
+/// Copies a decoded chunk `chunk` (extents `c`) at offset `o` into `out` (extents `s`)
+/// through `f`, dropping what lies past the edge.
+fn scatter<U: Copy, T>(
+    out: &mut [T],
+    s: [usize; 3],
+    c: [usize; 3],
+    o: [usize; 3],
+    chunk: &[U],
+    f: impl Fn(U) -> T,
+) {
     let nk = c[2].min(s[2].saturating_sub(o[2]));
     for i in 0..c[0].min(s[0].saturating_sub(o[0])) {
         for j in 0..c[1].min(s[1].saturating_sub(o[1])) {
             let from = (i * c[1] + j) * c[2];
             let to = ((o[0] + i) * s[1] + o[1] + j) * s[2] + o[2];
-            out[to..to + nk].copy_from_slice(&chunk[from..from + nk]);
+            for (d, &v) in out[to..to + nk].iter_mut().zip(&chunk[from..from + nk]) {
+                *d = f(v);
+            }
         }
     }
 }
 
 /// An f32 dataset whose only filter is deflate, inflated chunk by chunk on rayon
 /// from the memory map (libhdf5 inflates serially: 94 ms for a 3261 × 1541 relief grid).
-/// Anything else (contiguous, other filters, other dtypes) goes through [`read_all`].
-fn read_f32_parallel(file: &hdf5::File, path: &str, map: &[u8]) -> Result<(Vec<f32>, Vec<usize>)> {
+/// Anything else (contiguous, other filters, other dtypes) goes through libhdf5.
+fn read_f32_parallel(file: &hdf5::File, path: &str, map: &[u8]) -> Result<Vec<f32>> {
     use std::io::Read;
     const DEFLATE: i32 = 1;
     let ds = dataset(file, path)?;
@@ -1154,25 +768,24 @@ fn read_f32_parallel(file: &hdf5::File, path: &str, map: &[u8]) -> Result<(Vec<f
     let filters: Vec<i32> = ds.filters().iter().map(|f| f.id()).collect();
     let little_f32 = matches!(
         ds.dtype().and_then(|t| t.to_descriptor()),
-        Ok(TypeDescriptor::Float(hdf5::types::FloatSize::U4))
+        Ok(hdf5::types::TypeDescriptor::Float(hdf5::types::FloatSize::U4))
     ) && cfg!(target_endian = "little");
     let chunk = match ds.chunk() {
         Some(c) if shape.len() == 2 && c.len() == 2 && filters == [DEFLATE] && little_f32 => c,
-        _ => return read_all::<f32>(file, path),
+        _ => return read::<f32>(file, path),
     };
     let (s, c) = ([shape[0], shape[1], 1], [chunk[0], chunk[1], 1]);
-    let chunks = chunks_from_map(&ds, map, path, s, c, c[0] * c[1] * 4, |src, clen| {
+    let inflate = |src: &[u8], clen: usize| {
         let mut bytes = Vec::with_capacity(clen);
         flate2::read::ZlibDecoder::new(src).read_to_end(&mut bytes)?;
         Ok(bytes)
-    })?;
+    };
+    let chunks = chunks_from_map(&ds, map, path, s, c, c[0] * c[1] * 4, inflate, |_| {})?;
     let mut out = vec![0f32; s[0] * s[1]];
     for (o, bytes) in chunks {
-        let words: Vec<f32> =
-            bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-        scatter(&mut out, s, c, o, &words);
+        scatter(&mut out, s, c, o, bytes.as_chunks::<4>().0, f32::from_le_bytes);
     }
-    Ok((out, shape))
+    Ok(out)
 }
 
 /// Mean of index pairs along `axis`, the last odd one paired with itself (edge
@@ -1217,12 +830,12 @@ pub(crate) fn block_mean(
 
 /// Rupture products (`None` without `/rupture`), segments in file creation order.
 fn read_rupture(file: &hdf5::File) -> Result<Option<RuptureData>> {
-    let group_path = parent(paths::RUPTURE_SLIP_TIME_S.template);
+    let group_path = groups::RUPTURE;
     if !exists(file, group_path) {
         return Ok(None);
     }
     let g = file.group(group_path).map_err(h5e(group_path))?;
-    let seg_path = per_segment_group(paths::SEGMENT_QUAD_VERTICES_KM.template);
+    let seg_path = groups::RUPTURE_SEGMENTS;
     let seg_group = file.group(seg_path).map_err(|_| invalid(format!("missing {seg_path}")))?;
     let names_in_order = seg_group
         .member_names_by(hdf5::IndexType::CreationOrder, hdf5::IterationOrder::Increasing)
@@ -1234,82 +847,73 @@ fn read_rupture(file: &hdf5::File) -> Result<Option<RuptureData>> {
         let iso_level = paths::isochrone_level_s(n);
         let isochrones = if exists(file, &iso_level) {
             Isochrones {
-                level_s: read_1d::<f64>(file, &iso_level)?,
+                level_s: read::<f64>(file, &iso_level)?,
                 polylines: read_rows::<f32, 3>(file, &paths::isochrone_polylines(n))?,
-                offsets: read_1d::<u32>(file, &paths::isochrone_offsets(n))?,
+                offsets: read::<u32>(file, &paths::isochrone_offsets(n))?,
             }
         } else {
             Isochrones::default()
         };
-        let cell_ij = read_rows::<u32, 2>(file, &paths::segment_cell_ij(n))?;
-        let (slip_m, slip_shape) = read_all::<f32>(file, &paths::segment_slip_m(n))?;
-        if slip_shape.len() != 2 || slip_shape[1] != cell_ij.len() {
-            return Err(invalid(format!("{}: shape {slip_shape:?}", paths::segment_slip_m(n))));
-        }
         segments.push(RuptureSegment {
             name: name.clone(),
             quad_vertices_km: read_rows::<f32, 3>(file, &paths::segment_quad_vertices_km(n))?,
             triangles: read_rows::<u32, 3>(file, &paths::segment_triangles(n))?,
-            cell_ij,
-            slip_m,
-            final_slip_m: read_1d::<f32>(file, &paths::segment_final_slip_m(n))?,
-            onset_s: read_1d::<f32>(file, &paths::segment_onset_s(n))?,
+            cell_ij: read_rows::<u32, 2>(file, &paths::segment_cell_ij(n))?,
+            slip_m: read::<f32>(file, &paths::segment_slip_m(n))?,
+            final_slip_m: read::<f32>(file, &paths::segment_final_slip_m(n))?,
+            onset_s: read::<f32>(file, &paths::segment_onset_s(n))?,
             isochrones,
         });
     }
-    let moment_rate = read_1d::<f64>(file, &paths::moment_rate())?;
     Ok(Some(RuptureData {
         segments,
-        slip_time_s: read_1d::<f64>(file, &paths::rupture_slip_time_s())?,
-        slip_max_m: attr_f64(&g, group_path, attrs::SLIP_MAX_M)?,
-        hypocentre_km: attr_f64s::<3>(&g, group_path, attrs::HYPOCENTRE_WORLD_KM)?,
-        hypocentre_segment: attr_str(&g, group_path, attrs::HYPOCENTRE_SEGMENT)?,
-        m0_generator_nm: attr_f64(&g, group_path, attrs::M0_GENERATOR_NM)?,
-        m0_sw4_nm: attr_f64(&g, group_path, attrs::M0_SW4_NM)?,
-        pulse_dt_s: attr_f64(&g, group_path, attrs::PULSE_DT_S)?,
-        crs_wkt: attr_str(&g, group_path, attrs::CRS_WKT)?,
-        moment_time_s: read_1d::<f64>(file, &paths::moment_rate_time_s())?,
-        moment_rate,
+        slip_time_s: read::<f64>(file, paths::RUPTURE_SLIP_TIME_S)?,
+        slip_max_m: a(&g, attrs::SLIP_MAX_M)?,
+        hypocentre_km: a_arr::<3>(&g, attrs::HYPOCENTRE_WORLD_KM)?,
+        hypocentre_segment: a_str(&g, attrs::HYPOCENTRE_SEGMENT)?,
+        m0_generator_nm: a(&g, attrs::M0_GENERATOR_NM)?,
+        m0_sw4_nm: a(&g, attrs::M0_SW4_NM)?,
+        pulse_dt_s: a(&g, attrs::PULSE_DT_S)?,
+        crs_wkt: a_str(&g, attrs::CRS_WKT)?,
+        moment_time_s: read::<f64>(file, paths::MOMENT_RATE_TIME_S)?,
+        moment_rate: read::<f64>(file, paths::MOMENT_RATE)?,
     }))
 }
 
-impl SceneStore for Hdf5Store {
-    fn meta(&self) -> &StoreMeta {
-        &self.meta
-    }
-
-    fn read_surface(&self, frame: usize, level: u8, crop: Option<crate::Crop>) -> Result<TexFrame> {
+impl Hdf5Store {
+    /// The free surface of one frame at a level of the surface pyramid (`/surface{L}/mag`),
+    /// `[ni_L, nj_L, 1]`, or its `crop`.
+    pub fn read_surface(
+        &self,
+        frame: usize,
+        level: u8,
+        crop: Option<crate::Crop>,
+    ) -> Result<TexFrame> {
         let l = self.level(level)?;
         self.check_frame(frame)?;
         let s = &self.surface[l];
         let Some(crop) = crop else { return self.codes(s, frame, [0; 3], s.shape) };
         let (lo, hi) = crate::crop_box(Axis::Z, crop, s.shape);
         if (0..3).any(|a| hi[a] <= lo[a]) {
-            return Err(StoreError::OutOfRange(format!("empty crop {crop:?}")));
+            return Err(StoreError::other(format!("out of range: empty crop {crop:?}")));
         }
         self.codes(s, frame, lo, hi)
     }
 
-    fn rupture(&self) -> Option<&RuptureData> {
-        self.rupture.as_ref()
-    }
-
-    fn topography(&self) -> Option<std::sync::Arc<crate::Topography>> {
-        self.topography.clone()
-    }
-
-    fn context(&self) -> Option<std::sync::Arc<crate::Context>> {
-        self.context.clone()
-    }
-
-    fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> Result<TexFrame> {
+    /// Whole volume frame of one level of grid `grid`, `[i][j][k]` order.
+    pub fn read_grid_frame(&self, grid: u8, level: u8, frame: usize) -> Result<TexFrame> {
         let g = self.grid_data(grid)?;
         let v = self.volume_of(g, level)?;
         self.check_frame(frame)?;
         self.codes(v, frame, [0; 3], v.shape)
     }
 
-    fn read_grid_plane(
+    /// One axis plane of a level of grid `grid` (slab of thickness 1; `index` is a
+    /// level-`level` index of that grid), in the `[i][j][k]` layout with the fixed axis of
+    /// extent 1. Level 0 outside a slab (a depth plane at k >= `level0_nk`) is `Absent`,
+    /// never a coarser level. With `crop`, only the plane's in-plane lateral ranges (k is
+    /// always whole), with the cropped extents.
+    pub fn read_grid_plane(
         &self,
         grid: u8,
         axis: Axis,
@@ -1330,17 +934,27 @@ impl SceneStore for Hdf5Store {
         lo[axis.index()] = index;
         hi[axis.index()] = index + 1;
         if (0..3).any(|a| hi[a] <= lo[a]) {
-            return Err(StoreError::OutOfRange(format!("empty crop {crop:?}")));
+            return Err(StoreError::other(format!("out of range: empty crop {crop:?}")));
         }
         self.codes(v, frame, lo, hi)
     }
 
-    fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame> {
+    /// A static volume of grid `grid` at a level: peak mag (codes), Vs (f16), surface Vs
+    /// (f16, grid 0).
+    pub fn read_grid_static(&self, grid: u8, what: StaticField, level: u8) -> Result<TexFrame> {
         let g = self.grid_data(grid)?;
-        self.static_of(g, what, level)
+        let l = usize::from(level);
+        match what {
+            StaticField::PeakMag => self.peak_of(g, l),
+            StaticField::Vs => self.vs_of(g, l),
+            StaticField::SurfaceVs if g.info.n == 0 => self.surface_vs(),
+            StaticField::SurfaceVs => Err(StoreError::Absent("surface Vs below grid 0".into())),
+        }
     }
 
-    fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]> {
+    /// The lateral (i, j) chunk extents of grid `grid`'s level-`level` volume (`surface`:
+    /// of the surface pyramid, grid 0), so the engine can ask for chunk-aligned crops.
+    pub fn lateral_chunk(&self, grid: u8, level: u8, surface: bool) -> Option<[usize; 2]> {
         let c = if surface {
             self.surface.get(usize::from(level))?
         } else {
@@ -1350,35 +964,9 @@ impl SceneStore for Hdf5Store {
     }
 }
 
-impl Hdf5Store {
-    /// (ni_L, nj_L, nk_L) of grid `grid`'s `/grids/{n}/vol{L}/mag`; level 0 of a slab
-    /// has `level0_nk` layers. `[0, 0, 0]` for a level or grid the store does not have.
-    pub fn grid_level_shape(&self, grid: u8, level: u8) -> [usize; 3] {
-        self.grids
-            .get(usize::from(grid))
-            .and_then(|g| g.vol.get(usize::from(level)))
-            .and_then(Option::as_ref)
-            .map_or([0; 3], |v| v.shape)
-    }
-
-    /// Values and chunks per frame of a level of grid `grid`; calibrated at open.
-    pub fn grid_decode_cost(&self, grid: u8, level: u8) -> CostEstimate {
-        self.grids
-            .get(usize::from(grid))
-            .and_then(|g| g.costs.get(usize::from(level)))
-            .copied()
-            .unwrap_or_default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn codec_entropy_is_the_schemas() {
-        assert_eq!(layout::ENTROPY, crate::codec::ENTROPY);
-    }
 
     #[test]
     fn no_path_literals_in_sources() {
