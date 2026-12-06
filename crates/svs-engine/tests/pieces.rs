@@ -10,7 +10,7 @@ use svs_core::{Axis, Projection, SceneInfo};
 use svs_engine::piece::{self, CropMemory, Owner, Piece, Statics};
 use svs_engine::{Chunks, DataKey, Face, Source, scene_info};
 use svs_render::geom::{self, Quad};
-use svs_session::{BlockState, Orientation, Slice, SliceLayer, ViewState};
+use svs_session::{CutSide, Cuts, Slice, SliceLayer, ViewState};
 use svs_store::StaticField;
 
 const VP: [u32; 2] = [320, 240];
@@ -33,15 +33,21 @@ fn with_extra_level(mut scene: SceneInfo) -> SceneInfo {
     scene
 }
 
-fn slice(id: u32, orientation: Orientation, layer: SliceLayer) -> Slice {
-    Slice { id, orientation, visible: true, layer, label: None }
+fn slice(scene: &SceneInfo, axis: Axis, index: u32, layer: SliceLayer) -> Slice {
+    Slice { layer, ..Slice::at(scene, axis, index) }
+}
+
+/// Cut axis `a` (`[i, j, k]`) on `side` (0 lo, 1 hi) to node `index`.
+fn cut_at(scene: &SceneInfo, s: &mut ViewState, a: usize, side: usize, index: u32) {
+    let axis = [Axis::X, Axis::Y, Axis::Z][a];
+    let side = [CutSide::Lo, CutSide::Hi][side];
+    s.set_cut_index(scene, axis, side, index);
 }
 
 /// The views compared, each named.
 fn views(scene: &SceneInfo) -> Vec<(String, ViewState)> {
     let base = ViewState::initial(scene);
     let [ni, nj, nk] = scene.grid.shape.map(|n| n as u32);
-    let full = BlockState::full(scene);
     let mut cams: Vec<(String, ViewState)> = Vec::new();
     for (cname, yaw, pitch) in [
         ("default", base.camera.yaw_deg, base.camera.pitch_deg),
@@ -65,11 +71,11 @@ fn views(scene: &SceneInfo) -> Vec<(String, ViewState)> {
     cams.push(("closer".into(), closer));
 
     // Block cuts.
-    let mut cuts: Vec<(String, BlockState)> = vec![("full".into(), full)];
+    let mut cuts: Vec<(String, Cuts)> = vec![("full".into(), Cuts::default())];
     let mut cut = |name: String, a: usize, side: usize, v: u32| {
-        let mut b = full;
-        b.cuts[a][side] = v;
-        cuts.push((name, b));
+        let mut b = base.clone();
+        cut_at(scene, &mut b, a, side, v);
+        cuts.push((name, b.cuts));
     };
     for (a, n) in [(0, ni), (1, nj), (2, nk)] {
         cut(format!("cut{a}lo"), a, 0, n / 3);
@@ -93,7 +99,7 @@ fn views(scene: &SceneInfo) -> Vec<(String, ViewState)> {
     for (cname, cam) in &cams {
         for (bname, b) in &cuts {
             let mut s = cam.clone();
-            s.block = *b;
+            s.cuts = *b;
             out.push((format!("{cname}/{bname}"), s));
         }
     }
@@ -107,16 +113,16 @@ fn views(scene: &SceneInfo) -> Vec<(String, ViewState)> {
     for (cname, cam) in cams.iter().take(2).chain(cams.iter().skip(6)) {
         for layer in layers {
             let mut s = cam.clone();
-            s.block.cuts[0][1] = ni / 2;
+            cut_at(scene, &mut s, 0, 1, ni / 2);
             s.slices = vec![
-                slice(1, Orientation::Depth { k: nk / 2 }, layer),
-                slice(2, Orientation::NorthSouth { j: nj / 2 }, layer),
-                slice(3, Orientation::EastWest { i: 3 * ni / 4 }, layer),
+                slice(scene, Axis::Z, nk / 2, layer),
+                slice(scene, Axis::Y, nj / 2, layer),
+                slice(scene, Axis::X, 3 * ni / 4, layer),
             ];
             out.push((format!("{cname}/slices-{layer:?}"), s.clone()));
             // A depth slice at k = 0 (no surface under it) and one hidden in the block.
-            s.slices.push(slice(4, Orientation::Depth { k: 0 }, layer));
-            s.slices.push(slice(5, Orientation::EastWest { i: ni / 4 }, layer));
+            s.slices.push(slice(scene, Axis::Z, 0, layer));
+            s.slices.push(slice(scene, Axis::X, ni / 4, layer));
             out.push((format!("{cname}/slices-top-{layer:?}"), s));
         }
     }
@@ -126,7 +132,7 @@ fn views(scene: &SceneInfo) -> Vec<(String, ViewState)> {
             let mut s = cam.clone();
             s.display.face_layer = layer;
             out.push((format!("{cname}/face-{layer:?}"), s.clone()));
-            s.block.cuts[0][0] = ni / 3;
+            cut_at(scene, &mut s, 0, 0, ni / 3);
             out.push((format!("{cname}/face-{layer:?}-cut"), s));
         }
     }
@@ -211,7 +217,7 @@ fn slab_pieces_blend_with_each_others_textures() {
     let scene = scene_info(&*common::single());
     let s = ViewState::initial(&scene);
     let p = piece::plan(&scene, &s, VP, None);
-    let keys: HashSet<DataKey> = p.keys(s.time.frame).into_iter().collect();
+    let keys: HashSet<DataKey> = p.keys(s.frame(&scene)).into_iter().collect();
     let r = p.resolve(&scene, &|k| keys.contains(k));
     assert_eq!(r.pieces.len(), p.pieces.len(), "no crops, no strips");
     let (mut slab, mut rest) = (0, 0);
@@ -246,8 +252,8 @@ fn the_surface_is_dropped_under_a_depth_plane_at_k0() {
     assert!(last.surface && last.owner == Owner::Face(Face::Top), "the surface is drawn last");
     assert_eq!(p.pieces.iter().filter(|pc| pc.surface).count(), 1);
     // A free depth slice at k = 0 (shown: the top face is cut away).
-    s.block.cuts[0][1] = scene.grid.shape[0] as u32 / 2;
-    s.slices = vec![slice(1, Orientation::Depth { k: 0 }, SliceLayer::Wave)];
+    cut_at(&scene, &mut s, 0, 1, scene.grid.shape[0] as u32 / 2);
+    s.slices = vec![slice(&scene, Axis::Z, 0, SliceLayer::Wave)];
     let p = piece::plan(&scene, &s, VP, None);
     assert!(p.pieces.iter().any(|pc| pc.owner == Owner::Slice(0)));
     assert!(p.pieces.iter().all(|pc| !pc.surface), "no surface under the k = 0 plane");
@@ -330,7 +336,7 @@ fn while_data_arrives_a_piece_draws_the_finest_resident_texture_its_part_allows(
     );
     let rest = rest.and_then(|pc| pc.request).expect("the rest piece's level-1 plane");
     assert_eq!((own.level, rest.level), (0, 1));
-    let keys: HashSet<DataKey> = p.keys(s.time.frame).into_iter().collect();
+    let keys: HashSet<DataKey> = p.keys(s.frame(&scene)).into_iter().collect();
     let at = |r: &svs_render::DrawList<DataKey>| r.pieces[i].tex;
     // Everything resident: the slab's own level 0.
     assert_eq!(at(&p.resolve(&scene, &|k| keys.contains(k))), Some(own));
@@ -355,7 +361,7 @@ fn resolve_splits_a_cropped_resident_texture() {
         let (mut cropped, mut strips) = (0, 0);
         for (name, s) in views(&scene) {
             let p = piece::plan(&scene, &s, VP, Some(&mut CropMemory::new(chunks.clone())));
-            let keys: HashSet<DataKey> = p.keys(s.time.frame).into_iter().collect();
+            let keys: HashSet<DataKey> = p.keys(s.frame(&scene)).into_iter().collect();
             let r = p.resolve(&scene, &|k| keys.contains(k));
             // The split pieces cover each piece exactly once, the outline stays on the first.
             let sum = |qs: &mut dyn Iterator<Item = &Quad>| qs.map(area).sum::<f64>();
@@ -400,7 +406,7 @@ fn a_blend_is_kept_only_with_its_partner() {
     let scene = scene_info(&*common::single());
     let s = ViewState::initial(&scene);
     let p = piece::plan(&scene, &s, VP, None);
-    let keys: HashSet<DataKey> = p.keys(s.time.frame).into_iter().collect();
+    let keys: HashSet<DataKey> = p.keys(s.frame(&scene)).into_iter().collect();
     let without = |gone: DataKey| p.resolve(&scene, &|k| *k != gone && keys.contains(k)).pieces;
     let all = p.resolve(&scene, &|k| keys.contains(k)).pieces;
     let rest = (all.iter().zip(&p.pieces))
@@ -435,7 +441,7 @@ fn the_top_plane_samples_the_surface_vs_only_when_resident() {
         .find(|k| k.source == Source::Static(StaticField::SurfaceVs))
         .copied()
         .expect("surface Vs requested");
-    let keys: HashSet<DataKey> = p.keys(s.time.frame).into_iter().collect();
+    let keys: HashSet<DataKey> = p.keys(s.frame(&scene)).into_iter().collect();
     let top = p.pieces.iter().position(|pc| pc.owner == Owner::Face(Face::Top)).unwrap();
     let r = p.resolve(&scene, &|k| keys.contains(k));
     assert_eq!(r.pieces[top].statics.vs, Some(surface_vs));
@@ -538,7 +544,7 @@ fn hidden_slices_are_planes_without_pieces() {
     let scene = scene_info(&*common::single());
     let mut s = ViewState::initial(&scene);
     let k = scene.grid.shape[2] as u32 / 2;
-    s.slices = vec![slice(7, Orientation::Depth { k }, SliceLayer::Wave)];
+    s.slices = vec![slice(&scene, Axis::Z, k, SliceLayer::Wave)];
     let p = piece::plan(&scene, &s, VP, None);
     let pl = p.planes.iter().find(|pl| pl.owner == Owner::Slice(0)).expect("the slice's plane");
     assert!(pl.hidden, "inside the closed block");
@@ -547,7 +553,7 @@ fn hidden_slices_are_planes_without_pieces() {
     assert!(p.pieces.iter().all(|pc| pc.owner != Owner::Slice(0)), "not drawn");
     assert!(p.planes.iter().any(|pl| matches!(pl.owner, Owner::Face(_)) && !pl.hidden));
     // An invisible slice is no plane at all; cut the block and the slice shows.
-    s.block.cuts[0][1] = scene.grid.shape[0] as u32 / 2;
+    cut_at(&scene, &mut s, 0, 1, scene.grid.shape[0] as u32 / 2);
     let p = piece::plan(&scene, &s, VP, None);
     let pl = p.planes.iter().find(|pl| pl.owner == Owner::Slice(0)).unwrap();
     assert!(!pl.hidden);

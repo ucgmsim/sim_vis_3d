@@ -4,7 +4,7 @@
 use svs_core::SceneInfo;
 use svs_core::colour::Luts;
 use svs_render::{COLOR_FORMAT, GpuContext, RenderTarget, overlay};
-use svs_session::{Status, ViewState};
+use svs_session::ViewState;
 
 pub(crate) struct OverlayPass {
     ctx: egui::Context,
@@ -23,7 +23,6 @@ impl OverlayPass {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint(
         &mut self,
         gpu: &GpuContext,
@@ -31,8 +30,6 @@ impl OverlayPass {
         scene: &SceneInfo,
         luts: &Luts,
         state: &ViewState,
-        status: &Status,
-        flags: overlay::OverlayFlags,
         extras: &overlay::OverlayExtras,
     ) {
         let [w, h] = target.size;
@@ -40,7 +37,7 @@ impl OverlayPass {
         let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
         let mut out = self.ctx.run_ui(raw, |ui| {
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
-            overlay::paint_with(&painter, rect, scene, luts, state, status, flags, extras);
+            overlay::paint_with(&painter, rect, scene, luts, state, false, extras);
         });
         let prims = self.ctx.tessellate(out.shapes, 1.0);
         for (id, deltas) in &out.textures_delta.set {

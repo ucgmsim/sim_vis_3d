@@ -2571,6 +2571,7 @@ dependencies = [
  "eframe",
  "egui-wgpu",
  "image",
+ "libc",
  "serde_json",
  "svs-core",
  "svs-engine",
@@ -2600,17 +2601,14 @@ dependencies = [
  "egui-wgpu",
  "glam",
  "half",
- "image",
  "libc",
  "log",
- "serde_json",
  "svs-core",
  "svs-render",
  "svs-schema",
  "svs-session",
  "svs-store",
  "thiserror 2.0.21",
- "tokio",
  "wgpu",
 ]
 
@@ -2621,6 +2619,7 @@ dependencies = [
  "egui",
  "egui_plot",
  "glam",
+ "serde_json",
  "svs-core",
  "svs-engine",
  "svs-render",
@@ -2665,7 +2664,6 @@ dependencies = [
  "svs-core",
  "svs-schema",
  "svs-store",
- "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -4,15 +4,14 @@
 use glam::DVec3;
 use svs_core::{Axis, Camera, LevelInfo, NodeGrid, Projection};
 use svs_engine::{Face, level_for_pixel, select_level, slice_hidden_by_block, visible_faces};
-use svs_session::{BlockState, Orientation};
 
 /// A 40 × 36 × 20 node grid at 200 m.
 fn grid() -> NodeGrid {
     NodeGrid::isotropic(200.0, [6000.0, 6000.0, 0.0], [40, 36, 20])
 }
 
-fn full(g: &NodeGrid) -> BlockState {
-    BlockState { cuts: [0, 1, 2].map(|a| [0, g.shape[a] as u32 - 1]) }
+fn full(g: &NodeGrid) -> [[u32; 2]; 3] {
+    [0, 1, 2].map(|a| [0, g.shape[a] as u32 - 1])
 }
 
 fn centre(g: &NodeGrid) -> DVec3 {
@@ -35,7 +34,7 @@ fn camera(target: DVec3, yaw: f64, pitch: f64, projection: Projection) -> Camera
 const PERSPECTIVE: Projection = Projection::Perspective { fov_y_deg: 40.0 };
 const ORTHO: Projection = Projection::Orthographic { height_km: 20.0 };
 
-fn faces_of(g: &NodeGrid, b: &BlockState, c: &Camera) -> Vec<Face> {
+fn faces_of(g: &NodeGrid, b: [[u32; 2]; 3], c: &Camera) -> Vec<Face> {
     visible_faces(g, b, c).into_iter().map(|f| f.face).collect()
 }
 
@@ -55,7 +54,7 @@ fn three_faces_in_each_octant() {
                 let mut want = vec![x, y, z];
                 want.sort();
                 assert_eq!(
-                    faces_of(&g, &full(&g), &c),
+                    faces_of(&g, full(&g), &c),
                     want,
                     "yaw {yaw} pitch {pitch} {projection:?}"
                 );
@@ -70,20 +69,20 @@ fn map_view_shows_the_top_face_only() {
     for projection in [PERSPECTIVE, ORTHO] {
         for yaw in [0.0, 180.0, 225.0] {
             let c = camera(centre(&g), yaw, 90.0, projection);
-            assert_eq!(faces_of(&g, &full(&g), &c), vec![Face::Top], "{projection:?} yaw {yaw}");
+            assert_eq!(faces_of(&g, full(&g), &c), vec![Face::Top], "{projection:?} yaw {yaw}");
         }
     }
     // Looking straight up from below: the bottom only.
     let c = camera(centre(&g), 0.0, -90.0, ORTHO);
-    assert_eq!(faces_of(&g, &full(&g), &c), vec![Face::Bottom]);
+    assert_eq!(faces_of(&g, full(&g), &c), vec![Face::Bottom]);
 }
 
 #[test]
 fn cuts_clip_faces() {
     let g = grid();
-    let cut = BlockState { cuts: [[5, 30], [0, 35], [4, 19]] };
+    let cut = [[5, 30], [0, 35], [4, 19]];
     let c = camera(centre(&g), 225.0, 30.0, PERSPECTIVE);
-    let f = visible_faces(&g, &cut, &c);
+    let f = visible_faces(&g, cut, &c);
     assert_eq!(f.iter().map(|f| f.face).collect::<Vec<_>>(), vec![Face::ILo, Face::JLo, Face::Top]);
     let lo = g.node_world_km([5, 0, 19]);
     let hi = g.node_world_km([30, 35, 4]);
@@ -108,24 +107,23 @@ fn cuts_clip_faces() {
     // Eye inside the block: nothing is front-facing.
     let mut inside = camera(centre(&g), 225.0, 30.0, PERSPECTIVE);
     inside.distance_km = 0.5;
-    assert!(visible_faces(&g, &full(&g), &inside).is_empty());
+    assert!(visible_faces(&g, full(&g), &inside).is_empty());
 }
 
 #[test]
 fn free_slices_inside_the_block_are_hidden() {
     let g = grid();
     let c = camera(centre(&g), 225.0, 30.0, PERSPECTIVE);
-    let depth = Orientation::Depth { k: 10 };
-    assert!(slice_hidden_by_block(&g, &full(&g), &c, &depth));
+    assert!(slice_hidden_by_block(&g, full(&g), &c, Axis::Z, 10));
     // Cut the top below the slice: it is exposed.
-    let cut = BlockState { cuts: [[0, 39], [0, 35], [12, 19]] };
-    assert!(!slice_hidden_by_block(&g, &cut, &c, &depth));
+    let cut = [[0, 39], [0, 35], [12, 19]];
+    assert!(!slice_hidden_by_block(&g, cut, &c, Axis::Z, 10));
     // Cut the side: the depth slice now pokes out of the block.
-    let side = BlockState { cuts: [[0, 20], [0, 35], [0, 19]] };
-    assert!(!slice_hidden_by_block(&g, &side, &c, &depth));
+    let side = [[0, 20], [0, 35], [0, 19]];
+    assert!(!slice_hidden_by_block(&g, side, &c, Axis::Z, 10));
     // An E–W section inside an i cut is still hidden.
-    assert!(slice_hidden_by_block(&g, &side, &c, &Orientation::EastWest { i: 10 }));
-    assert!(!slice_hidden_by_block(&g, &side, &c, &Orientation::EastWest { i: 30 }));
+    assert!(slice_hidden_by_block(&g, side, &c, Axis::X, 10));
+    assert!(!slice_hidden_by_block(&g, side, &c, Axis::X, 30));
 }
 
 /// Levels with factors that stop halving k at 16 nodes: 200 m grid of 400 × 400 × 32.
@@ -225,7 +223,7 @@ fn level_selection_uses_the_displaced_top_face_at_ve_5() {
         vertical_exaggeration: 5.0,
     };
     let vp = [1600u32, 1000];
-    let top = visible_faces(&g, &full(&g), &cam)
+    let top = visible_faces(&g, full(&g), &cam)
         .into_iter()
         .find(|f| f.face == Face::Top)
         .expect("top face faces the camera");

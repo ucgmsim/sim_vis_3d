@@ -6,10 +6,11 @@
 //!   device from the creation context (`GpuContext::from_parts`, the fallback): the
 //!   window then shows the engine's colour target as a native egui texture, with no copy.
 //! - The engine ticks on its own driver thread (16 ms), so playback continues while the
-//!   window is hidden. Each frame polls `Engine::status` and `Engine::snapshot`: a change
+//!   window is hidden. Each frame polls `Engine::stats` and `Engine::state`: a change
 //!   repaints at once, otherwise the next poll is [`POLL`] later (no busy loop).
 //! - `--state` takes the km/seconds view state `svs render` takes (a file or inline JSON).
-//! - Closing the window stops the engine before the process exits.
+//! - Closing the window, SIGINT or SIGTERM stops the engine before the process exits (the
+//!   signal handler only sets a flag; the next frame asks the window to close).
 
 use crate::{open_store, parse_size};
 use clap::Args;
@@ -17,10 +18,12 @@ use eframe::egui;
 use egui_wgpu::wgpu;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use svs_engine::Stats;
 use svs_engine::{Engine, EngineOptions};
-use svs_session::{Snapshot, Status};
+use svs_session::ViewState;
 
 /// `svs view` arguments.
 #[derive(Debug, Args)]
@@ -78,29 +81,25 @@ impl svs_gui::ViewHost for EngineHost {
             }
         }
     }
-
-    fn set_view_rect(&mut self, rect_px: Option<[f32; 4]>) {
-        self.engine.set_gui_view_rect(rect_px);
-    }
 }
 
 struct ViewApp {
     gui: svs_gui::Gui,
     host: EngineHost,
     /// What the last frame saw, to repaint when the engine moves on.
-    seen: Option<(Arc<Status>, Arc<Snapshot>)>,
+    seen: Option<(Stats, ViewState)>,
 }
 
 impl eframe::App for ViewApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if STOP.load(Ordering::Relaxed) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.gui.ui(ui, &mut self.host);
         // The driver thread advances playback and residency on its own: repaint when its
-        // status or snapshot changed since the last frame, otherwise poll again later.
-        let now = (self.host.engine.status(), self.host.engine.snapshot());
-        let changed = self
-            .seen
-            .as_ref()
-            .is_none_or(|(s, n)| !Arc::ptr_eq(s, &now.0) || !Arc::ptr_eq(n, &now.1));
+        // status or state changed since the last frame, otherwise poll again later.
+        let now = (self.host.engine.stats(), self.host.engine.state());
+        let changed = self.seen.as_ref().is_none_or(|seen| *seen != now);
         self.seen = Some(now);
         if changed {
             ui.ctx().request_repaint();
@@ -110,8 +109,21 @@ impl eframe::App for ViewApp {
     }
 }
 
+/// Set by SIGINT or SIGTERM: the window closes on its next frame.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
 /// Runs the window until closed.
 pub(crate) fn run(args: ViewArgs) -> ExitCode {
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
     // Open the store while eframe creates the window and the device; the creation
     // callback joins it.
     let path = args.store.clone();
@@ -166,7 +178,7 @@ pub(crate) fn run(args: ViewArgs) -> ExitCode {
                     for n in &notes {
                         eprintln!("svs view: note: {n}");
                     }
-                    Some(s.to_view_state(&scene))
+                    Some(s)
                 }
                 None => None,
             };

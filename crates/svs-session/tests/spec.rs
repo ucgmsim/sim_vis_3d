@@ -1,12 +1,12 @@
-//! The km/seconds view state (`svs_session::spec`): merge, clamp, and agreement with the
-//! reducer's snapping (the old commands), on the analytic scenes and both fixture stores.
+//! The km/seconds view state (`svs_session::spec`): merge, clamp, its edits and playback, on the analytic scenes and both fixture stores.
 
 mod common;
 
-use common::{coarse_scene, ok, scene};
+use common::{coarse_scene, scene};
 use serde_json::json;
 use svs_session::spec::{self, ViewState as Spec};
-use svs_session::*;
+use svs_session::{Axis, CutSide, DisplayState, Playback, Projection, SceneInfo, SliceLayer};
+use svs_session::{ViewPreset, frame_of_time};
 
 fn fixture(name: &str) -> SceneInfo {
     let p = format!("{}/../../testdata/stores/{name}.svs.h5", env!("CARGO_MANIFEST_DIR"));
@@ -23,10 +23,6 @@ fn scenes() -> Vec<(&'static str, SceneInfo)> {
     ]
 }
 
-fn initial_snap(scene: &SceneInfo) -> Snapshot {
-    Snapshot { revision: 0, state: ViewState::initial(scene), last_origin: Origin::Gui }
-}
-
 fn load(scene: &SceneInfo, v: serde_json::Value) -> (Spec, Vec<String>) {
     spec::load(scene, v).unwrap_or_else(|e| panic!("load refused: {e}"))
 }
@@ -34,14 +30,6 @@ fn load(scene: &SceneInfo, v: serde_json::Value) -> (Spec, Vec<String>) {
 /// `(axis, field, spec)` for each slice axis.
 const AXES: [(Axis, &str); 3] =
     [(Axis::Z, "depth_km"), (Axis::X, "north_km"), (Axis::Y, "east_km")];
-
-fn slice_spec(axis: Axis, km: f64) -> SliceSpec {
-    match axis {
-        Axis::Z => SliceSpec::Depth { depth_km: km },
-        Axis::X => SliceSpec::EastWest { north_km: km },
-        Axis::Y => SliceSpec::NorthSouth { east_km: km },
-    }
-}
 
 /// Positions along an axis from before the grid to past it.
 fn sweep(scene: &SceneInfo, axis: Axis) -> Vec<f64> {
@@ -64,42 +52,38 @@ fn canonical_state_round_trips() {
         assert!(notes.is_empty(), "{name}: {notes:?}");
         let text = serde_json::to_string_pretty(&s).unwrap();
         assert_eq!(serde_json::from_str::<Spec>(&text).unwrap(), s, "{name}");
-        // The default view is today's initial state.
-        assert_eq!(s.to_view_state(&sc), ViewState::initial(&sc), "{name}");
         assert_eq!(s.cuts, spec::Cuts::default(), "{name}: uncut block is all null");
     }
 }
 
 #[test]
-fn km_snaps_to_the_node_as_the_old_commands_did_and_resnaps_exactly() {
+fn each_km_snaps_to_its_node_as_the_edits_do_and_resnaps_to_itself() {
     for (name, sc) in scenes() {
-        let snap0 = initial_snap(&sc);
+        let v0 = Spec::initial(&sc);
         for (axis, field) in AXES {
             for km in sweep(&sc, axis) {
-                // Slices: the same index as `add_slice`.
+                // Slices: the same node as `add_slice`.
                 let (s, _) = load(&sc, json!({"slices": [{field: km}]}));
-                let old = ok(
-                    &sc,
-                    &snap0,
-                    vec![Command::AddSlice { spec: slice_spec(axis, km), label: None }],
-                );
-                let want = old.0.state.slices[0].orientation.axis_index();
-                assert_eq!(s.slices[0].axis_index(&sc), Some(want), "{name} {field} {km}");
-                assert_eq!(s.to_view_state(&sc).slices[0].orientation.axis_index(), want);
+                let mut old = v0.clone();
+                old.add_slice(&sc, axis, km);
+                assert_eq!(s.slices, old.slices, "{name} {field} {km}");
+                let (a, index) = s.slices[0].axis_index(&sc).unwrap();
+                assert_eq!(a, axis);
+                assert!((index as usize) < sc.grid.shape[axis.index()]);
                 // km → index → km is exact: re-loading the snapped state changes nothing.
                 let (again, notes) = load(&sc, serde_json::to_value(&s).unwrap());
                 assert_eq!(again, s, "{name} {field} {km}");
                 assert!(notes.is_empty(), "{name} {field} {km}: {notes:?}");
 
-                // Cuts: the same indices as `set_cut` on the uncut block.
+                // Cuts: the same as `set_cut` on the uncut block.
                 for (e, side) in [(0, CutSide::Lo), (1, CutSide::Hi)] {
                     let mut ends = [serde_json::Value::Null, serde_json::Value::Null];
                     ends[e] = json!(km);
                     let (c, _) = load(&sc, json!({"cuts": {field: ends}}));
-                    let to = SlicePosition::PositionKm(km);
-                    let old = ok(&sc, &snap0, vec![Command::SetCut { axis, side, to }]);
-                    assert_eq!(c.cut_indices(&sc), old.0.state.block.cuts, "{name} {field} {km}");
-                    assert_eq!(c.to_view_state(&sc).block, old.0.state.block);
+                    let mut old = v0.clone();
+                    old.set_cut(&sc, axis, side, km);
+                    assert_eq!(c.cuts, old.cuts, "{name} {field} {km}");
+                    assert_eq!(c.cut_indices(&sc), old.cut_indices(&sc));
                     let (again, notes) = load(&sc, serde_json::to_value(&c).unwrap());
                     assert_eq!(again, c);
                     assert!(notes.is_empty(), "{notes:?}");
@@ -110,16 +94,16 @@ fn km_snaps_to_the_node_as_the_old_commands_did_and_resnaps_exactly() {
 }
 
 #[test]
-fn time_snaps_as_set_time() {
+fn time_snaps_to_the_nearest_frame() {
     for (name, sc) in scenes() {
-        let snap0 = initial_snap(&sc);
         let last = *sc.frame_times_s.last().unwrap();
         for k in -3..=43 {
             let t = last * f64::from(k) / 40.0;
             let (s, _) = load(&sc, json!({ "time_s": t }));
-            let old = ok(&sc, &snap0, vec![Command::SetTime { time_s: t }]);
-            assert_eq!(s.frame(&sc), old.0.state.time.frame, "{name} {t}");
-            assert_eq!(s.to_view_state(&sc).time, old.0.state.time, "{name} {t}");
+            let want = frame_of_time(&sc, t).unwrap().index;
+            assert_eq!(s.frame(&sc), want, "{name} {t}");
+            let exact = sc.frame_times_s[want as usize];
+            assert!((s.time_s - exact).abs() <= 1e-6 * exact.abs().max(1.0), "{name} {t}");
             let (again, notes) = load(&sc, json!({ "time_s": s.time_s }));
             assert_eq!(again.time_s, s.time_s);
             assert!(notes.is_empty());
@@ -159,8 +143,9 @@ fn view_then_camera_fields_override() {
         let (s, notes) =
             load(&sc, json!({"view": "map", "camera": {"vertical_exaggeration": 3.0}}));
         assert!(notes.is_empty(), "{notes:?}");
-        let old = ok(&sc, &initial_snap(&sc), vec![Command::SetView { view: ViewPreset::Map }]);
-        let mut want = old.0.state.camera;
+        let mut old = Spec::initial(&sc);
+        old.set_view(&sc, ViewPreset::Map);
+        let mut want = old.camera;
         want.vertical_exaggeration = 3.0;
         assert_eq!(s.camera, want, "{name}");
         // A projection of another variant replaces rather than merges.
@@ -206,7 +191,8 @@ fn invalid_values_reset_with_a_note() {
     assert_eq!(s.display, DisplayState::default());
     assert_eq!(s.slices.len(), 1);
     assert_eq!(s.slices[0].layer, SliceLayer::Wave);
-    assert_eq!(notes.len(), 14, "{notes:#?}");
+    // A note per change, except the yaw, which wraps silently.
+    assert_eq!(notes.len(), 13, "{notes:#?}");
 }
 
 #[test]
@@ -240,4 +226,83 @@ fn set_path_edits_nested_values() {
     assert_eq!(s.display.face_layer, SliceLayer::Vs);
     assert_eq!(s.slices[0].label.as_deref(), Some("one"));
     assert_eq!(s.cuts.depth_km, [None, Some(2.0)]);
+}
+
+#[test]
+fn time_note_only_when_the_time_really_moves() {
+    for (name, sc) in scenes() {
+        let ft = &sc.frame_times_s;
+        let n = ft.len() / 2;
+        let canonical = load(&sc, json!({"time_s": ft[n]})).0.time_s;
+        // The short decimal form snaps back to the same frame and is written as is.
+        assert_eq!(frame_of_time(&sc, canonical).unwrap().index as usize, n, "{name}");
+        assert!((canonical - ft[n]).abs() <= 1e-6 * ft[n].abs().max(1.0), "{name}");
+        // Asking for the short form or the exact stored time: no note, canonical value.
+        for asked in [canonical, ft[n]] {
+            let (s, notes) = load(&sc, json!({ "time_s": asked }));
+            assert!(notes.is_empty(), "{name} {asked}: {notes:?}");
+            assert_eq!(s.time_s, canonical, "{name}");
+        }
+        // A time between frames, or outside the record, moves with a note.
+        let dt = ft[1] - ft[0];
+        for asked in [ft[n] + 0.3 * dt, ft[0] - 5.0 * dt, ft[ft.len() - 1] + 5.0 * dt] {
+            let (_, notes) = load(&sc, json!({ "time_s": asked }));
+            assert!(notes.iter().any(|m| m.contains("time_s")), "{name} {asked}: {notes:?}");
+        }
+    }
+}
+
+#[test]
+fn play_at_the_end_restarts_and_steps_clamp_or_wrap() {
+    let sc = scene();
+    let last = (sc.nt() - 1) as u32;
+    let mut s = Spec::initial(&sc);
+    let mut p = Playback::default();
+    s.set_frame(&sc, last);
+    // Play at the last frame (forward, not looping) restarts from the first.
+    assert!(p.play(&sc, &mut s).is_some_and(|n| n.contains("restarts")));
+    assert_eq!((s.frame(&sc), p.playing), (0, true));
+    // Toggle pauses; toggling again plays from where it is.
+    assert!(p.toggle(&sc, &mut s).is_none());
+    assert!(!p.playing);
+    s.set_frame(&sc, 5);
+    assert!(p.toggle(&sc, &mut s).is_none());
+    assert_eq!((s.frame(&sc), p.playing), (5, true));
+    // Backwards: the end is frame 0.
+    p = Playback { direction: -1, ..Playback::default() };
+    s.set_frame(&sc, 0);
+    p.play(&sc, &mut s);
+    assert_eq!(s.frame(&sc), last);
+    // Looping never restarts.
+    p = Playback { looping: true, ..Playback::default() };
+    s.set_frame(&sc, last);
+    assert!(p.play(&sc, &mut s).is_none());
+    assert_eq!(s.frame(&sc), last);
+    // Steps wrap when looping, else clamp with a note.
+    assert_eq!(p.step_frames(&sc, &mut s, 1), None);
+    assert_eq!(s.frame(&sc), 0);
+    p.looping = false;
+    assert!(p.step_frames(&sc, &mut s, -5).is_some());
+    assert_eq!(s.frame(&sc), 0);
+    // Bad speed or direction reset with a note.
+    p.speed = 100.0;
+    p.direction = 0;
+    assert_eq!(p.clamp().len(), 2);
+    assert_eq!((p.speed, p.direction), (8.0, 1));
+}
+
+#[test]
+fn a_cut_cannot_pass_the_other_face_and_ends_are_null() {
+    let sc = scene();
+    let mut s = Spec::initial(&sc);
+    assert!(s.set_cut_index(&sc, Axis::X, CutSide::Hi, 10).is_none());
+    let note = s.set_cut_index(&sc, Axis::X, CutSide::Lo, 20);
+    assert!(note.is_some_and(|n| n.contains("pass")));
+    assert_eq!(s.cut_indices(&sc)[0], [10, 10]);
+    assert_eq!(s.cuts.north_km, [Some(2.0), Some(2.0)]);
+    // Back to the ends: null, and nothing for clamp to change.
+    s.set_cut_index(&sc, Axis::X, CutSide::Lo, 0);
+    s.set_cut_index(&sc, Axis::X, CutSide::Hi, 40);
+    assert_eq!(s.cuts, spec::Cuts::default());
+    assert!(s.clone().clamp(&sc).is_empty());
 }

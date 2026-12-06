@@ -14,9 +14,7 @@ use glam::{DVec3, DVec4};
 use std::time::Duration;
 use svs_core::{Axis, Projection};
 use svs_engine::{Owner, Piece, Source, plan};
-use svs_session::{
-    CameraPatch, Command, CutSide, DisplayPatch, LayersPatch, SliceLayer, SlicePosition, ViewState,
-};
+use svs_session::{CutSide, SliceLayer, ViewState};
 use svs_store::SceneStore;
 
 /// Scene k of grid 0's slab boundary and of the two grid interfaces.
@@ -85,7 +83,7 @@ fn side_faces_split_into_pieces_meeting_at_the_part_boundaries() {
 }
 
 fn cut(e: &svs_engine::Engine, side: CutSide, km: f64) {
-    submit(e, vec![Command::SetCut { axis: Axis::Z, side, to: SlicePosition::PositionKm(km) }]);
+    edit(e, |sc, s| s.set_cut(sc, Axis::Z, side, km));
 }
 
 #[test]
@@ -94,7 +92,7 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
     let e = engine(store.clone(), None, options(3, [4000, 3000]));
     // 0.99 km: grid 0's last layer (the interface at 1 km belongs to grid 0).
     cut(&e, CutSide::Lo, 0.99);
-    assert_eq!(e.snapshot().state.block.cuts[2][0], 5);
+    assert_eq!(e.state().cut_indices(e.scene())[2][0], 5);
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
     let top: Vec<_> = p.pieces.iter().filter(|pl| pl.label() == "face:top").collect();
@@ -107,7 +105,7 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
     // 1.01 km: owned by grid 1 (its first layer, k = 0 at 1.4 km).
     store.clear();
     cut(&e, CutSide::Lo, 1.01);
-    assert_eq!(e.snapshot().state.block.cuts[2][0], 6);
+    assert_eq!(e.state().cut_indices(e.scene())[2][0], 6);
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
     let top: Vec<_> = p.pieces.iter().filter(|pl| pl.label() == "face:top").collect();
@@ -116,7 +114,7 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
     assert_eq!(top[0].index0, 6);
     // Grid 1 has one level: drawn from its (resident) volume.
     assert_eq!(top[0].request, None);
-    let keys = p.keys(e.snapshot().state.time.frame);
+    let keys = p.keys(e.state().frame(e.scene()));
     assert!(keys.iter().any(|k| k.grid == 1 && k.source == Source::Volume), "{keys:?}");
     let calls = store.calls();
     // With grid 0 cut away only its always-resident coarsest volume is read.
@@ -127,7 +125,7 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
             .all(|c| c.kind == Kind::Frame || c.kind == Kind::Surface)
     );
     // Its depth reads back as the grid's layer depth.
-    let status = e.status();
+    let status = e.stats();
     assert!(status.ready);
 }
 
@@ -135,17 +133,20 @@ fn a_depth_cut_above_and_below_the_interface_samples_the_owning_grid() {
 fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
     let store = Counting::multigrid();
     let e = engine(store.clone(), None, options(3, [4000, 3000]));
-    let views = [
+    type View = fn(&svs_core::SceneInfo, &mut ViewState);
+    let views: [View; 4] = [
         // The block as it opens, a depth cut inside the slab and one below it.
-        vec![],
-        vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(2) }],
-        vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(5) }],
-        vec![Command::SetDisplay {
-            display: DisplayPatch { face_layer: Some(SliceLayer::Vs), ..Default::default() },
-        }],
+        |_, _| {},
+        |sc, s| {
+            s.set_cut_index(sc, Axis::Z, CutSide::Lo, 2);
+        },
+        |sc, s| {
+            s.set_cut_index(sc, Axis::Z, CutSide::Lo, 5);
+        },
+        |_, s| s.display.face_layer = SliceLayer::Vs,
     ];
-    for commands in views {
-        submit(&e, commands);
+    for view in views {
+        edit(&e, view);
         tick_until_ready(&e);
     }
     let calls = store.calls();
@@ -161,19 +162,14 @@ fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
     }
 
     // The lower grids cut away (depth hi at 0.5 km): no grid-1 or grid-2 request.
-    submit(
-        &e,
-        vec![
-            Command::ResetCuts,
-            Command::SetDisplay {
-                display: DisplayPatch { face_layer: Some(SliceLayer::Wave), ..Default::default() },
-            },
-        ],
-    );
+    edit(&e, |_, s| {
+        s.reset_cuts();
+        s.display.face_layer = SliceLayer::Wave;
+    });
     cut(&e, CutSide::Hi, 0.5);
     tick_until_ready(&e);
     store.clear();
-    submit(&e, vec![Command::SetFrame { frame: 3 }]);
+    edit(&e, |sc, s| s.set_frame(sc, 3));
     tick_until_ready(&e);
     let calls = store.calls();
     assert!(!calls.is_empty());
@@ -181,18 +177,13 @@ fn level_zero_below_the_slab_and_hidden_lower_grids_are_never_requested() {
     assert_eq!(e.current_plan().unwrap().volumes.len(), 1);
 
     // Uncut, seen from straight above: only the top face, no grid-1 request.
-    submit(
-        &e,
-        vec![
-            Command::ResetCuts,
-            Command::SetCamera {
-                camera: CameraPatch { pitch_deg: Some(90.0), ..Default::default() },
-            },
-        ],
-    );
+    edit(&e, |_, s| {
+        s.reset_cuts();
+        s.camera.pitch_deg = 90.0;
+    });
     tick_until_ready(&e);
     store.clear();
-    submit(&e, vec![Command::SetFrame { frame: 5 }]);
+    edit(&e, |sc, s| s.set_frame(sc, 5));
     tick_until_ready(&e);
     let calls = store.calls();
     assert!(calls.iter().all(|c| c.grid == 0), "lower grids not visible: {calls:?}");
@@ -220,36 +211,22 @@ fn west_face(
     let (y0, y1) = (g.node_world_km([0, 0, 0]).y, g.node_world_km([g.shape[0] - 1, 0, 0]).y);
     let x0 = g.node_world_km([0, 0, 0]).x;
     let bottom_km = -e.scene().grids.last().unwrap().depth_bottom_m / 1000.0;
-    submit(
-        &e,
-        vec![
-            Command::SetLayers {
-                layers: LayersPatch {
-                    rupture: Some(false),
-                    hypocentre: Some(false),
-                    domain_box: Some(false),
-                    grid_outlines: Some(false),
-                    ..Default::default()
-                },
-            },
-            Command::SetDisplay {
-                display: DisplayPatch { face_layer: Some(layer), ..Default::default() },
-            },
-            Command::SetCamera {
-                camera: CameraPatch {
-                    target_km: Some([x0, 0.5 * (y0 + y1), -centre_km]),
-                    yaw_deg: Some(-90.0),
-                    pitch_deg: Some(0.0),
-                    distance_km: Some(30.0),
-                    projection: Some(Projection::Orthographic { height_km }),
-                    vertical_exaggeration: Some(1.0),
-                },
-            },
-        ],
-    );
+    edit(&e, |_, s| {
+        s.layers.rupture = false;
+        s.layers.hypocentre = false;
+        s.layers.domain_box = false;
+        s.layers.grid_outlines = false;
+        s.display.face_layer = layer;
+        let cam = &mut s.camera;
+        cam.target_km = [x0, 0.5 * (y0 + y1), -centre_km];
+        cam.yaw_deg = -90.0;
+        cam.pitch_deg = 0.0;
+        cam.distance_km = 30.0;
+        cam.projection = Projection::Orthographic { height_km };
+        cam.vertical_exaggeration = 1.0;
+    });
     let size = [400u32, 400];
-    let (rgba, _) =
-        e.screenshot_rgba_with(size[0], size[1], None, Duration::from_secs(30)).unwrap();
+    let rgba = e.screenshot_rgba_with(size[0], size[1], false, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
     // The face's pieces were drawn.
     let pieces =

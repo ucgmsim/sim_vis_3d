@@ -1,9 +1,9 @@
 //! The window's UI: side panel, 3D-view
 //! interaction, the moment-rate plot and the time bar. Talks to the session through the
 //! [`Engine`]; keeps only ephemeral UI state (hover, drag, selection), never a
-//! second copy of `ViewState`. Every user action becomes a session [`Command`], submitted
-//! once per frame as one batch with [`Origin::Gui`], so the HTTP API sees the GUI's changes
-//! and the GUI shows the API's on its next frame.
+//! second copy of `ViewState`. Every user action is an edit of the state, applied once per
+//! frame in one [`Engine::update`] (so a playback step in between is not lost), which
+//! clamps the state; the last note goes to the status line.
 //!
 //! Testable without a window: [`Gui::ui`] runs inside any `egui::Context::run_ui`, so a
 //! test feeds synthetic pointer and key events and checks the session (see
@@ -16,8 +16,8 @@
 //!   drag) selects a clicked slice and names a clicked town or station; double-click on a
 //!   face resets its cut; Shift+click on a face adds a free
 //!   slice on it (drag it off the face into the cut-away part).
-//! - Drags send absolute positions (`set_cut`/`move_slice` with `position_km`, cameras
-//!   from the drag-start camera), so a dropped frame loses nothing; one batch per frame.
+//! - Drags set absolute positions (cuts and slices in km, cameras from the drag-start
+//!   camera), so a dropped frame loses nothing; one update per frame.
 //! - Keys: `1` looks along grid north (from the south), `2` along grid east (from the
 //!   west), `3` straight down with grid north up; `m` is the map view (map north up).
 //! - "Vs overlay" is the block faces' layer (`DisplayState::face_layer`).
@@ -25,18 +25,22 @@
 pub mod interact;
 mod panels;
 
+pub use panels::view_state_json;
+
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::DVec3;
 use interact::{Face, Hit, Target};
 use std::sync::Arc;
 use svs_core::{Axis, Camera, Luts, SceneInfo};
 use svs_engine::Engine;
+use svs_engine::Stats;
 use svs_engine::piece::Owner;
-use svs_render::overlay::{OverlayExtras, OverlayFlags};
-use svs_session::{
-    CameraPatch, Command, CommandBatch, Origin, SlicePosition, SliceSpec, Snapshot, Status,
-    ViewPreset,
-};
+use svs_render::overlay::OverlayExtras;
+use svs_session::{Playback, ViewPreset, ViewState};
+
+/// One user action: an edit of the state and playback, returning a note for the status
+/// line.
+pub(crate) type Edit = Box<dyn FnOnce(&SceneInfo, &mut ViewState, &mut Playback) -> Option<String>>;
 
 /// What the host (eframe app in `svs view`, or a test) provides for the 3D view.
 ///
@@ -46,11 +50,6 @@ pub trait ViewHost {
     /// The 3D view is `size_px` physical pixels: render at that size (the engine's
     /// viewport) and return the texture of the last rendered frame, if any.
     fn view_texture(&mut self, size_px: [u32; 2]) -> Option<egui::TextureId>;
-    /// Where the 3D view is in the window (physical px `[x, y, w, h]`), for
-    /// `Status.gui_view_rect`.
-    fn set_view_rect(&mut self, rect_px: Option<[f32; 4]>) {
-        let _ = rect_px;
-    }
 }
 
 /// A host with no 3D image (tests of the logic; a session without a GPU).
@@ -79,7 +78,7 @@ enum DragMode {
     Orbit,
     Pan,
     Face { face: Face, grab: DVec3 },
-    Slice { id: u32, grab: DVec3, normal: DVec3, axis: Axis },
+    Slice { n: usize, grab: DVec3, normal: DVec3, axis: Axis },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,21 +92,23 @@ struct Drag {
 pub struct Gui {
     session: Arc<Engine>,
     opts: GuiOptions,
-    out: Vec<Command>,
-    drag_cmd: Option<Command>,
+    out: Vec<Edit>,
+    /// The drag's edit this frame (each frame replaces it: drags set absolute values).
+    drag_edit: Option<Edit>,
+    /// Select the slice an edit this frame adds.
+    select_added: bool,
     drag: Option<Drag>,
     hover: Option<Hit>,
     /// The name of a clicked town or station, for the status line.
     place_note: Option<String>,
     readout: Option<String>,
     /// The selected free slice (Delete removes it).
-    selection: Option<u32>,
+    selection: Option<usize>,
     message: Option<String>,
     view_rect: Rect,
     view_px: [u32; 2],
     pixels_per_point: f32,
     face_opacity: f32,
-    sent: Vec<Command>,
     fps: panels::FpsMeter,
     plot_cache: Option<panels::PlotCache>,
     plot_transform: Option<egui_plot::PlotTransform>,
@@ -120,7 +121,8 @@ impl Gui {
             session,
             opts,
             out: Vec::new(),
-            drag_cmd: None,
+            drag_edit: None,
+            select_added: false,
             drag: None,
             hover: None,
             place_note: None,
@@ -131,7 +133,6 @@ impl Gui {
             view_px: [1, 1],
             pixels_per_point: 1.0,
             face_opacity: 0.6,
-            sent: Vec::new(),
             fps: panels::FpsMeter::default(),
             plot_cache: None,
             plot_transform: None,
@@ -154,7 +155,7 @@ impl Gui {
     }
 
     /// The selected free slice.
-    pub fn selection(&self) -> Option<u32> {
+    pub fn selection(&self) -> Option<usize> {
         self.selection
     }
 
@@ -165,12 +166,10 @@ impl Gui {
 
     /// The hover / drag highlight as drawn (world km, true scale): the face or
     /// slice outline displaced by the relief ([`interact::shown_outline`]).
-    pub fn highlight_outline_km(&self, state: &svs_session::ViewState) -> Option<Vec<DVec3>> {
+    pub fn highlight_outline_km(&self, state: &ViewState) -> Option<Vec<DVec3>> {
         let owner = match self.drag.as_ref().map(|d| d.mode) {
             Some(DragMode::Face { face, .. }) => Some(Owner::Face(face)),
-            Some(DragMode::Slice { id, .. }) => {
-                state.slices.iter().position(|s| s.id == id).map(Owner::Slice)
-            }
+            Some(DragMode::Slice { n, .. }) => Some(Owner::Slice(n)),
             Some(_) => None,
             None => return self.hover.map(|h| interact::shown_outline(self.scene(), &h.outline)),
         };
@@ -200,11 +199,6 @@ impl Gui {
         Some(Pos2::new(tr.position_from_point_x(t), tr.frame().center().y))
     }
 
-    /// Takes the commands submitted so far (tests).
-    pub fn take_sent(&mut self) -> Vec<Command> {
-        std::mem::take(&mut self.sent)
-    }
-
     /// The screen position (points) of a world point in the last frame's view.
     pub fn screen_of(&self, camera: &Camera, p: DVec3) -> Pos2 {
         let (px, _) = camera.project(self.view_px, p.to_array());
@@ -216,59 +210,71 @@ impl Gui {
         self.session.scene()
     }
 
-    fn push(&mut self, c: Command) {
-        self.out.push(c);
+    /// Queues an edit of the state for this frame's update.
+    pub(crate) fn push(
+        &mut self,
+        f: impl FnOnce(&SceneInfo, &mut ViewState) -> Option<String> + 'static,
+    ) {
+        self.out.push(Box::new(move |sc, s, _| f(sc, s)));
     }
 
-    /// Draws one frame (egui 0.38: `App::ui(ui)`), turning input into commands.
-    pub fn ui(&mut self, ui: &mut egui::Ui, host: &mut dyn ViewHost) {
-        let snap = self.session.snapshot();
-        let status = self.session.status();
-        self.fps.observe(status.frame_stats.presented);
-        self.keyboard(ui.ctx(), &snap);
+    /// Queues an edit of the state and playback for this frame's update.
+    pub(crate) fn push_play(
+        &mut self,
+        f: impl FnOnce(&SceneInfo, &mut ViewState, &mut Playback) -> Option<String> + 'static,
+    ) {
+        self.out.push(Box::new(f));
+    }
 
-        egui::Panel::top("svs_top").show(ui, |ui| self.top_bar(ui, &snap));
+    /// Draws one frame (egui 0.38: `App::ui(ui)`), turning input into edits of the state.
+    pub fn ui(&mut self, ui: &mut egui::Ui, host: &mut dyn ViewHost) {
+        let state = self.session.state();
+        let playback = self.session.playback();
+        let stats = self.session.stats();
+        self.fps.observe(stats.frame.presented);
+        self.keyboard(ui.ctx(), &state);
+
+        egui::Panel::top("svs_top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::left("svs_side").resizable(true).default_size(280.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui, &snap, &status));
+            egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui, &state, &stats));
         });
-        egui::Panel::bottom("svs_time").show(ui, |ui| self.time_bar(ui, &snap));
+        egui::Panel::bottom("svs_time").show(ui, |ui| self.time_bar(ui, &state, &playback));
         egui::Panel::bottom("svs_plot")
             .resizable(true)
             .default_size(120.0)
-            .show(ui, |ui| self.plot(ui, &snap));
-        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, host, &snap, &status));
+            .show(ui, |ui| self.plot(ui, &state));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui, host, &state, &stats));
         self.flush();
     }
 
+    /// Applies this frame's edits in one update; the last note goes to the status line.
     fn flush(&mut self) {
-        let mut commands = std::mem::take(&mut self.out);
-        if let Some(c) = self.drag_cmd.take() {
-            commands.push(c);
-        }
-        if commands.is_empty() {
+        let mut edits = std::mem::take(&mut self.out);
+        edits.extend(self.drag_edit.take());
+        if edits.is_empty() {
             return;
         }
-        let batch = CommandBatch { commands: commands.clone(), if_revision: None };
-        match self.session.submit(Origin::Gui, batch) {
-            Ok(applied) => {
-                self.message = applied.notes.last().map(|n| n.message.clone());
-                if let Some(m) = self.place_note.take() {
-                    self.message = Some(m);
-                }
-                if let Some(&id) = applied.created.slices.last() {
-                    self.selection = Some(id);
-                }
-            }
-            Err(e) => self.message = Some(e.message.clone()),
+        let session = self.session.clone();
+        let scene = session.scene();
+        let ((mut notes, n_slices), clamp_notes) = session.update(|s, p| {
+            let notes: Vec<String> = edits.into_iter().filter_map(|e| e(scene, s, p)).collect();
+            (notes, s.slices.len())
+        });
+        notes.extend(clamp_notes);
+        self.message = notes.pop();
+        if let Some(m) = self.place_note.take() {
+            self.message = Some(m);
         }
-        self.sent.extend(commands);
+        if std::mem::take(&mut self.select_added) {
+            self.selection = n_slices.checked_sub(1);
+        }
     }
 
     // -----------------------------------------------------------------------------------
     // keyboard
     // -----------------------------------------------------------------------------------
 
-    fn keyboard(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+    fn keyboard(&mut self, ctx: &egui::Context, state: &ViewState) {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -295,39 +301,62 @@ impl Gui {
         });
         for k in pressed {
             match k {
-                Key::Space => self.push(Command::TogglePlay),
-                Key::ArrowLeft => {
-                    self.push(Command::StepFrames { delta: if shift { -10 } else { -1 } })
+                Key::Space => self.push_play(|sc, s, p| p.toggle(sc, s)),
+                Key::ArrowLeft | Key::ArrowRight => {
+                    let d = if shift { 10 } else { 1 };
+                    let d = if k == Key::ArrowLeft { -d } else { d };
+                    self.push_play(move |sc, s, p| p.step_frames(sc, s, d));
                 }
-                Key::ArrowRight => {
-                    self.push(Command::StepFrames { delta: if shift { 10 } else { 1 } })
-                }
-                Key::Home => self.push(Command::SetFrame { frame: 0 }),
-                Key::End => self.push(Command::SetFrame { frame: nt - 1 }),
+                Key::Home => self.push(|sc, s| {
+                    s.set_frame(sc, 0);
+                    None
+                }),
+                Key::End => self.push(move |sc, s| {
+                    s.set_frame(sc, nt - 1);
+                    None
+                }),
                 Key::M => self.camera_preset(CameraPreset::Map),
-                Key::R => self.push(Command::ResetCuts),
-                Key::F => self.push(Command::FrameAll),
+                Key::R => self.push(|_, s| {
+                    s.reset_cuts();
+                    None
+                }),
+                Key::F => self.push(|sc, s| {
+                    s.frame_all(sc);
+                    None
+                }),
                 Key::Num1 => self.camera_preset(CameraPreset::AlongNorth),
                 Key::Num2 => self.camera_preset(CameraPreset::AlongEast),
                 Key::Num3 => self.camera_preset(CameraPreset::Down),
-                Key::Delete => self.delete_selected(snap),
+                Key::Delete => self.delete_selected(state),
                 Key::Escape => self.selection = None,
                 _ => {}
             }
         }
     }
 
-    fn delete_selected(&mut self, snap: &Snapshot) {
-        if let Some(id) = self.selection.take()
-            && snap.state.slices.iter().any(|s| s.id == id)
+    fn delete_selected(&mut self, state: &ViewState) {
+        if let Some(n) = self.selection.take()
+            && n < state.slices.len()
         {
-            self.push(Command::RemoveSlice { id });
+            self.remove_slice(n);
         }
     }
 
-    /// Queues a camera preset (and frames the domain from its direction).
-    /// The same `set_view` command as `svs ctl view`, so the keys and the API
-    /// agree (map view: orthographic, map north up).
+    /// Removes slice `n`.
+    pub(crate) fn remove_slice(&mut self, n: usize) {
+        if self.selection == Some(n) {
+            self.selection = None;
+        }
+        self.push(move |_, s| {
+            if n < s.slices.len() {
+                s.slices.remove(n);
+            }
+            None
+        });
+    }
+
+    /// Queues a camera preset (and frames the domain from its direction): the same
+    /// named views as the state's `"view"` key (map view: orthographic, map north up).
     pub(crate) fn camera_preset(&mut self, preset: CameraPreset) {
         let view = match preset {
             CameraPreset::Default => ViewPreset::Default,
@@ -336,7 +365,10 @@ impl Gui {
             CameraPreset::AlongEast => ViewPreset::X,
             CameraPreset::Down => ViewPreset::Z,
         };
-        self.push(Command::SetView { view });
+        self.push(move |sc, s| {
+            s.set_view(sc, view);
+            None
+        });
     }
 
     // -----------------------------------------------------------------------------------
@@ -347,8 +379,8 @@ impl Gui {
         &mut self,
         ui: &mut egui::Ui,
         host: &mut dyn ViewHost,
-        snap: &Snapshot,
-        status: &Status,
+        state: &ViewState,
+        stats: &Stats,
     ) {
         let ctx = ui.ctx().clone();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -360,16 +392,10 @@ impl Gui {
         self.view_rect = rect;
         self.view_px = size_px;
         self.pixels_per_point = ppp;
-        host.set_view_rect(Some([
-            rect.min.x * ppp,
-            rect.min.y * ppp,
-            size_px[0] as f32,
-            size_px[1] as f32,
-        ]));
         let painter = ui.painter_at(rect);
         // Until the first frame is presented the view says what it is doing instead
         // of staying blank.
-        let presented = self.session.status().frame_stats.presented > 0;
+        let presented = stats.frame.presented > 0;
         match host.view_texture(size_px).filter(|_| presented) {
             Some(tex) => {
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -381,35 +407,23 @@ impl Gui {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
-        let state = &snap.state;
-        let l = &state.layers;
-        let flags = OverlayFlags {
-            colour_bar: l.colour_bar,
-            compass: l.compass,
-            time: true,
-            labels: l.labels,
-        };
+        // The time label is amber while the frame shown is not yet the state's.
+        let loading = presented && stats.frame.frame != state.frame(self.scene());
         svs_render::overlay::paint_with(
             &painter,
             rect,
             self.scene(),
             &self.opts.luts,
             state,
-            status,
-            flags,
+            loading,
             &self.opts.extras,
         );
-        self.interact(&ctx, &resp, snap);
-        self.decorate(&painter, snap);
+        self.interact(&ctx, &resp, state);
+        self.decorate(&painter, state);
     }
 
     /// "name (town)" of the visible place marker within 8 points of `pos`.
-    fn place_under(
-        &self,
-        scene: &SceneInfo,
-        state: &svs_session::ViewState,
-        pos: Pos2,
-    ) -> Option<String> {
+    fn place_under(&self, scene: &SceneInfo, state: &ViewState, pos: Pos2) -> Option<String> {
         let px = (pos - self.view_rect.min) * self.pixels_per_point;
         let ppp = f64::from(self.pixels_per_point);
         let at = [f64::from(px.x) - 0.5, f64::from(px.y) - 0.5];
@@ -422,8 +436,7 @@ impl Gui {
         camera.ray_through_pixel(self.view_px, [f64::from(p.x) - 0.5, f64::from(p.y) - 0.5])
     }
 
-    fn interact(&mut self, ctx: &egui::Context, resp: &egui::Response, snap: &Snapshot) {
-        let state = &snap.state;
+    fn interact(&mut self, ctx: &egui::Context, resp: &egui::Response, state: &ViewState) {
         let session = self.session.clone();
         let scene = session.scene();
         let (hover_pos, press_origin, pointer, shift) = ctx.input(|i| {
@@ -476,13 +489,11 @@ impl Gui {
                 let ray = self.ray_at(&state.camera, p);
                 let (target_km, distance_km, projection) =
                     interact::zoom_towards(&state.camera, &ray, factor);
-                self.push(Command::SetCamera {
-                    camera: CameraPatch {
-                        target_km: Some(target_km),
-                        distance_km: Some(distance_km),
-                        projection: Some(projection),
-                        ..Default::default()
-                    },
+                self.push(move |_, s| {
+                    s.camera.target_km = target_km;
+                    s.camera.distance_km = distance_km;
+                    s.camera.projection = projection;
+                    None
                 });
             }
         }
@@ -497,12 +508,12 @@ impl Gui {
             let mode = match hit {
                 Some(h) if primary && !shift => match h.target {
                     Target::Face(face) => DragMode::Face { face, grab: h.point_km },
-                    Target::Slice(id) => {
-                        let o = state.slices.iter().find(|s| s.id == id).map(|s| s.orientation);
-                        match o.map(|o| interact::slice_normal(&o)) {
+                    Target::Slice(n) => {
+                        let a = state.slices.get(n).and_then(|s| s.axis_km()).map(|(a, _)| a);
+                        match a.map(interact::slice_normal) {
                             Some((normal, axis)) => {
-                                self.selection = Some(id);
-                                DragMode::Slice { id, grab: h.point_km, normal, axis }
+                                self.selection = Some(n);
+                                DragMode::Slice { n, grab: h.point_km, normal, axis }
                             }
                             None => DragMode::Orbit,
                         }
@@ -523,13 +534,11 @@ impl Gui {
                 DragMode::Orbit => {
                     let (yaw, pitch) =
                         interact::orbit(&drag.camera, f64::from(d.x), f64::from(d.y));
-                    self.drag_cmd = Some(Command::SetCamera {
-                        camera: CameraPatch {
-                            yaw_deg: Some(yaw),
-                            pitch_deg: Some(pitch),
-                            ..Default::default()
-                        },
-                    });
+                    self.drag_edit = Some(Box::new(move |_, s, _| {
+                        s.camera.yaw_deg = yaw;
+                        s.camera.pitch_deg = pitch;
+                        None
+                    }));
                     self.readout = Some(format!("yaw {yaw:.1}°, pitch {pitch:.1}°"));
                 }
                 DragMode::Pan => {
@@ -540,9 +549,10 @@ impl Gui {
                         f64::from(d.y) * k,
                         self.view_px[1],
                     );
-                    self.drag_cmd = Some(Command::SetCamera {
-                        camera: CameraPatch { target_km: Some(target), ..Default::default() },
-                    });
+                    self.drag_edit = Some(Box::new(move |_, s, _| {
+                        s.camera.target_km = target;
+                        None
+                    }));
                 }
                 DragMode::Face { face, grab } => {
                     let ray = self.ray_at(&drag.camera, p);
@@ -555,11 +565,8 @@ impl Gui {
                             interact::flat_point(self.session.scene(), *grab + n * s),
                         );
                         let (cut_axis, side) = face.cut();
-                        self.drag_cmd = Some(Command::SetCut {
-                            axis: cut_axis,
-                            side,
-                            to: SlicePosition::PositionKm(km),
-                        });
+                        self.drag_edit =
+                            Some(Box::new(move |sc, s, _| s.set_cut(sc, cut_axis, side, km)));
                         self.readout = Some(format!(
                             "{}: {km:.2} km {}",
                             face.label(),
@@ -567,7 +574,7 @@ impl Gui {
                         ));
                     }
                 }
-                DragMode::Slice { id, grab, normal, axis } => {
+                DragMode::Slice { n, grab, normal, axis } => {
                     let ray = self.ray_at(&drag.camera, p);
                     if let Some(s) = interact::drag_along(&drag.camera, &ray, *grab, *normal) {
                         let a = axis;
@@ -575,10 +582,13 @@ impl Gui {
                             *a,
                             interact::flat_point(self.session.scene(), *grab + *normal * s),
                         );
-                        self.drag_cmd =
-                            Some(Command::MoveSlice { id: *id, to: SlicePosition::PositionKm(km) });
-                        self.readout =
-                            Some(format!("slice {id}: {km:.2} km {}", interact::axis_meaning(*a)));
+                        let n = *n;
+                        self.drag_edit = Some(Box::new(move |sc, s, _| s.move_slice(sc, n, km)));
+                        self.readout = Some(format!(
+                            "slice {}: {km:.2} km {}",
+                            n + 1,
+                            interact::axis_meaning(*a)
+                        ));
                     }
                 }
             }
@@ -602,7 +612,7 @@ impl Gui {
                 let a = face.axis().index();
                 let last = scene.grid.shape[a].saturating_sub(1) as u32;
                 let index = if face.is_hi() { last } else { 0 };
-                self.push(Command::SetCut { axis, side, to: SlicePosition::Index(index) });
+                self.push(move |sc, s| s.set_cut_index(sc, axis, side, index));
             }
         } else if resp.clicked_by(egui::PointerButton::Primary)
             && let Some(hit) = self.hover
@@ -610,40 +620,42 @@ impl Gui {
             if shift {
                 if let Target::Face(face) = hit.target {
                     let p = hit.point_km;
-                    let spec = match face.axis() {
-                        Axis::X => SliceSpec::EastWest { north_km: p.y },
-                        Axis::Y => SliceSpec::NorthSouth { east_km: p.x },
-                        Axis::Z => SliceSpec::Depth { depth_km: -p.z },
+                    let axis = face.axis();
+                    let km = match axis {
+                        Axis::X => p.y,
+                        Axis::Y => p.x,
+                        Axis::Z => -p.z,
                     };
-                    self.push(Command::AddSlice { spec, label: None });
+                    self.select_added = true;
+                    self.push(move |sc, s| s.add_slice(sc, axis, km));
                 }
-            } else if let Target::Slice(id) = hit.target {
-                self.selection = Some(id);
+            } else if let Target::Slice(n) = hit.target {
+                self.selection = Some(n);
             }
         }
     }
 
-    fn describe(&self, scene: &SceneInfo, state: &svs_session::ViewState, h: &Hit) -> String {
+    fn describe(&self, scene: &SceneInfo, state: &ViewState, h: &Hit) -> String {
         match h.target {
             Target::Face(face) => format!(
                 "{}: {:.2} km {}",
                 face.label(),
-                interact::face_position_km(&scene.grid, &state.block, face),
+                interact::face_position_km(scene, state, face),
                 interact::axis_meaning(face.axis())
             ),
-            Target::Slice(id) => {
-                let label = state.slices.iter().find(|s| s.id == id).map(|s| {
-                    s.label.clone().unwrap_or_else(|| {
-                        svs_render::overlay::slice_label(scene, id, &s.orientation)
-                    })
+            Target::Slice(n) => {
+                let label = state.slices.get(n).and_then(|s| {
+                    let (axis, index) = s.axis_index(scene)?;
+                    Some(s.label.clone().unwrap_or_else(|| {
+                        svs_render::overlay::slice_label(scene, n + 1, axis, index)
+                    }))
                 });
-                label.unwrap_or_else(|| format!("slice {id}"))
+                label.unwrap_or_else(|| format!("slice {}", n + 1))
             }
         }
     }
 
-    fn decorate(&self, painter: &egui::Painter, snap: &Snapshot) {
-        let state = &snap.state;
+    fn decorate(&self, painter: &egui::Painter, state: &ViewState) {
         let cam = &state.camera;
         // Hover / drag highlight, following the relief.
         if let Some(c) = self.highlight_outline_km(state) {

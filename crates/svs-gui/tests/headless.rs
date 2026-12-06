@@ -1,16 +1,16 @@
 //! The GUI without a window: synthetic pointer and key events are fed into
 //! `Gui::ui` inside a bare `egui::Context`, against an engine on the headless GPU over the
-//! fixture stores; the assertions are on the session the engine holds.
+//! fixture stores; the assertions are on the state the engine holds.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use glam::DVec3;
 use std::sync::Arc;
 use std::time::Instant;
-use svs_core::Axis;
+use svs_core::{Axis, Camera, SceneInfo};
 use svs_engine::{Engine, EngineOptions};
 use svs_gui::interact::{self, Face, Target};
 use svs_gui::{Gui, GuiOptions, ViewHost};
-use svs_session::{CameraPatch, Command, CommandBatch, CutSide, Origin, SlicePosition, ViewState};
+use svs_session::{CutSide, ViewState};
 use svs_store::{Hdf5Store, SceneStore};
 
 /// A fixture store (`testdata/stores/{name}.svs.h5`).
@@ -30,9 +30,6 @@ impl ViewHost for TestHost {
         self.engine.set_viewport(size_px);
         self.engine.tick(Instant::now());
         None
-    }
-    fn set_view_rect(&mut self, rect_px: Option<[f32; 4]>) {
-        self.engine.set_gui_view_rect(rect_px);
     }
 }
 
@@ -90,16 +87,16 @@ impl Harness {
     }
 
     fn state(&self) -> ViewState {
-        self.engine.snapshot().state.clone()
+        self.engine.state()
     }
 
-    fn api(&self, commands: Vec<Command>) {
-        self.engine
-            .submit(
-                Origin::Api { client: "test".into() },
-                CommandBatch { commands, if_revision: None },
-            )
-            .expect("api command accepted");
+    /// Edits the state from outside the GUI (as a test or a loaded view would).
+    fn edit(&self, f: impl FnOnce(&SceneInfo, &mut ViewState)) {
+        self.engine.update(|s, _| f(self.engine.scene(), s));
+    }
+
+    fn set_camera(&self, c: Camera) {
+        self.edit(|_, s| s.camera = c);
     }
 
     fn move_to(&mut self, p: Pos2) {
@@ -154,24 +151,28 @@ impl Harness {
         self.frame(vec![]);
     }
 
+    fn time_frame(&self) -> u32 {
+        self.state().frame(self.engine.scene())
+    }
+
     fn screen(&self, p: DVec3) -> Pos2 {
         self.gui.screen_of(&self.state().camera, p)
     }
 }
 
 /// A camera at `distance` looking at the domain centre from direction `to_eye`.
-fn look_from(h: &Harness, to_eye: DVec3, distance: f64) -> CameraPatch {
+fn look_from(h: &Harness, to_eye: DVec3, distance: f64) -> Camera {
     let g = &h.engine.scene().grid;
     let a = g.node_world_km([0, 0, 0]);
     let b = g.node_world_km(g.shape.map(|n| n - 1));
     let c = (a + b) / 2.0;
     let d = to_eye.normalize();
-    CameraPatch {
-        target_km: Some(c.to_array()),
-        yaw_deg: Some(d.x.atan2(d.y).to_degrees().rem_euclid(360.0)),
-        pitch_deg: Some(d.z.asin().to_degrees()),
-        distance_km: Some(distance),
-        ..Default::default()
+    Camera {
+        target_km: c.to_array(),
+        yaw_deg: d.x.atan2(d.y).to_degrees().rem_euclid(360.0),
+        pitch_deg: d.z.asin().to_degrees(),
+        distance_km: distance,
+        ..h.state().camera
     }
 }
 
@@ -185,16 +186,21 @@ fn others(n: DVec3) -> (DVec3, DVec3) {
     }
 }
 
+fn full_cuts(h: &Harness) -> [[u32; 2]; 3] {
+    h.engine.scene().grid.shape.map(|n| [0, n as u32 - 1])
+}
+
 fn h_km(h: &Harness, face: Face) -> f64 {
     h.engine.scene().grid.h_m[face.axis().index()] / 1000.0
 }
 
 fn face_centre(h: &Harness, face: Face) -> DVec3 {
     let s = h.state();
-    let f = interact::visible_faces(&h.engine.scene().grid, &s.block, &s.camera)
-        .into_iter()
-        .find(|f| f.face == face)
-        .unwrap_or_else(|| panic!("{face:?} not visible"));
+    let f =
+        interact::visible_faces(&h.engine.scene().grid, s.cut_indices(h.engine.scene()), &s.camera)
+            .into_iter()
+            .find(|f| f.face == face)
+            .unwrap_or_else(|| panic!("{face:?} not visible"));
     f.corners.iter().copied().sum::<DVec3>() / 4.0
 }
 
@@ -202,12 +208,12 @@ fn face_centre(h: &Harness, face: Face) -> DVec3 {
 fn drag_face(h: &mut Harness, face: Face, d: f64) -> (f64, f64, f64) {
     let n = face.outward_normal();
     let c = face_centre(h, face);
-    let before = interact::face_position_km(&h.engine.scene().grid, &h.state().block, face);
+    let before = interact::face_position_km(h.engine.scene(), &h.state(), face);
     let want = interact::user_position_of(face.axis(), c - n * d);
     let (a, b) = (h.screen(c), h.screen(c - n * d));
     assert!((b - a).length() > 12.0, "{face:?}: drag only {} pt", (b - a).length());
     h.drag(PointerButton::Primary, a, b, 5);
-    let after = interact::face_position_km(&h.engine.scene().grid, &h.state().block, face);
+    let after = interact::face_position_km(h.engine.scene(), &h.state(), face);
     (before, after, want)
 }
 
@@ -215,16 +221,15 @@ fn drag_face(h: &mut Harness, face: Face, d: f64) -> (f64, f64, f64) {
 fn dragging_each_face_moves_its_cut_by_the_dragged_distance() {
     let mut h = Harness::new();
     // The fixture's town sits at the top face's centre; its label would take the hover.
-    h.api(vec![Command::SetLayers {
-        layers: svs_session::LayersPatch { towns: Some(false), ..Default::default() },
-    }]);
+    h.edit(|_, s| s.layers.towns = false);
     for face in Face::ALL {
         let n = face.outward_normal();
         let (a, b) = others(n);
-        h.api(vec![
-            Command::ResetCuts,
-            Command::SetCamera { camera: look_from(&h, n + a * 0.6 + b * 0.45, 30.0) },
-        ]);
+        let cam = look_from(&h, n + a * 0.6 + b * 0.45, 30.0);
+        h.edit(|_, s| {
+            s.reset_cuts();
+            s.camera = cam;
+        });
         h.frame(vec![]);
         // Hovering the face centre highlights the face and reads its position out.
         let c = face_centre(&h, face);
@@ -242,43 +247,42 @@ fn dragging_each_face_moves_its_cut_by_the_dragged_distance() {
         // Exactly one cut changed: the dragged face's.
         let (axis, side) = face.cut();
         let s = h.state();
-        let full = svs_session::BlockState::full(h.engine.scene()).cuts;
-        for (ax, (got, full)) in s.block.cuts.iter().zip(full).enumerate() {
+        let full = full_cuts(&h);
+        let cuts = s.cut_indices(h.engine.scene());
+        for (ax, (got, full)) in cuts.iter().zip(full).enumerate() {
             for (sd, (g, f)) in got.iter().zip(full).enumerate() {
                 let ours = ax == axis.index() && sd == usize::from(side == CutSide::Hi);
-                assert_eq!(*g != f, ours, "{face:?}: cuts {:?}", s.block.cuts);
+                assert_eq!(*g != f, ours, "{face:?}: cuts {cuts:?}");
             }
         }
     }
 }
 
 #[test]
-fn drags_send_one_command_per_frame_through_the_session() {
+fn drags_move_only_the_dragged_cut() {
     let mut h = Harness::new();
-    h.api(vec![Command::SetCamera { camera: look_from(&h, DVec3::new(0.6, 1.0, 0.5), 30.0) }]);
+    h.set_camera(look_from(&h, DVec3::new(0.6, 1.0, 0.5), 30.0));
     h.frame(vec![]);
-    let _ = h.gui.take_sent();
+    let s0 = h.state();
     let face = Face::IHi;
     let c = face_centre(&h, face);
     let (a, b) = (h.screen(c), h.screen(c - face.outward_normal() * 2.0));
-    let rev0 = h.engine.snapshot().revision;
     h.drag(PointerButton::Primary, a, b, 8);
-    let sent = h.gui.take_sent();
-    let cuts = sent.iter().filter(|c| matches!(c, Command::SetCut { .. })).count();
-    assert!((1..=8).contains(&cuts), "{cuts} set_cut for 8 move frames: {sent:?}");
-    assert!(sent.iter().all(|c| matches!(
-        c,
-        Command::SetCut { axis: Axis::X, side: CutSide::Hi, to: SlicePosition::PositionKm(_) }
-    )));
-    let rev1 = h.engine.snapshot().revision;
-    assert!(rev1 - rev0 <= 8, "revisions {rev0} → {rev1}");
-    assert!(matches!(h.engine.snapshot().last_origin, Origin::Gui));
+    let s1 = h.state();
+    // Only the north face's cut moved (inwards); camera, slices and time are untouched.
+    let sc = h.engine.scene();
+    let (c0, c1) = (s0.cut_indices(sc), s1.cut_indices(sc));
+    assert!(c1[0][1] < c0[0][1], "{c1:?}");
+    let mut cuts = c1;
+    cuts[0][1] = c0[0][1];
+    assert_eq!(cuts, c0);
+    assert_eq!((&s1.camera, &s1.slices, s1.time_s), (&s0.camera, &s0.slices, s0.time_s));
 }
 
 #[test]
 fn orbit_pan_and_zoom_move_the_camera() {
     let mut h = Harness::new();
-    h.api(vec![Command::SetCamera { camera: look_from(&h, DVec3::new(-0.6, -0.8, 0.6), 60.0) }]);
+    h.set_camera(look_from(&h, DVec3::new(-0.6, -0.8, 0.6), 60.0));
     h.frame(vec![]);
     let r = h.gui.view_rect();
     let bg = r.min + Vec2::new(30.0, 30.0);
@@ -336,21 +340,21 @@ fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
     let mut h = Harness::new();
     let nt = h.engine.scene().nt() as u32;
     h.key(Key::ArrowRight);
-    assert_eq!(h.state().time.frame, 1);
+    assert_eq!(h.time_frame(), 1);
     h.mods = Modifiers::SHIFT;
     h.key(Key::ArrowRight);
     h.mods = Modifiers::NONE;
-    assert_eq!(h.state().time.frame, 11);
+    assert_eq!(h.time_frame(), 11);
     h.key(Key::ArrowLeft);
-    assert_eq!(h.state().time.frame, 10);
+    assert_eq!(h.time_frame(), 10);
     h.key(Key::End);
-    assert_eq!(h.state().time.frame, nt - 1);
+    assert_eq!(h.time_frame(), nt - 1);
     h.key(Key::Home);
-    assert_eq!(h.state().time.frame, 0);
+    assert_eq!(h.time_frame(), 0);
     h.key(Key::Space);
-    assert!(h.state().time.playing);
+    assert!(h.engine.playback().playing);
     h.key(Key::Space);
-    assert!(!h.state().time.playing);
+    assert!(!h.engine.playback().playing);
 
     // Map view: map north up (yaw = 180° − azimuth), straight down.
     h.key(Key::M);
@@ -378,14 +382,14 @@ fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
         );
     }
     // f frames all (from the current direction); r resets cuts.
-    h.api(vec![Command::SetCamera {
-        camera: CameraPatch { distance_km: Some(500.0), ..Default::default() },
-    }]);
+    h.edit(|_, s| s.camera.distance_km = 500.0);
     h.key(Key::F);
     assert!(h.state().camera.distance_km < 500.0);
-    h.api(vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(5) }]);
+    h.edit(|sc, s| {
+        s.set_cut_index(sc, Axis::Z, CutSide::Lo, 5);
+    });
     h.key(Key::R);
-    assert_eq!(h.state().block, svs_session::BlockState::full(h.engine.scene()));
+    assert_eq!(h.state().cuts, svs_session::Cuts::default());
 
     // Clicking and dragging on the moment-rate plot scrubs.
     let ts = h.engine.scene().frame_times_s.clone();
@@ -393,23 +397,21 @@ fn keyboard_shortcuts_and_scrubbing_drive_the_session() {
     let p = h.gui.plot_pos_of_time(ts[want]).expect("plot drawn");
     h.click(p);
     h.frame(vec![]);
-    assert!(
-        (h.state().time.frame as i64 - want as i64).abs() <= 1,
-        "frame {}",
-        h.state().time.frame
-    );
+    assert!((h.time_frame() as i64 - want as i64).abs() <= 1, "frame {}", h.time_frame());
     let q = h.gui.plot_pos_of_time(ts[12]).unwrap();
     h.drag(PointerButton::Primary, p, q, 3);
-    assert!((h.state().time.frame as i64 - 12).abs() <= 1, "frame {}", h.state().time.frame);
+    assert!((h.time_frame() as i64 - 12).abs() <= 1, "frame {}", h.time_frame());
 }
 
 #[test]
 fn slices_double_click_and_delete() {
     let mut h = Harness::new();
-    h.api(vec![Command::SetCamera { camera: look_from(&h, DVec3::new(0.6, 0.5, 1.0), 30.0) }]);
+    h.set_camera(look_from(&h, DVec3::new(0.6, 0.5, 1.0), 30.0));
     h.frame(vec![]);
     // Double-click on a cut face resets that cut.
-    h.api(vec![Command::SetCut { axis: Axis::Z, side: CutSide::Lo, to: SlicePosition::Index(6) }]);
+    h.edit(|sc, s| {
+        s.set_cut_index(sc, Axis::Z, CutSide::Lo, 6);
+    });
     h.frame(vec![]);
     let c = face_centre(&h, Face::Top);
     let p = h.screen(c);
@@ -417,17 +419,13 @@ fn slices_double_click_and_delete() {
     h.click(p);
     h.frame(vec![]);
     let s = h.state();
-    assert_eq!(
-        s.block.cuts[2][0],
-        0,
-        "top cut not reset: {:?} ({:?})",
-        s.block.cuts,
-        h.gui.message()
-    );
+    assert_eq!(s.cuts.depth_km[0], None, "top cut not reset: {:?} ({:?})", s.cuts, h.gui.message());
 
     // Shift+click on a face adds a free slice there; dragging it moves it; Delete removes it.
-    h.api(vec![Command::SetCut { axis: Axis::X, side: CutSide::Hi, to: SlicePosition::Index(25) }]);
-    h.api(vec![Command::SetCamera { camera: look_from(&h, DVec3::new(0.5, 1.0, 0.6), 30.0) }]);
+    h.edit(|sc, s| {
+        s.set_cut_index(sc, Axis::X, CutSide::Hi, 25);
+    });
+    h.set_camera(look_from(&h, DVec3::new(0.5, 1.0, 0.6), 30.0));
     h.frame(vec![]);
     let c = face_centre(&h, Face::IHi);
     h.mods = Modifiers::SHIFT;
@@ -436,39 +434,31 @@ fn slices_double_click_and_delete() {
     h.frame(vec![]);
     let s = h.state();
     assert_eq!(s.slices.len(), 1);
-    let id = s.slices[0].id;
-    assert!(
-        matches!(s.slices[0].orientation, svs_session::Orientation::EastWest { i: 25 }),
-        "{:?}",
-        s.slices[0]
-    );
-    assert_eq!(h.gui.selection(), Some(id));
+    assert_eq!(s.slices[0].axis_index(h.engine.scene()), Some((Axis::X, 25)), "{:?}", s.slices[0]);
+    assert_eq!(h.gui.selection(), Some(0));
     // The slice lies on the face: it wins the hover, and dragging it outwards moves it north.
     h.move_to(h.screen(c));
-    assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Slice(id)));
+    assert_eq!(h.gui.hover().map(|x| x.target), Some(Target::Slice(0)));
     let to = c + DVec3::Y * 1.0;
     h.drag(PointerButton::Primary, h.screen(c), h.screen(to), 4);
-    let o = h.state().slices[0].orientation;
-    let g = &h.engine.scene().grid;
-    let pos = g.user_position_km(Axis::X, o.axis_index().1 as usize);
+    let (_, index) = h.state().slices[0].axis_index(h.engine.scene()).unwrap();
+    let pos = h.engine.scene().grid.user_position_km(Axis::X, index as usize);
     assert!((pos - to.y).abs() <= 0.1 + 1e-9, "slice at {pos} km, want {}", to.y);
     h.key(Key::Delete);
     assert!(h.state().slices.is_empty());
 }
 
 #[test]
-fn gui_follows_commands_from_the_api() {
+fn gui_follows_state_edits_from_outside() {
     let mut h = Harness::new();
-    h.api(vec![Command::SetCamera { camera: look_from(&h, DVec3::new(0.6, 1.0, 0.5), 30.0) }]);
+    h.set_camera(look_from(&h, DVec3::new(0.6, 1.0, 0.5), 30.0));
     h.frame(vec![]);
-    // An agent moves the north face; the GUI's hover read-out and its next drag start there.
-    h.api(vec![Command::SetCut {
-        axis: Axis::X,
-        side: CutSide::Hi,
-        to: SlicePosition::PositionKm(11.0),
-    }]);
+    // The north face moves from outside the GUI; its hover read-out and next drag start there.
+    h.edit(|sc, s| {
+        s.set_cut(sc, Axis::X, CutSide::Hi, 11.0);
+    });
     h.frame(vec![]);
-    let at = interact::face_position_km(&h.engine.scene().grid, &h.state().block, Face::IHi);
+    let at = interact::face_position_km(h.engine.scene(), &h.state(), Face::IHi);
     assert!((at - 11.0).abs() < 0.11);
     let c = face_centre(&h, Face::IHi);
     h.move_to(h.screen(c));
@@ -483,22 +473,19 @@ fn gui_follows_commands_from_the_api() {
         (after - want).abs() <= 0.1 + 1e-9 && (after - (at - 1.5)).abs() <= 0.1 + 1e-9,
         "{after}"
     );
-    // The status the API sees carries the GUI's view rectangle.
-    h.engine.tick(Instant::now());
-    let rect = h.engine.status().gui_view_rect.expect("gui view rect");
-    assert!(rect[2] > 100.0 && rect[3] > 100.0, "{rect:?}");
+    // The GUI knows its 3D view's pixel size (shown in the side panel).
+    let [w, hgt] = h.gui.view_px();
+    assert!(w > 100 && hgt > 100, "{w}x{hgt}");
 }
 
 #[test]
 fn ve_two_face_drag_follows_the_pointer() {
     // Vertical exaggeration scales the screen, not the cut: a 1 km depth drag stays 1 km.
     let mut h = Harness::new();
-    h.api(vec![Command::SetCamera {
-        camera: CameraPatch {
-            vertical_exaggeration: Some(2.0),
-            ..look_from(&h, DVec3::new(0.7, 0.9, 0.3), 30.0)
-        },
-    }]);
+    h.set_camera(Camera {
+        vertical_exaggeration: 2.0,
+        ..look_from(&h, DVec3::new(0.7, 0.9, 0.3), 30.0)
+    });
     h.frame(vec![]);
     for face in [Face::IHi, Face::Top] {
         let (before, after, want) = drag_face(&mut h, face, 1.0);
@@ -520,12 +507,11 @@ fn dragging_and_hovering_faces_on_the_hill() {
     for face in [Face::Top, Face::IHi, Face::ILo, Face::JHi, Face::JLo] {
         let n = face.outward_normal();
         let (a, b) = others(n);
-        h.api(vec![
-            Command::ResetCuts,
-            Command::SetCamera {
-                camera: look_from(&h, n + a * 0.6 + b * 0.45 + DVec3::Z * 0.3, 30.0),
-            },
-        ]);
+        let cam = look_from(&h, n + a * 0.6 + b * 0.45 + DVec3::Z * 0.3, 30.0);
+        h.edit(|_, s| {
+            s.reset_cuts();
+            s.camera = cam;
+        });
         h.frame(vec![]);
         let c = topo.displace_km(face_centre(&h, face));
         h.move_to(h.screen(c));
@@ -544,7 +530,7 @@ fn dragging_and_hovering_faces_on_the_hill() {
         }
         assert!(off_flat > 0.05, "{face:?}: outline only {off_flat} km off the flat rectangle");
         let d = 1.0;
-        let before = interact::face_position_km(&g, &h.state().block, face);
+        let before = interact::face_position_km(h.engine.scene(), &h.state(), face);
         let want = interact::user_position_of(
             face.axis(),
             interact::flat_point(h.engine.scene(), c - n * d),
@@ -552,16 +538,17 @@ fn dragging_and_hovering_faces_on_the_hill() {
         let (p, q) = (h.screen(c), h.screen(c - n * d));
         assert!((q - p).length() > 12.0, "{face:?}: drag only {} pt", (q - p).length());
         h.drag(PointerButton::Primary, p, q, 5);
-        let after = interact::face_position_km(&g, &h.state().block, face);
+        let after = interact::face_position_km(h.engine.scene(), &h.state(), face);
         let half = h_km(&h, face) / 2.0 + 1e-9;
         assert!((after - want).abs() <= half, "{face:?}: {before} -> {after}, want {want}");
         assert!((after - before).abs() > 0.5, "{face:?}: did not move ({before} -> {after})");
     }
     // Hovering the hill's flank hits the top face at the displayed point.
-    h.api(vec![
-        Command::ResetCuts,
-        Command::SetCamera { camera: look_from(&h, DVec3::new(0.3, 0.5, 1.0), 30.0) },
-    ]);
+    let cam = look_from(&h, DVec3::new(0.3, 0.5, 1.0), 30.0);
+    h.edit(|_, s| {
+        s.reset_cuts();
+        s.camera = cam;
+    });
     h.frame(vec![]);
     let node = [14usize, 20, 0];
     let p = topo.displace_km(g.node_world_km(node));
@@ -601,5 +588,52 @@ fn view_shows_a_loading_state_before_the_first_frame() {
         })
         .collect();
     assert!(texts.iter().any(|t| t.starts_with("Loading synthetic")), "{texts:?}");
-    assert_eq!(engine.status().frame_stats.presented, 0);
+    assert_eq!(engine.stats().frame.presented, 0);
+}
+
+/// "Copy view state" then `svs render`'s path (`spec::load`, a fresh engine from that
+/// state, a screenshot at the 3D view's size) reproduces the GUI's frame exactly.
+#[test]
+fn copied_view_state_renders_the_guis_frame() {
+    let mut h = Harness::new();
+    h.set_camera(look_from(&h, DVec3::new(0.6, 0.8, 0.5), 25.0));
+    h.edit(|sc, s| {
+        s.set_frame(sc, 23);
+        s.set_cut(sc, Axis::X, CutSide::Hi, 6.0);
+        s.add_slice(sc, Axis::Y, 3.1);
+        s.slices[0].layer = svs_session::SliceLayer::Vs;
+    });
+    let t0 = Instant::now();
+    loop {
+        h.frame(vec![]);
+        if h.engine.stats().ready {
+            break;
+        }
+        assert!(t0.elapsed().as_secs() < 20, "GUI frame not ready");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (gui_px, size) = h.engine.read_frame_rgba().expect("GUI frame");
+    assert_eq!(size, h.gui.view_px());
+    let json: serde_json::Value =
+        serde_json::from_str(&svs_gui::view_state_json(&h.state())).unwrap();
+
+    let store = fixture("fake_single");
+    let scene = svs_store::scene_info(&*store);
+    let (state, notes) = svs_session::spec::load(&scene, json).expect("loads");
+    assert!(notes.is_empty(), "the copied state is canonical: {notes:?}");
+    assert_eq!(state, h.state());
+    let opts = EngineOptions {
+        auto_tick: None,
+        viewport: size,
+        initial_view: Some(state),
+        ..EngineOptions::default()
+    };
+    let e = Engine::start(store, Some(svs_render::GpuContext::for_tests()), opts).unwrap();
+    // The scene only: the overlays are the same `overlay::paint_with` in both, painted by
+    // egui over the frame in the window and over the screenshot by `svs render`.
+    let timeout = std::time::Duration::from_secs(30);
+    let px = e.screenshot_rgba_with(size[0], size[1], false, timeout).unwrap();
+    e.shutdown();
+    let differ = px.iter().zip(&gui_px).filter(|(a, b)| a != b).count();
+    assert_eq!(differ, 0, "{differ} bytes differ at {size:?}");
 }

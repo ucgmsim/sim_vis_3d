@@ -3,32 +3,26 @@
 
 mod common;
 
-use common::{Counting, Kind, engine, gpu, options, submit, tick_until, tick_until_ready};
+use common::{Counting, Kind, edit, engine, gpu, options, tick_until, tick_until_ready};
 use glam::{DVec3, DVec4};
 use std::time::{Duration, Instant};
 use svs_core::Camera;
 use svs_engine::Engine;
-use svs_session::{CameraPatch, Command};
 
 const VIEW: [u32; 2] = [400, 300];
 const CHUNK: usize = 4;
 
 /// A top-down close-up of the domain centre, offset by `dx_km` east.
-fn close_up(e: &Engine, dx_km: f64) -> u64 {
+fn close_up(e: &Engine, dx_km: f64) {
     let g = e.scene().grid;
     let c = g.node_world_km(g.shape.map(|n| n / 2));
-    submit(
-        e,
-        vec![Command::SetCamera {
-            camera: CameraPatch {
-                target_km: Some([c.x + dx_km, c.y, 0.0]),
-                distance_km: Some(1.5),
-                pitch_deg: Some(90.0),
-                yaw_deg: Some(180.0),
-                ..Default::default()
-            },
-        }],
-    )
+    edit(e, |_, s| {
+        let cam = &mut s.camera;
+        cam.target_km = [c.x + dx_km, c.y, 0.0];
+        cam.distance_km = 1.5;
+        cam.pitch_deg = 90.0;
+        cam.yaw_deg = 180.0;
+    });
 }
 
 /// The level-0 node box `[[i_lo, i_hi], [j_lo, j_hi]]` (fractional) of the ground (z = 0)
@@ -68,7 +62,7 @@ fn only_the_chunks_the_view_needs_are_requested() {
     let crops = surface_crops(&store);
     assert!(!crops.is_empty(), "the close-up reads the surface");
     let shape = e.scene().grid.shape;
-    let seen = seen_nodes(&e, &e.snapshot().state.camera);
+    let seen = seen_nodes(&e, &e.state().camera);
     for (level, crop) in crops {
         assert_eq!(level, 0, "a 1.5 km top-down view needs level 0");
         let crop = crop.expect("a close-up surface read is cropped");
@@ -118,18 +112,18 @@ fn a_scrub_shows_the_coarse_frame_first_then_refines() {
     close_up(&e, 0.0);
     tick_until_ready(&e);
     store.set_planes_open(false);
-    submit(&e, vec![Command::SetFrame { frame: 7 }]);
-    tick_until(&e, |e| e.status().shown_frame == 7);
-    let st = e.status();
-    assert!(!st.frame_stats.complete && !st.ready, "{st:?}");
+    edit(&e, |sc, s| s.set_frame(sc, 7));
+    tick_until(&e, |e| e.stats().frame.frame == 7);
+    let st = e.stats();
+    assert!(!st.frame.complete && !st.ready, "{st:?}");
     let coarse = (e.scene().levels.len() - 1) as u8;
-    let top = st.frame_stats.levels.iter().find(|l| l.plane == "face:top").unwrap();
+    let top = st.frame.levels.iter().find(|l| l.plane == "face:top").unwrap();
     assert_eq!((top.level, top.shown), (0, Some(coarse)), "drawn from the coarse volume");
     store.set_planes_open(true);
     tick_until_ready(&e);
-    let st = e.status();
-    let top = st.frame_stats.levels.iter().find(|l| l.plane == "face:top").unwrap();
-    assert!(st.frame_stats.complete && top.shown == Some(0), "{st:?}");
+    let st = e.stats();
+    let top = st.frame.levels.iter().find(|l| l.plane == "face:top").unwrap();
+    assert!(st.frame.complete && top.shown == Some(0), "{st:?}");
 }
 
 fn background_pixels(rgba: &[u8]) -> usize {
@@ -144,7 +138,7 @@ fn a_cropped_close_up_draws_as_the_whole_plane_does() {
         let store = Counting::single();
         let store = if chunked { store.with_chunk([CHUNK; 2]) } else { store };
         let e = engine(store.clone(), Some(gpu.clone()), options(2, VIEW));
-        submit(&e, vec![Command::SetFrame { frame: 12 }]);
+        edit(&e, |sc, s| s.set_frame(sc, 12));
         close_up(&e, 0.4);
         tick_until_ready(&e);
         let crops = surface_crops(&store);
@@ -167,18 +161,19 @@ fn outside_a_stale_crop_the_coarse_volume_leaves_no_pixel_blank() {
     // The new crop never arrives: the old one is gone and the face is drawn from the
     // coarse volume (whole, then around any resident crop).
     store.set_planes_open(false);
-    let rev = close_up(&e, 1.5);
+    let before = e.stats().frame.presented;
+    close_up(&e, 1.5);
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_millis(300) {
         e.tick(Instant::now());
         std::thread::sleep(Duration::from_millis(5));
     }
-    let st = e.status();
-    assert!(st.frame_stats.revision == rev && !st.frame_stats.complete, "{st:?}");
+    let st = e.stats();
+    assert!(st.frame.presented > before && !st.frame.complete, "{st:?}");
     assert_eq!(background_pixels(&e.read_frame_rgba().unwrap().0), 0, "nothing blank");
     store.set_planes_open(true);
     tick_until_ready(&e);
-    assert!(e.status().frame_stats.complete);
+    assert!(e.stats().frame.complete);
     assert_eq!(background_pixels(&e.read_frame_rgba().unwrap().0), 0);
 }
 
@@ -191,18 +186,13 @@ fn a_close_side_face_reads_only_the_columns_in_view() {
     // From the south, 1.5 km from the middle of the low-i face (world Y ↔ i).
     let g = e.scene().grid;
     let c = g.node_world_km([0, g.shape[1] / 2, g.shape[2] / 2]);
-    submit(
-        &e,
-        vec![Command::SetCamera {
-            camera: CameraPatch {
-                target_km: Some([c.x, c.y, c.z]),
-                distance_km: Some(1.5),
-                pitch_deg: Some(5.0),
-                yaw_deg: Some(180.0),
-                ..Default::default()
-            },
-        }],
-    );
+    edit(&e, |_, s| {
+        let cam = &mut s.camera;
+        cam.target_km = [c.x, c.y, c.z];
+        cam.distance_km = 1.5;
+        cam.pitch_deg = 5.0;
+        cam.yaw_deg = 180.0;
+    });
     tick_until_ready(&e);
     let planes: Vec<_> = store
         .calls()

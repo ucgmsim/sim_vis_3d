@@ -29,7 +29,7 @@ use svs_core::{Axis, Companding, DisplayKind, Scale};
 use svs_engine::{DataKey, Source};
 use svs_render::upload::plane_index_at_level;
 use svs_render::{GpuTex, TexPlace, wave_normalisers};
-use svs_session::{Orientation, SliceLayer};
+use svs_session::SliceLayer;
 use svs_store::{SceneStore, StaticField, TexBuf, TexFrame};
 
 const KPP: f64 = 0.025; // km per pixel: 8 px per 200 m texel
@@ -110,13 +110,12 @@ fn depth_slice_probes_every_kind_and_scale() {
     let mut floor_probes = 0usize;
     for k in [0usize, 7] {
         for &(kind, scale, vmax, decades) in cases {
-            let mut state =
-                bare_state(&fx.scene, &[(Orientation::Depth { k: k as u32 }, SliceLayer::Wave)]);
+            let mut state = bare_state(&fx.scene, &[(Axis::Z, k as u32, SliceLayer::Wave)]);
             state.display.kind = kind;
             state.display.scale = scale;
             state.display.vmax = vmax;
             state.display.decades = decades;
-            state.time.frame = frame as u32;
+            state.set_frame(&fx.scene, frame as u32);
             let img = fx.render(&state, &cam, size, all);
             save(&format!("probe_depth_k{k}_{kind:?}_{scale:?}.png"), &img);
             let (norm, _) = wave_normalisers(&fx.scene, &state);
@@ -165,9 +164,8 @@ fn level_one_samples_its_own_node_centres() {
     // What a renderer without the (f − 1)·h/2 level offset would sample, in level indices.
     let shift = f1.map(|f| (f64::from(f) - 1.0) / (2.0 * f64::from(f)));
     for k0 in [1usize, 6] {
-        let mut state =
-            bare_state(&fx.scene, &[(Orientation::Depth { k: k0 as u32 }, SliceLayer::Wave)]);
-        state.time.frame = frame as u32;
+        let mut state = bare_state(&fx.scene, &[(Axis::Z, k0 as u32, SliceLayer::Wave)]);
+        state.set_frame(&fx.scene, frame as u32);
         let (norm, _) = wave_normalisers(&fx.scene, &state);
         let img = fx.render(&state, &cam, size, volumes);
         save(&format!("probe_L1_k{k0}.png"), &img);
@@ -244,20 +242,17 @@ fn step_feature_lands_on_the_same_pixel_at_every_level() {
         // for the step in k.
         let (orientation, cam_base, along_x, size) = match axis {
             Axis::Z => (
-                Orientation::EastWest { i: 20 },
+                (Axis::X, 20),
                 ortho_camera(g.node_world_km([20, 18, 10]), 180.0, 0.0, KPP, [304, 176]),
                 false,
                 [304u32, 176u32],
             ),
-            _ => (
-                Orientation::Depth { k: 4 },
-                map_camera(&fx.scene, KPP, [304, 336]),
-                axis == Axis::Y,
-                [304, 336],
-            ),
+            _ => {
+                ((Axis::Z, 4), map_camera(&fx.scene, KPP, [304, 336]), axis == Axis::Y, [304, 336])
+            }
         };
         let cam = align(cam_base, size, g.node_world_km([20, 18, 10]), KPP);
-        let mut state = bare_state(&fx.scene, &[(orientation, SliceLayer::Wave)]);
+        let mut state = bare_state(&fx.scene, &[(orientation.0, orientation.1, SliceLayer::Wave)]);
         state.display.kind = DisplayKind::Mag;
         state.display.scale = Some(Scale::Log);
         state.display.vmax = Some(comp.vclip);
@@ -328,11 +323,11 @@ fn sections_east_west_and_north_south_at_every_level() {
     let lut = lut(&fx, kind);
     // E–W at i = 20 (constant world Y) from the south and from the north; N–S at j = 10
     // (constant world X) from the east and from the west.
-    let views: [(Orientation, Axis, usize, f64); 4] = [
-        (Orientation::EastWest { i: 20 }, Axis::X, 20, 180.0),
-        (Orientation::EastWest { i: 20 }, Axis::X, 20, 0.0),
-        (Orientation::NorthSouth { j: 10 }, Axis::Y, 10, 90.0),
-        (Orientation::NorthSouth { j: 10 }, Axis::Y, 10, 270.0),
+    let views: [((Axis, u32), Axis, usize, f64); 4] = [
+        ((Axis::X, 20), Axis::X, 20, 180.0),
+        ((Axis::X, 20), Axis::X, 20, 0.0),
+        ((Axis::Y, 10), Axis::Y, 10, 90.0),
+        ((Axis::Y, 10), Axis::Y, 10, 270.0),
     ];
     for (orientation, axis, index, yaw) in views {
         let a = axis.index();
@@ -346,8 +341,8 @@ fn sections_east_west_and_north_south_at_every_level() {
             g.node_world_km(centre),
             KPP,
         );
-        let mut state = bare_state(&fx.scene, &[(orientation, SliceLayer::Wave)]);
-        state.time.frame = frame as u32;
+        let mut state = bare_state(&fx.scene, &[(orientation.0, orientation.1, SliceLayer::Wave)]);
+        state.set_frame(&fx.scene, frame as u32);
         let (norm, _) = wave_normalisers(&fx.scene, &state);
         // (name, image, factors, data, index of the slice in the data along the normal)
         let mut paths = vec![(
@@ -438,7 +433,7 @@ fn rupture_slip_before_during_after() {
     for (case, t) in [(0usize, first - 0.05), (1, mid), (2, 50.0)] {
         let mut state = bare_state(&fx.scene, &[]);
         state.layers.rupture = true;
-        state.time.time_s = t;
+        state.time_s = t;
         let img = fx.render(&state, &cam, size, none);
         save(&format!("rupture_t{t:.2}.png"), &img);
         let mut tally = Tally::default();
@@ -482,7 +477,7 @@ fn markers_follow_the_camera_projection() {
     // with svs-core's `Camera::project` (the same matrices; the shader exaggerates Z).
     let fx = Fixture::new();
     let mut state = bare_state(&fx.scene, &[]);
-    state.time.frame = 10;
+    state.set_frame(&fx.scene, 10);
     // Markers are depth-tested, so no slice may hide them here.
     state.layers.hypocentre = true;
     let mut cam = state.camera.clone();
@@ -514,10 +509,9 @@ fn code_zero_draws_the_floor_colour() {
     let k = 3;
     // Linear scale: s = 0 (LUT entry 0) only at the floor, so the floor colour is
     // distinguishable from the neighbours' values.
-    let mut state =
-        bare_state(&fx.scene, &[(Orientation::Depth { k: k as u32 }, SliceLayer::Wave)]);
+    let mut state = bare_state(&fx.scene, &[(Axis::Z, k as u32, SliceLayer::Wave)]);
     state.display.scale = Some(Scale::Linear);
-    state.time.frame = frame as u32;
+    state.set_frame(&fx.scene, frame as u32);
     let (norm, _) = wave_normalisers(&fx.scene, &state);
     let lut = lut(&fx, state.display.kind);
     let plan = fx.slices_plan(&state, &cam, size);
@@ -568,9 +562,9 @@ fn vs_and_wave_over_vs() {
         let (q, comp) =
             (if kind == DisplayKind::PeakMag { &peak_data } else { &data }).buf.codes().unwrap();
         for layer in [SliceLayer::Vs, SliceLayer::WaveOverVs { wave_opacity: opacity }] {
-            let mut state = bare_state(&fx.scene, &[(Orientation::Depth { k }, layer)]);
+            let mut state = bare_state(&fx.scene, &[(Axis::Z, k, layer)]);
             state.display.kind = kind;
-            state.time.frame = frame as u32;
+            state.set_frame(&fx.scene, frame as u32);
             let (norm, _) = wave_normalisers(&fx.scene, &state);
             let img = fx.render(&state, &cam, size, all);
             save(&format!("vs_{kind:?}_{layer:?}.png"), &img);
@@ -660,7 +654,7 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
     // The surface is the block's top face.
     let mut state = bare_state(&fx.scene, &[]);
     state.layers.surface = true;
-    state.time.frame = frame as u32;
+    state.set_frame(&fx.scene, frame as u32);
     state.display.vmax = Some(0.002); // the volume's range: the surface must ignore it
     let (vol_norm, surf_norm) = wave_normalisers(&fx.scene, &state);
     assert_ne!(vol_norm.vmax, surf_norm.vmax);
@@ -711,11 +705,11 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
     }
     // A visible depth slice at k = 0 replaces the surface (and uses the volume's range):
     // the block cut along i so that it does not hide the slice.
-    let mut top = bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Wave)]);
+    let mut top = bare_state(&fx.scene, &[(Axis::Z, 0, SliceLayer::Wave)]);
     top.layers.surface = true;
-    top.time.frame = frame as u32;
+    top.set_frame(&fx.scene, frame as u32);
     top.display.vmax = Some(0.002);
-    top.block.cuts[0][1] = g.shape[0] as u32 - 2;
+    cut_at(&fx.scene, &mut top, 0, 1, g.shape[0] as u32 - 2);
     let plan = fx.block_plan(&top, &cam, size);
     assert!(plan.pieces.iter().all(|p| !p.surface), "the surface is drawn");
     let img = fx.draw(&top, &cam, size, &plan, &fx.textures(&plan, all));
@@ -734,10 +728,9 @@ fn surface_uses_its_own_range_at_every_level_and_hides_under_a_top_depth_slice()
 #[test]
 fn default_view_is_deterministic_and_non_uniform() {
     let fx = Fixture::new();
-    let mut state = svs_session::ViewState::with_sections(&fx.scene);
+    let mut state = with_sections(&fx.scene);
     state.layers.isochrones = true;
-    state.time.time_s = 0.9;
-    state.time.frame = 30;
+    state.set_frame(&fx.scene, 30);
     let size = [800u32, 500u32];
     let a = fx.render_block(&state, &state.camera, size, all);
     let b = fx.render_block(&state, &state.camera, size, all);
@@ -757,7 +750,7 @@ fn missing_data_draws_masked_grey() {
     let size = [304u32, 336u32];
     let cam = map_camera(&fx.scene, KPP, size);
     for layer in [SliceLayer::Wave, SliceLayer::Vs] {
-        let state = bare_state(&fx.scene, &[(Orientation::Depth { k: 5 }, layer)]);
+        let state = bare_state(&fx.scene, &[(Axis::Z, 5, layer)]);
         let img = fx.render(&state, &cam, size, none);
         let px = node_pixel(&cam, size, g.node_world_km([20, 18, 5]));
         assert_eq!(img.at_px(px), colour::MASKED_RGB, "{layer:?}");
@@ -781,8 +774,7 @@ fn markers_behind_surfaces_draw_in_the_occluded_style() {
         cam.yaw_deg = 200.0;
         cam.pitch_deg = 60.0;
         let star = |k: u32| {
-            let mut state =
-                bare_state(&fx.scene, &[(Orientation::Depth { k }, SliceLayer::Relief)]);
+            let mut state = bare_state(&fx.scene, &[(Axis::Z, k, SliceLayer::Relief)]);
             state.layers.hypocentre = true;
             let img = fx.render(&state, &cam, size, none);
             save(&format!("markers_occlusion_k{k}_hill{hill}.png"), &img);
@@ -831,7 +823,7 @@ fn vs_overlay_from_codes_matches_the_float_path() {
     let [p1, p99] = fx.scene.vs_range_m_s.unwrap();
     let vs_norm = vs_normaliser(p1, p99).unwrap();
     let k = 2;
-    let state = bare_state(&fx.scene, &[(Orientation::Depth { k }, SliceLayer::Vs)]);
+    let state = bare_state(&fx.scene, &[(Axis::Z, k, SliceLayer::Vs)]);
     // The plan's Vs field alone resident, from `vs`.
     let plan = fx.slices_plan(&state, &cam, size);
     let [key] = plan.statics[..] else { panic!("{:?}", plan.statics) };
@@ -884,7 +876,7 @@ fn level_one_side_face_meets_the_level_zero_surface() {
     // The block's faces: the top from the surface at level 0, the sides at level 1.
     let mut state = bare_state(&fx.scene, &[]);
     state.layers.surface = true;
-    state.time.frame = 20;
+    state.set_frame(&fx.scene, 20);
     let size = [512u32, 400];
     let centre = g.node_world_km([g.shape[0] / 2, g.shape[1] / 2, 0]);
     for (yaw, pitch, ve) in [(0.0, 30.0, 1.0), (20.0, 35.0, 3.0), (-35.0, 20.0, 3.0)] {
@@ -963,12 +955,12 @@ fn cropped_textures_draw_in_place_with_the_coarse_volume_around_them() {
     let crop = [[8, 24], [12, 28]];
     for depth_plane in [false, true] {
         let mut state = if depth_plane {
-            bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Wave)])
+            bare_state(&fx.scene, &[(Axis::Z, 0, SliceLayer::Wave)])
         } else {
             bare_state(&fx.scene, &[])
         };
         state.layers.surface = !depth_plane;
-        state.time.frame = frame as u32;
+        state.set_frame(&fx.scene, frame as u32);
         let whole_t = if depth_plane {
             fx.store.read_grid_plane(0, Axis::Z, 0, frame, 0, None).unwrap()
         } else {

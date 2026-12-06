@@ -1,5 +1,5 @@
 //! Residency against a counting store, without a GPU: what is
-//! requested, from which thread, what is dropped, the decode-ahead ring and ready_revision.
+//! requested, from which thread, what is dropped, the decode-ahead ring and readiness.
 
 mod common;
 
@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use svs_core::Axis;
 use svs_engine::{Source, values_of};
-use svs_session::{Command, SliceSpec};
+use svs_session::{CutSide, DisplayKind, SliceLayer};
 
 /// A camera from the south-west (the initial one): faces i = lo, j = lo and the top.
 #[test]
@@ -17,14 +17,11 @@ fn back_faces_and_hidden_slices_are_never_requested() {
     let e = engine(store.clone(), None, options(3, [4000, 3000]));
     let scene = e.scene().clone();
     // A hidden free slice and a visible one inside the uncut block.
-    submit(
-        &e,
-        vec![
-            Command::AddSlice { spec: SliceSpec::Depth { depth_km: 1.0 }, label: None },
-            Command::AddSlice { spec: SliceSpec::Depth { depth_km: 2.0 }, label: None },
-            Command::SetSliceVisible { id: 1, visible: false },
-        ],
-    );
+    edit(&e, |sc, s| {
+        s.add_slice(sc, Axis::Z, 1.0);
+        s.add_slice(sc, Axis::Z, 2.0);
+        s.slices[0].visible = false;
+    });
     tick_until_ready(&e);
     let p = e.current_plan().unwrap();
     let labels: Vec<String> = p.pieces.iter().map(|p| p.label()).collect();
@@ -56,12 +53,7 @@ fn back_faces_and_hidden_slices_are_never_requested() {
 
     // From the north-east above: the other two side faces.
     store.clear();
-    submit(
-        &e,
-        vec![Command::SetCamera {
-            camera: svs_session::CameraPatch { yaw_deg: Some(45.0), ..Default::default() },
-        }],
-    );
+    edit(&e, |_, s| s.camera.yaw_deg = 45.0);
     tick_until_ready(&e);
     let ni = scene.grid.shape[0] - 1;
     let nj = scene.grid.shape[1] - 1;
@@ -76,14 +68,7 @@ fn back_faces_and_hidden_slices_are_never_requested() {
     // Cutting the top exposes the depth-2 km slice region: the top face is now a k plane
     // read from the volume dataset, the surface is not read.
     store.clear();
-    submit(
-        &e,
-        vec![Command::SetCut {
-            axis: svs_session::Axis::Z,
-            side: svs_session::CutSide::Lo,
-            to: svs_session::SlicePosition::Index(5),
-        }],
-    );
+    edit(&e, |sc, s| s.set_cut_index(sc, Axis::Z, CutSide::Lo, 5));
     tick_until_ready(&e);
     let calls = store.calls();
     assert!(calls.iter().any(|c| c.kind == Kind::Plane(Axis::Z, 5)), "{calls:?}");
@@ -103,8 +88,8 @@ fn level_zero_is_not_requested_when_a_coarser_level_suffices() {
     assert!(calls.iter().all(|c| c.level == 1), "level 0 requested: {calls:?}");
     // Coarsest-level side faces come from the resident volume: no plane reads at all.
     assert!(calls.iter().all(|c| !matches!(c.kind, Kind::Plane(..))), "{calls:?}");
-    let st = e.status();
-    assert_eq!(st.frame_stats.values_decoded, {
+    let st = e.stats();
+    assert_eq!(st.frame.values_decoded, {
         let s = e.scene();
         values_of(s, &svs_engine::DataKey { grid: 0, source: Source::Volume, level: 1, frame: 0 })
             + values_of(
@@ -123,7 +108,10 @@ fn level_zero_is_not_requested_when_a_coarser_level_suffices() {
 fn the_render_thread_makes_no_store_calls() {
     let store = Counting::single();
     let e = engine(store.clone(), None, options(2, [1600, 1000]));
-    submit(&e, vec![Command::SetLooping { looping: true }, Command::Play]);
+    edit_playback(&e, |sc, s, p| {
+        p.looping = true;
+        p.play(sc, s);
+    });
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_millis(600) {
         e.tick(Instant::now());
@@ -133,7 +121,7 @@ fn the_render_thread_makes_no_store_calls() {
     let calls = store.calls();
     assert!(calls.len() > 10, "playback decoded: {}", calls.len());
     assert!(calls.iter().all(|c| c.thread != me), "a store call ran on the ticking thread");
-    assert!(e.status().frame_stats.presented > 2);
+    assert!(e.stats().frame.presented > 2);
 }
 
 #[test]
@@ -148,10 +136,10 @@ fn stale_requests_are_dropped_after_a_scrub() {
         assert!(t0.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(1));
     }
-    let queued = e.status().pending.decode_jobs;
+    let queued = e.stats().pending_decodes;
     assert!(queued >= 3, "frame 0's requests queued: {queued}");
     // Scrub.
-    submit(&e, vec![Command::SetFrame { frame: 30 }]);
+    edit(&e, |sc, s| s.set_frame(sc, 30));
     e.tick(Instant::now());
     store.set_open(true);
     tick_until_ready(&e);
@@ -178,7 +166,10 @@ fn decode_ahead_fills_the_ring_in_the_play_direction_within_the_cap() {
     opts.ring_bytes = 5 * set + set / 2;
     let e = engine(store.clone(), None, opts.clone());
     tick_until_ready(&e);
-    submit(&e, vec![Command::SetFrame { frame: 20 }, Command::Play]);
+    edit_playback(&e, |sc, s, p| {
+        s.set_frame(sc, 20);
+        p.play(sc, s);
+    });
     // The same instant on every tick: one advance (the first is due at once), then the
     // period never elapses and the ring fills behind it.
     let now = Instant::now();
@@ -187,9 +178,7 @@ fn decode_ahead_fills_the_ring_in_the_play_direction_within_the_cap() {
         loop {
             e.tick(now);
             let frames: BTreeSet<u32> = e.resident_keys().iter().map(|k| k.frame).collect();
-            if frames.iter().copied().eq(want.iter().copied())
-                && e.status().pending.decode_jobs == 0
-            {
+            if frames.iter().copied().eq(want.iter().copied()) && e.stats().pending_decodes == 0 {
                 assert!(e.resident_bytes() <= opts.ring_bytes, "{} > cap", e.resident_bytes());
                 return;
             }
@@ -198,46 +187,38 @@ fn decode_ahead_fills_the_ring_in_the_play_direction_within_the_cap() {
         }
     };
     check(&e, &[21, 22, 23, 24, 25]);
-    assert_eq!(e.snapshot().state.time.frame, 21);
+    assert_eq!(e.state().frame(e.scene()), 21);
     // Backwards.
-    submit(&e, vec![Command::SetDirection { direction: -1 }]);
+    edit_playback(&e, |_, _, p| p.direction = -1);
     check(&e, &[17, 18, 19, 20, 21]);
 }
 
 #[test]
-fn ready_revision_advances_only_when_planes_are_resident() {
+fn ready_only_when_planes_are_resident() {
     let store = Counting::single();
     let e = engine(store.clone(), None, options(2, [4000, 3000]));
     tick_until_ready(&e);
-    assert_eq!(e.status().ready_revision, 0);
     store.set_open(false);
-    let rev = submit(&e, vec![Command::SetFrame { frame: 7 }]);
+    edit(&e, |sc, s| s.set_frame(sc, 7));
     for _ in 0..20 {
         e.tick(Instant::now());
         std::thread::sleep(Duration::from_millis(2));
     }
-    let st = e.status();
-    assert!(st.ready_revision < rev && !st.ready, "{st:?}");
-    assert_eq!(st.shown_frame, 0, "the last complete frame stays up");
-    assert!(e.wait_ready_blocking(rev, Duration::from_millis(50), false).is_err());
+    let st = e.stats();
+    assert!(!st.ready, "{st:?}");
+    assert_eq!(st.frame.frame, 0, "the last complete frame stays up");
     store.set_open(true);
     tick_until_ready(&e);
-    let st = e.status();
-    assert_eq!((st.ready_revision, st.ready, st.shown_frame), (rev, true, 7));
-    assert!(st.frame_stats.complete);
+    let st = e.stats();
+    assert_eq!((st.ready, st.frame.frame), (true, 7));
+    assert!(st.frame.complete);
     // A camera-only change that keeps the levels is ready at once (no new requests).
     store.clear();
-    let rev = submit(
-        &e,
-        vec![Command::SetCamera {
-            camera: svs_session::CameraPatch {
-                distance_km: Some(e.snapshot().state.camera.distance_km * 1.001),
-                ..Default::default()
-            },
-        }],
-    );
+    let before = e.stats().frame.presented;
+    edit(&e, |_, s| s.camera.distance_km *= 1.001);
     e.tick(Instant::now());
-    assert_eq!(e.status().ready_revision, rev);
+    let st = e.stats();
+    assert!(st.ready && st.frame.presented > before, "{st:?}");
     assert!(store.calls().is_empty());
 }
 
@@ -257,28 +238,19 @@ fn absent_volume_levels_are_never_requested() {
         assert_eq!(pl.level, want, "{} at a 4000 px view", pl.label());
     }
     assert!(store.calls().iter().any(|c| c.kind == Kind::Surface && c.level == 0));
-    let views = [
-        vec![Command::AddSlice { spec: SliceSpec::Depth { depth_km: 2.0 }, label: None }],
-        vec![Command::SetCut {
-            axis: svs_session::Axis::Z,
-            side: svs_session::CutSide::Lo,
-            to: svs_session::SlicePosition::Index(5),
-        }],
-        vec![Command::SetDisplay {
-            display: svs_session::DisplayPatch {
-                face_layer: Some(svs_session::SliceLayer::WaveOverVs { wave_opacity: 0.5 }),
-                ..Default::default()
-            },
-        }],
-        vec![Command::SetDisplay {
-            display: svs_session::DisplayPatch {
-                kind: Some(svs_core::DisplayKind::PeakMag),
-                ..Default::default()
-            },
-        }],
+    type View = fn(&svs_core::SceneInfo, &mut svs_session::ViewState);
+    let views: [View; 4] = [
+        |sc, s| {
+            s.add_slice(sc, Axis::Z, 2.0);
+        },
+        |sc, s| {
+            s.set_cut_index(sc, Axis::Z, CutSide::Lo, 5);
+        },
+        |_, s| s.display.face_layer = SliceLayer::WaveOverVs { wave_opacity: 0.5 },
+        |_, s| s.display.kind = DisplayKind::PeakMag,
     ];
-    for commands in views {
-        submit(&e, commands);
+    for view in views {
+        edit(&e, view);
         tick_until_ready(&e);
     }
     let calls = store.calls();

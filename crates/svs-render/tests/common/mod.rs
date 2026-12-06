@@ -14,10 +14,10 @@ use glam::DVec3;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use svs_core::colour::{self, Lut, Luts, lut_index};
-use svs_core::{Camera, Companding, LevelInfo, Projection, SceneInfo};
+use svs_core::{Axis, Camera, Companding, LevelInfo, Projection, SceneInfo};
 use svs_engine::{DataKey, Owner, Plan, Source};
 use svs_render::{FrameView, GpuContext, GpuTex, RenderTarget, Renderer, StaticScene};
-use svs_session::{Layers, Orientation, Slice, SliceLayer, ViewState};
+use svs_session::{CutSide, Layers, Slice, SliceLayer, ViewState};
 use svs_store::{Hdf5Store, SceneStore, StaticField, TexBuf, TexFrame};
 
 /// `fake_single.svs.h5`: one flat Cartesian grid (40 x 36 x 20 at 200 m, 60 frames) with a
@@ -161,7 +161,9 @@ impl Fixture {
     /// no slice), its faces dropped and the requests redone without them.
     pub(crate) fn slices_plan(&self, state: &ViewState, cam: &Camera, size: [u32; 2]) -> Plan {
         let mut s = seen(state, cam);
-        s.block.cuts = [[0, 0]; 3];
+        for axis in [Axis::X, Axis::Y, Axis::Z] {
+            s.set_cut_index(&self.scene, axis, CutSide::Hi, 0);
+        }
         let mut plan = svs_engine::plan(&self.scene, &s, size, None);
         plan.pieces.retain(|p| matches!(p.owner, Owner::Slice(_)));
         plan.block = None;
@@ -319,21 +321,40 @@ pub(crate) fn trilinear(v: &[f64], dims: [usize; 3], f: [f64; 3]) -> f64 {
     s
 }
 
-/// A state with only `slices` visible and every layer off.
-pub(crate) fn bare_state(scene: &SceneInfo, slices: &[(Orientation, SliceLayer)]) -> ViewState {
-    let mut s = ViewState::with_sections(scene);
-    s.slices = slices
-        .iter()
-        .enumerate()
-        .map(|(n, (o, layer))| Slice {
-            id: n as u32 + 1,
-            orientation: *o,
-            visible: true,
-            layer: *layer,
-            label: None,
-        })
+/// Depth of the initial depth slice of [`with_sections`], km.
+pub(crate) const INITIAL_DEPTH_KM: f64 = 2.0;
+
+/// The initial state plus a depth slice at [`INITIAL_DEPTH_KM`] and E–W (normal X) and N–S
+/// (normal Y) sections through the hypocentre (or the domain centre), all visible waves.
+pub(crate) fn with_sections(scene: &SceneInfo) -> ViewState {
+    let g = &scene.grid;
+    let through = (scene.rupture.as_ref())
+        .map(|r| r.hypocentre_km)
+        .filter(|p| p.iter().all(|x| x.is_finite()))
+        .unwrap_or_else(|| {
+            let (a, b) = (g.node_world_km([0, 0, 0]), g.node_world_km(g.shape.map(|n| n - 1)));
+            ((a + b) / 2.0).to_array()
+        });
+    let mut s = ViewState::initial(scene);
+    s.add_slice(scene, Axis::Z, INITIAL_DEPTH_KM);
+    s.add_slice(scene, Axis::X, through[1]);
+    s.add_slice(scene, Axis::Y, through[0]);
+    s
+}
+
+/// Cuts axis `a` (`[i, j, k]`) of `s` on `side` (0 lo, 1 hi) at level-0 node `index`.
+pub(crate) fn cut_at(scene: &SceneInfo, s: &mut ViewState, a: usize, side: usize, index: u32) {
+    let axis = [Axis::X, Axis::Y, Axis::Z][a];
+    s.set_cut_index(scene, axis, [CutSide::Lo, CutSide::Hi][side], index);
+}
+
+/// A state with only `slices` (normal axis, level-0 node index, layer) visible and every
+/// layer off.
+pub(crate) fn bare_state(scene: &SceneInfo, slices: &[(Axis, u32, SliceLayer)]) -> ViewState {
+    let mut s = ViewState::initial(scene);
+    s.slices = (slices.iter())
+        .map(|&(axis, index, layer)| Slice { layer, ..Slice::at(scene, axis, index) })
         .collect();
-    s.next_slice_id = slices.len() as u32 + 1;
     s.layers = Layers {
         surface: false,
         rupture: false,
@@ -342,6 +363,7 @@ pub(crate) fn bare_state(scene: &SceneInfo, slices: &[(Orientation, SliceLayer)]
         domain_box: false,
         compass: false,
         colour_bar: false,
+        time_label: false,
         labels: false,
         towns: false,
         stations: false,

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use svs_core::{Axis, RuptureData};
 use svs_engine::{Budgets, Engine, EngineOptions};
 use svs_render::GpuContext;
-use svs_session::{Command, CommandBatch, Origin};
+use svs_session::{Playback, SceneInfo, ViewState};
 use svs_store::{Crop, Hdf5Store, SceneStore, StaticField, StoreMeta, TexFrame};
 
 /// `testdata/stores/fake_single.svs.h5` (one 40 x 36 x 20 grid at 200 m, 60 frames, a
@@ -225,7 +225,7 @@ impl SceneStore for Counting {
 /// Options for tests: the caller ticks, `threads` workers, `viewport`.
 pub(crate) fn options(threads: usize, viewport: [u32; 2]) -> EngineOptions {
     EngineOptions {
-        budgets: Budgets { ram_bytes: 1 << 30, vram_bytes: 1 << 30, decode_threads: threads },
+        budgets: Budgets { decode_threads: threads },
         initial_view: None,
         ring_bytes: svs_engine::DEFAULT_RING_BYTES,
         viewport,
@@ -247,27 +247,31 @@ pub(crate) fn gpu() -> GpuContext {
     GpuContext::for_tests()
 }
 
-pub(crate) fn submit(e: &Engine, commands: Vec<Command>) -> u64 {
-    e.submit(Origin::Gui, CommandBatch { commands, if_revision: None })
-        .unwrap_or_else(|err| panic!("refused: {err:?}"))
-        .revision
+pub(crate) fn edit<R>(e: &Engine, f: impl FnOnce(&SceneInfo, &mut ViewState) -> R) -> R {
+    e.update(|s, _| f(e.scene(), s)).0
+}
+
+/// [`edit`] with the playback too.
+pub(crate) fn edit_playback<R>(
+    e: &Engine,
+    f: impl FnOnce(&SceneInfo, &mut ViewState, &mut Playback) -> R,
+) -> R {
+    e.update(|s, p| f(e.scene(), s, p)).0
 }
 
 /// Ticks (at real time) until `done` or 20 s.
 pub(crate) fn tick_until(e: &Engine, mut done: impl FnMut(&Engine) -> bool) {
     let t0 = Instant::now();
     while !done(e) {
-        assert!(t0.elapsed() < Duration::from_secs(20), "timed out; status {:?}", e.status());
+        assert!(t0.elapsed() < Duration::from_secs(20), "timed out; stats {:?}", e.stats());
         e.tick(Instant::now());
         std::thread::sleep(Duration::from_millis(2));
     }
 }
 
-/// Ticks until the current revision is ready.
+/// Ticks until the current state is presented complete (and not playing).
 pub(crate) fn tick_until_ready(e: &Engine) {
-    let rev = e.snapshot().revision;
-    tick_until(e, |e| {
-        let st = e.status();
-        st.ready && st.ready_revision >= rev && e.snapshot().revision == rev
-    });
+    // The status is published by a tick: tick once so it is not that of an earlier state.
+    e.tick(Instant::now());
+    tick_until(e, |e| e.stats().ready);
 }

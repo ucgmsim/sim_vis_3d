@@ -2,7 +2,16 @@
 //! In the spike, auto-selection picked NVIDIA's GL/EGL backend, which failed with "Parent
 //! device is lost".
 
-use svs_session::GpuInfo;
+/// The wgpu adapter in use.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GpuInfo {
+    /// Adapter name, e.g. "NVIDIA GeForce RTX 2060" or "llvmpipe (LLVM ...)".
+    pub adapter: String,
+    /// Backend, e.g. "vulkan".
+    pub backend: String,
+    /// Driver name and version.
+    pub driver: String,
+}
 
 /// Errors creating a device.
 #[derive(Debug, thiserror::Error)]
@@ -50,7 +59,7 @@ pub struct GpuContext {
     pub device: wgpu::Device,
     /// Queue.
     pub queue: wgpu::Queue,
-    /// Adapter description for `Status.gpu` and `/health`.
+    /// Adapter description.
     pub info: GpuInfo,
 }
 

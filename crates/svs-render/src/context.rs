@@ -100,7 +100,7 @@ pub fn attribution_shown(scene: &SceneInfo, state: &ViewState) -> bool {
 /// (no ground to drape on).
 pub fn clip_rect(scene: &SceneInfo, state: &ViewState) -> Option<[[f64; 2]; 2]> {
     let g = &scene.grid;
-    let c = state.block.clamped(g.shape);
+    let c = state.cut_indices(scene);
     if c[2][0] > 0 {
         return None;
     }

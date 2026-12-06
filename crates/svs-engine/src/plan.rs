@@ -216,7 +216,7 @@ pub fn plan(
 ) -> Plan {
     let grid = &scene.grid;
     let camera = &state.camera;
-    let cuts = state.block.clamped(grid.shape);
+    let cuts = state.cut_indices(scene);
     let (k_lo, k_hi) = (f64::from(cuts[2][0]), f64::from(cuts[2][1]));
     let mut planes = Vec::new();
     let mut pieces = Vec::new();
@@ -224,7 +224,7 @@ pub fn plan(
     let mut block = None;
     let ctx = Ctx { scene, state, viewport };
 
-    for f in faces::visible_faces(grid, &state.block, camera) {
+    for f in faces::visible_faces(grid, cuts, camera) {
         let axis = f.face.axis();
         let layer = state.display.face_layer;
         // A face showing Vs (or the wave over Vs) samples the volume at k = 0, since the
@@ -254,9 +254,9 @@ pub fn plan(
     }
 
     for (n, s) in state.slices.iter().enumerate().filter(|(_, s)| s.visible) {
-        let (axis, index) = s.orientation.axis_index();
+        let Some((axis, index)) = s.axis_index(scene) else { continue };
         let quad = geom::axis_quad(grid, axis, index as usize);
-        let hidden = faces::slice_hidden_by_block(grid, &state.block, camera, &s.orientation);
+        let hidden = faces::slice_hidden_by_block(grid, cuts, camera, axis, index);
         let owner = Owner::Slice(n);
         planes.push(Plane { owner, axis, index0: index, outline: quad.corners(), hidden });
         if hidden {
@@ -280,7 +280,7 @@ pub fn plan(
         volumes: Vec::new(),
         statics: Vec::new(),
         block,
-        frame: state.time.frame,
+        frame: state.frame(scene),
     };
     out.finish(scene, state.display.kind, crops);
     out
@@ -388,7 +388,7 @@ impl Ctx<'_> {
                     grid: pgrid,
                     source: Source::Volume,
                     level: coarsest(scene, pgrid),
-                    frame: self.state.time.frame,
+                    frame: self.state.frame(self.scene),
                 },
                 statics,
                 outline: None,

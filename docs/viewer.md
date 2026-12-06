@@ -56,11 +56,10 @@ Keys are ignored while a text field has focus.
 ## Panels
 
 - **Top bar:** store title, an amber "envelope (max over 0.50 s)" badge on `small` stores,
-  the session revision, "agent: <client>" when the last change came through the API, and
-  the last message (for example a clicked place name).
+  and the last message (for example a clicked place name, or a clamp note).
 - **Layers:** wavefield, Vs overlay (both ticked: wave over Vs with a wave-opacity slider;
   neither on a curvilinear store: bare relief), relief shading, and toggles for rupture,
-  hypocentre, isochrones, surface, box, compass, colour bar, labels.
+  hypocentre, isochrones, surface, box, compass, colour bar, labels, time label.
 - **Context** (stores with context): towns, stations, lakes, coast, rivers, roads, basins,
   grid outlines, label density.
 - **Display:** vmax (m/s, log slider), decades shown below vmax (0.5–6), "surface own
@@ -68,10 +67,12 @@ Keys are ignored while a text field has focus.
 - **Cuts:** the position of each of the six faces in km (drag the number), reset cuts.
 - **Slices:** visibility, name, position in km, remove.
 - **Camera:** default, map, along N, along E, down, frame all, vertical exaggeration (0.5–20).
+- **View state:** the 3D view's size in pixels (for `svs render --size`) and "Copy view
+  state", which copies the clamped state as JSON for `svs render --state`.
 - **Status:** the resolution note ("volume 400 m, surface 200 m"), the level per plane
   (`L1` shown; `L2→L1` coarser shown while L1 loads), decode/upload/render milliseconds,
   frames per second, shown frame and "data-limited" when decoding cannot keep up, RAM and
-  VRAM use against their budgets, pending decodes, and the GPU adapter.
+  VRAM use, pending decodes, and the GPU adapter.
 - **Time bar:** first, step back, play/pause, step forward, last, direction, speed
   (×0.05–×8), loop, the time `t = 12.00 s (119/249)` and a frame slider.
 - **Plot:** the rupture moment rate with the time cursor (or "no rupture in this store").

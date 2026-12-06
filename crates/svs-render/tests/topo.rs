@@ -6,9 +6,9 @@ mod common;
 
 use common::*;
 use glam::DVec3;
-use svs_core::{Camera, Projection};
+use svs_core::{Axis, Camera, Projection};
 use svs_render::BACKGROUND_RGB;
-use svs_session::{Orientation, SliceLayer, ViewState};
+use svs_session::{SliceLayer, ViewState};
 
 fn hill() -> Fixture {
     Fixture::multigrid()
@@ -31,7 +31,7 @@ fn is_bg(c: [u8; 3]) -> bool {
 
 /// The top face as a bare-relief depth slice at k = 0.
 fn relief_top(fx: &Fixture) -> ViewState {
-    bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Relief)])
+    bare_state(&fx.scene, &[(Axis::Z, 0, SliceLayer::Relief)])
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn shading_changes_pixels_only_on_slopes() {
     assert!(changed > 2000, "only {changed} pixels shaded");
     // Flat stores ignore the setting.
     let fl = Fixture::new();
-    let mut s = bare_state(&fl.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Relief)]);
+    let mut s = bare_state(&fl.scene, &[(Axis::Z, 0, SliceLayer::Relief)]);
     let one = fl.render(&s, &map_camera(&fl.scene, 0.025, size), size, none);
     s.display.relief_shading = 1.0;
     let two = fl.render(&s, &map_camera(&fl.scene, 0.025, size), size, none);
@@ -219,7 +219,7 @@ fn relief_reads_on_dark_floor_colours() {
     let [lo_m, hi_m] = fx.scene.topography.as_ref().unwrap().elevation_range_m();
     let mut cam = cam;
     cam.vertical_exaggeration = (1000.0 / (hi_m - lo_m)).max(1.0);
-    let mut state = bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Wave)]);
+    let mut state = bare_state(&fx.scene, &[(Axis::Z, 0, SliceLayer::Wave)]);
     let luma =
         |c: [u8; 3]| 0.2126 * f64::from(c[0]) + 0.7152 * f64::from(c[1]) + 0.0722 * f64::from(c[2]);
     let lumas = |img: &Image| -> Vec<f64> {
@@ -297,10 +297,10 @@ fn zero_relief_draws_the_flat_pixels() {
     assert!(flat.scene.topography.is_none() && zero.scene.topography.is_some());
     let g = flat.scene.grid;
     let faces = [
-        (Orientation::Depth { k: 0 }, SliceLayer::Wave),
-        (Orientation::EastWest { i: 0 }, SliceLayer::Wave),
-        (Orientation::NorthSouth { j: 0 }, SliceLayer::Wave),
-        (Orientation::EastWest { i: g.shape[0] as u32 - 1 }, SliceLayer::Vs),
+        (Axis::Z, 0, SliceLayer::Wave),
+        (Axis::X, 0, SliceLayer::Wave),
+        (Axis::Y, 0, SliceLayer::Wave),
+        (Axis::X, g.shape[0] as u32 - 1, SliceLayer::Vs),
     ];
     let size = [400u32, 320];
     let mut persp = ViewState::initial(&flat.scene).camera;
@@ -309,7 +309,7 @@ fn zero_relief_draws_the_flat_pixels() {
     for (name, cam) in [("perspective", persp), ("map", map_camera(&flat.scene, 0.025, size))] {
         let render = |fx: &Fixture| {
             let mut state = bare_state(&fx.scene, &faces);
-            state.time.frame = 20;
+            state.set_frame(&fx.scene, 20);
             assert!(state.display.relief_shading > 0.0);
             fx.render(&state, &cam, size, all)
         };

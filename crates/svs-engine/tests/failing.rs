@@ -51,14 +51,14 @@ fn a_failing_assertion_fails_promptly_with_a_blocked_worker() {
     let e = engine(store.clone(), Some(gpu()), options(2, [320, 200]));
     tick_until_ready(&e);
     store.set_open(false);
-    submit(&e, vec![svs_session::Command::SetFrame { frame: 30 }]);
+    edit(&e, |sc, s| s.set_frame(sc, 30));
     e.tick(Instant::now());
     let t0 = Instant::now();
     while store.calls().iter().all(|c| c.frame != 30) && t0.elapsed() < Duration::from_secs(5) {
         e.tick(Instant::now());
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(e.status().ready && false, "deliberate failure");
+    assert!(e.stats().ready && false, "deliberate failure");
 }
 
 /// Several engines with devices fail and finish side by side (the concurrent

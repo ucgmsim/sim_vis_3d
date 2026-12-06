@@ -5,12 +5,9 @@
 use crate::interact::{self, Face};
 use crate::{CameraPreset, Gui};
 use egui::{Color32, RichText};
-use std::sync::Arc;
 use std::time::Instant;
-use svs_session::{
-    CameraPatch, Command, DisplayPatch, LAYER_TABLE, LayerGroup, Layers, LayersPatch, MomentRate,
-    Origin, SliceLayer, SlicePosition, Snapshot, Status,
-};
+use svs_engine::Stats;
+use svs_session::{LAYER_TABLE, LayerGroup, Layers, Playback, SliceLayer, ViewState};
 
 /// Presented frames per second, from `FrameStats::presented` over the last second.
 #[derive(Debug, Default)]
@@ -43,8 +40,8 @@ impl FpsMeter {
 
 /// The moment-rate curve as plot points.
 pub(crate) struct PlotCache {
-    rate: Arc<MomentRate>,
     points: Vec<[f64; 2]>,
+    m0_nm: f64,
 }
 
 fn log_drag(value: &mut f64, lo: f64, hi: f64) -> egui::Slider<'_> {
@@ -52,16 +49,11 @@ fn log_drag(value: &mut f64, lo: f64, hi: f64) -> egui::Slider<'_> {
 }
 
 impl Gui {
-    pub(crate) fn top_bar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+    pub(crate) fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.strong(&self.opts.title);
             if let Some(b) = self.opts.extras.envelope_badge() {
                 ui.label(RichText::new(b).color(Color32::from_rgb(255, 191, 0)));
-            }
-            ui.separator();
-            ui.label(format!("revision {}", snap.revision));
-            if let Origin::Api { client } = &snap.last_origin {
-                ui.label(RichText::new(format!("● agent: {client}")).color(Color32::LIGHT_GREEN));
             }
             if let Some(m) = &self.message {
                 ui.separator();
@@ -70,8 +62,7 @@ impl Gui {
         });
     }
 
-    pub(crate) fn side_panel(&mut self, ui: &mut egui::Ui, snap: &Snapshot, status: &Status) {
-        let state = &snap.state;
+    pub(crate) fn side_panel(&mut self, ui: &mut egui::Ui, state: &ViewState, stats: &Stats) {
         let session = self.session.clone();
         let scene = session.scene();
 
@@ -91,31 +82,30 @@ impl Gui {
                     let mut o = self.face_opacity;
                     if ui.add(egui::Slider::new(&mut o, 0.0..=1.0).text("wave opacity")).changed() {
                         self.face_opacity = o;
-                        self.out.push(face_layer(true, true, o));
+                        self.set_face_layer(true, true, o);
                     }
                 }
             });
             if (wave, vs) != (w0, v0) {
                 if !wave && !vs && relief {
                     // Nothing ticked on a curvilinear store shows the bare relief.
-                    self.out.push(Command::SetDisplay {
-                        display: DisplayPatch {
-                            face_layer: Some(SliceLayer::Relief),
-                            ..Default::default()
-                        },
+                    self.push(|_, s| {
+                        s.display.face_layer = SliceLayer::Relief;
+                        None
                     });
                 } else {
                     // Unticking the only layer shown switches to the other.
                     let (wave, vs) = if !wave && !vs { (!w0, !v0) } else { (wave, vs) };
-                    self.out.push(face_layer(wave, vs, self.face_opacity));
+                    self.set_face_layer(wave, vs, self.face_opacity);
                 }
             }
             if relief {
                 // Hill-shading strength (display field `relief_shading`).
                 let mut r = state.display.relief_shading;
                 if ui.add(egui::Slider::new(&mut r, 0.0..=1.0).text("relief shading")).changed() {
-                    self.out.push(Command::SetDisplay {
-                        display: DisplayPatch { relief_shading: Some(r), ..Default::default() },
+                    self.push(move |_, s| {
+                        s.display.relief_shading = r;
+                        None
                     });
                 }
             }
@@ -130,8 +120,9 @@ impl Gui {
                 });
                 let mut d = state.display.label_density;
                 if ui.add(egui::Slider::new(&mut d, 0.0..=2.0).text("label density")).changed() {
-                    self.out.push(Command::SetDisplay {
-                        display: DisplayPatch { label_density: Some(d), ..Default::default() },
+                    self.push(move |_, s| {
+                        s.display.label_density = d;
+                        None
                     });
                 }
             });
@@ -142,31 +133,37 @@ impl Gui {
             let (wave, _) = svs_render::wave_normalisers(scene, state);
             let mut vmax = wave.vmax;
             if ui.add(log_drag(&mut vmax, 1e-6, 100.0).text("vmax (m/s)")).changed() {
-                self.out.push(Command::SetDisplay {
-                    display: DisplayPatch { vmax: Some(Some(vmax)), ..Default::default() },
+                self.push(move |_, s| {
+                    s.display.vmax = Some(vmax);
+                    None
                 });
             }
             let mut decades = d.decades.unwrap_or(2.0);
             if ui.add(egui::Slider::new(&mut decades, 0.5..=6.0).text("decades")).changed() {
-                self.out.push(Command::SetDisplay {
-                    display: DisplayPatch { decades: Some(Some(decades)), ..Default::default() },
+                self.push(move |_, s| {
+                    s.display.decades = Some(decades);
+                    None
                 });
             }
             let mut own = d.surface_own_range;
             if ui.checkbox(&mut own, "surface own range").changed() {
-                self.out.push(Command::SetDisplay {
-                    display: DisplayPatch { surface_own_range: Some(own), ..Default::default() },
+                self.push(move |_, s| {
+                    s.display.surface_own_range = own;
+                    None
                 });
             }
             if ui.button("reset display").clicked() {
-                self.out.push(Command::ResetDisplay);
+                self.push(|_, s| {
+                    s.reset_display();
+                    None
+                });
             }
         });
 
         egui::CollapsingHeader::new("Cuts").default_open(true).show(ui, |ui| {
             egui::Grid::new("cuts").num_columns(2).show(ui, |ui| {
                 for face in Face::ALL {
-                    let mut km = interact::face_position_km(&scene.grid, &state.block, face);
+                    let mut km = interact::face_position_km(scene, state, face);
                     ui.label(format!("{} ({})", face.label(), interact::axis_meaning(face.axis())));
                     let speed = scene.grid.h_m[face.axis().index()] / 1000.0 / 4.0;
                     if ui
@@ -179,17 +176,16 @@ impl Gui {
                         .changed()
                     {
                         let (axis, side) = face.cut();
-                        self.out.push(Command::SetCut {
-                            axis,
-                            side,
-                            to: SlicePosition::PositionKm(km),
-                        });
+                        self.push(move |sc, s| s.set_cut(sc, axis, side, km));
                     }
                     ui.end_row();
                 }
             });
             if ui.button("reset cuts (r)").clicked() {
-                self.out.push(Command::ResetCuts);
+                self.push(|_, s| {
+                    s.reset_cuts();
+                    None
+                });
             }
         });
 
@@ -199,20 +195,23 @@ impl Gui {
                 if state.slices.is_empty() {
                     ui.weak("Shift+click a face to add one");
                 }
-                for s in &state.slices {
+                for (n, s) in state.slices.iter().enumerate() {
                     ui.horizontal(|ui| {
                         let mut vis = s.visible;
                         if ui.checkbox(&mut vis, "").changed() {
-                            self.out.push(Command::SetSliceVisible { id: s.id, visible: vis });
+                            self.push(move |_, s| {
+                                if let Some(x) = s.slices.get_mut(n) {
+                                    x.visible = vis;
+                                }
+                                None
+                            });
                         }
-                        let name = s.label.clone().unwrap_or_else(|| format!("slice {}", s.id));
-                        let sel = self.selection == Some(s.id);
-                        if ui.selectable_label(sel, name).clicked() {
-                            self.selection = Some(s.id);
+                        let name = s.label.clone().unwrap_or_else(|| format!("slice {}", n + 1));
+                        if ui.selectable_label(self.selection == Some(n), name).clicked() {
+                            self.selection = Some(n);
                         }
-                        {
-                            let (axis, index) = s.orientation.axis_index();
-                            let mut km = scene.grid.user_position_km(axis, index as usize);
+                        if let Some((axis, km0)) = s.axis_km() {
+                            let mut km = km0;
                             let speed = scene.grid.h_m[axis.index()] / 1000.0 / 4.0;
                             if ui
                                 .add(
@@ -224,14 +223,11 @@ impl Gui {
                                 .on_hover_text(interact::axis_meaning(axis))
                                 .changed()
                             {
-                                self.out.push(Command::MoveSlice {
-                                    id: s.id,
-                                    to: SlicePosition::PositionKm(km),
-                                });
+                                self.push(move |sc, s| s.move_slice(sc, n, km));
                             }
                         }
                         if ui.small_button("✕").clicked() {
-                            self.out.push(Command::RemoveSlice { id: s.id });
+                            self.remove_slice(n);
                         }
                     });
                 }
@@ -251,19 +247,37 @@ impl Gui {
                     }
                 }
                 if ui.button("frame all (f)").clicked() {
-                    self.out.push(Command::FrameAll);
+                    self.push(|sc, s| {
+                        s.frame_all(sc);
+                        None
+                    });
                 }
             });
             let mut ve = state.camera.vertical_exaggeration;
             if ui.add(log_drag(&mut ve, 0.5, 20.0).text("vertical exaggeration")).changed() {
-                self.out.push(Command::SetCamera {
-                    camera: CameraPatch { vertical_exaggeration: Some(ve), ..Default::default() },
+                self.push(move |_, s| {
+                    s.camera.vertical_exaggeration = ve;
+                    None
                 });
             }
         });
 
+        egui::CollapsingHeader::new("View state").default_open(true).show(ui, |ui| {
+            // The 3D view's size, so `svs render --size` can match its aspect.
+            let [w, h] = self.view_px;
+            ui.label(format!("3D view: {w} × {h} px"));
+            if ui
+                .button("Copy view state")
+                .on_hover_text("the clamped state as JSON, for `svs render --state`")
+                .clicked()
+            {
+                ui.ctx().copy_text(view_state_json(state));
+                self.message = Some("view state copied".into());
+            }
+        });
+
         egui::CollapsingHeader::new("Status").default_open(true).show(ui, |ui| {
-            let fs = &status.frame_stats;
+            let fs = &stats.frame;
             let levels: Vec<String> = fs
                 .levels
                 .iter()
@@ -282,64 +296,63 @@ impl Gui {
             ui.label(format!(
                 "{:.1} frames/s · shown frame {} {}",
                 self.fps.fps(),
-                status.shown_frame,
-                if status.playback.data_limited { "· data-limited" } else { "" }
+                fs.frame,
+                if stats.data_limited { "· data-limited" } else { "" }
             ));
-            let m = &status.memory;
             ui.label(format!(
-                "RAM {:.0}/{:.0} MB · VRAM {:.0}/{:.0} MB · {} decodes pending",
-                m.ram_bytes as f64 / 1e6,
-                m.ram_budget as f64 / 1e6,
-                m.vram_bytes as f64 / 1e6,
-                m.vram_budget as f64 / 1e6,
-                status.pending.decode_jobs
+                "RAM {:.0} MB · VRAM {:.0} MB · {} decodes pending",
+                stats.ram_bytes as f64 / 1e6,
+                stats.vram_bytes as f64 / 1e6,
+                stats.pending_decodes
             ));
-            if !status.gpu.adapter.is_empty() {
-                ui.weak(format!("{} ({})", status.gpu.adapter, status.gpu.backend));
+            if let Some(g) = self.session.gpu() {
+                ui.weak(format!("{} ({})", g.info.adapter, g.info.backend));
             }
         });
     }
 
-    /// A checkbox per layer of `group`; one `set_layers` for whatever changed.
+    /// A checkbox per layer of `group`.
     fn layer_toggles(&mut self, ui: &mut egui::Ui, layers: &Layers, group: LayerGroup) {
-        let mut patch = LayersPatch::default();
-        let mut any = false;
         for row in LAYER_TABLE.iter().filter(|r| r.group == group) {
             let mut on = (row.get)(layers);
             if ui.checkbox(&mut on, row.label).changed() {
-                (row.set)(&mut patch, on);
-                any = true;
+                let set = row.set;
+                self.push(move |_, s| {
+                    set(&mut s.layers, on);
+                    None
+                });
             }
-        }
-        if any {
-            self.out.push(Command::SetLayers { layers: patch });
         }
     }
 
-    pub(crate) fn time_bar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let t = &snap.state.time;
-        let nt = self.session.scene().nt().max(1) as u32;
+    pub(crate) fn time_bar(&mut self, ui: &mut egui::Ui, state: &ViewState, t: &Playback) {
+        let scene = self.session.clone();
+        let scene = scene.scene();
+        let nt = scene.nt().max(1) as u32;
+        let frame0 = state.frame(scene);
         ui.horizontal(|ui| {
             if ui.button("⏮").on_hover_text("first frame (Home)").clicked() {
-                self.out.push(Command::SetFrame { frame: 0 });
+                self.set_frame(0);
             }
             if ui.button("◀").on_hover_text("step −1 (←)").clicked() {
-                self.out.push(Command::StepFrames { delta: -1 });
+                self.push_play(|sc, s, p| p.step_frames(sc, s, -1));
             }
             let play = if t.playing { "⏸" } else { "▶" };
             if ui.button(play).on_hover_text("play/pause (space)").clicked() {
-                self.out.push(Command::TogglePlay);
+                self.push_play(|sc, s, p| p.toggle(sc, s));
             }
             if ui.button("▶|").on_hover_text("step +1 (→)").clicked() {
-                self.out.push(Command::StepFrames { delta: 1 });
+                self.push_play(|sc, s, p| p.step_frames(sc, s, 1));
             }
             if ui.button("⏭").on_hover_text("last frame (End)").clicked() {
-                self.out.push(Command::SetFrame { frame: nt - 1 });
+                self.set_frame(nt - 1);
             }
             let dir = if t.direction >= 0 { "→ forward" } else { "← backward" };
             if ui.button(dir).clicked() {
-                self.out.push(Command::SetDirection {
-                    direction: if t.direction >= 0 { -1 } else { 1 },
+                let direction = if t.direction >= 0 { -1 } else { 1 };
+                self.push_play(move |_, _, p| {
+                    p.direction = direction;
+                    None
                 });
             }
             let mut speed = t.speed;
@@ -347,31 +360,36 @@ impl Gui {
                 .add(egui::Slider::new(&mut speed, 0.05..=8.0).logarithmic(true).prefix("×"))
                 .changed()
             {
-                self.out.push(Command::SetSpeed { speed });
+                self.push_play(move |_, _, p| {
+                    p.speed = speed;
+                    None
+                });
             }
             let mut looping = t.looping;
             if ui.checkbox(&mut looping, "loop").changed() {
-                self.out.push(Command::SetLooping { looping });
+                self.push_play(move |_, _, p| {
+                    p.looping = looping;
+                    None
+                });
             }
             if let Some(b) = self.opts.extras.envelope_badge() {
                 ui.label(RichText::new(b).color(Color32::from_rgb(255, 191, 0)));
             }
-            ui.label(format!("t = {:.2} s ({}/{})", t.time_s, t.frame, nt - 1));
-            let mut frame = t.frame;
+            ui.label(format!("t = {:.2} s ({}/{})", state.time_s, frame0, nt - 1));
+            let mut frame = frame0;
             let w = ui.available_width().max(100.0);
             ui.spacing_mut().slider_width = w - 20.0;
             if ui.add(egui::Slider::new(&mut frame, 0..=nt - 1).show_value(false)).changed() {
-                self.out.push(Command::SetFrame { frame });
+                self.set_frame(frame);
             }
         });
     }
 
-    pub(crate) fn plot(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let state = &snap.state;
+    pub(crate) fn plot(&mut self, ui: &mut egui::Ui, state: &ViewState) {
         if self.plot_cache.is_none() {
-            self.plot_cache = self.session.moment_rate().map(|rate| PlotCache {
-                points: rate.time_s.iter().zip(&rate.rate_nm_s).map(|(t, r)| [*t, *r]).collect(),
-                rate,
+            self.plot_cache = self.session.store().rupture().map(|r| PlotCache {
+                points: r.moment_time_s.iter().zip(&r.moment_rate).map(|(t, r)| [*t, *r]).collect(),
+                m0_nm: r.m0_sw4_nm,
             });
         }
         let Some(cache) = &self.plot_cache else {
@@ -379,8 +397,8 @@ impl Gui {
             return;
         };
         let points = cache.points.clone();
-        let name = format!("moment rate, M0 {:.2e} N m", cache.rate.m0_nm);
-        let time_s = state.time.time_s;
+        let name = format!("moment rate, M0 {:.2e} N m", cache.m0_nm);
+        let time_s = state.time_s;
         let resp = egui_plot::Plot::new("svs_moment_rate")
             .allow_drag(false)
             .allow_zoom(false)
@@ -398,19 +416,41 @@ impl Gui {
             && let Some(pos) = r.interact_pointer_pos()
         {
             let t = resp.transform.value_from_position(pos).x;
-            let frame = svs_session::frame_of_time(self.session.scene(), t).map_or(0, |s| s.index);
-            if frame != state.time.frame {
-                self.drag_cmd = Some(Command::SetFrame { frame });
+            let scene = self.session.scene();
+            let frame = svs_session::frame_of_time(scene, t).map_or(0, |s| s.index);
+            if frame != state.frame(scene) {
+                self.drag_edit = Some(Box::new(move |sc, s, _| {
+                    s.set_frame(sc, frame);
+                    None
+                }));
             }
         }
     }
 }
 
-fn face_layer(wave: bool, vs: bool, opacity: f32) -> Command {
-    let layer = match (wave, vs) {
-        (true, true) => SliceLayer::WaveOverVs { wave_opacity: opacity.clamp(0.0, 1.0) },
-        (false, true) => SliceLayer::Vs,
-        _ => SliceLayer::Wave,
-    };
-    Command::SetDisplay { display: DisplayPatch { face_layer: Some(layer), ..Default::default() } }
+impl Gui {
+    /// Sets the faces' layer from the two checkboxes.
+    fn set_face_layer(&mut self, wave: bool, vs: bool, opacity: f32) {
+        let layer = match (wave, vs) {
+            (true, true) => SliceLayer::WaveOverVs { wave_opacity: opacity.clamp(0.0, 1.0) },
+            (false, true) => SliceLayer::Vs,
+            _ => SliceLayer::Wave,
+        };
+        self.push(move |_, s| {
+            s.display.face_layer = layer;
+            None
+        });
+    }
+
+    fn set_frame(&mut self, frame: u32) {
+        self.push(move |sc, s| {
+            s.set_frame(sc, frame);
+            None
+        });
+    }
+}
+
+/// What "Copy view state" copies: the (clamped, canonical) state as pretty JSON.
+pub fn view_state_json(state: &ViewState) -> String {
+    serde_json::to_string_pretty(state).expect("the view state serialises")
 }

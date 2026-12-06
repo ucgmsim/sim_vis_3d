@@ -7,7 +7,7 @@
 //!
 //! Phases: store open (libhdf5 + attributes, chunk tables, rupture, relief, context,
 //! calibration), GPU device, engine start (renderer pipelines, workers), first complete
-//! frame (its decode / upload / render ms from `Status.frame_stats`). Then: steady playback
+//! frame (its decode / upload / render ms from `Engine::stats`). Then: steady playback
 //! (speed 8, looping) of the default view and of a close-up, 30 random scrubs, 10 cut
 //! drags of one layer, resident memory (VmRSS, VmHWM) and GPU memory (`nvidia-smi`).
 
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use svs_engine::{Budgets, Engine, EngineOptions, Source};
-use svs_session::{Axis, CameraPatch, Command, CommandBatch, CutSide, Origin, SlicePosition};
+use svs_session::{Axis, CutSide, Playback, ViewState};
 use svs_store::{Hdf5Store, SceneStore};
 
 const SIZE: [u32; 2] = [1920, 1080];
@@ -24,27 +24,25 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
 }
 
-fn submit(e: &Engine, commands: Vec<Command>) -> u64 {
-    e.submit(Origin::Gui, CommandBatch { commands, if_revision: None })
-        .unwrap_or_else(|err| panic!("refused: {err:?}"))
-        .revision
+/// Edits the engine's state (as the GUI does).
+fn edit(e: &Engine, f: impl FnOnce(&svs_core::SceneInfo, &mut ViewState)) {
+    e.update(|s, _| f(e.scene(), s));
 }
 
-/// Ticks until the current revision is ready and a complete frame of `frame` (if given)
-/// has been presented; returns ms. Panics after 120 s.
+/// Edits the engine's playback (and state).
+fn edit_play(e: &Engine, f: impl FnOnce(&svs_core::SceneInfo, &mut ViewState, &mut Playback)) {
+    e.update(|s, p| f(e.scene(), s, p));
+}
+
+/// Ticks until the current state is ready (presented complete) and a complete frame of
+/// `frame` (if given) has been presented; returns ms. Panics after 120 s.
 fn until_complete(e: &Engine, frame: Option<u32>) -> f64 {
     let t0 = Instant::now();
-    let rev = e.snapshot().revision;
     loop {
         e.tick(Instant::now());
-        let st = e.status();
-        let fs = &st.frame_stats;
-        if st.ready
-            && st.ready_revision >= rev
-            && fs.complete
-            && fs.revision >= rev
-            && frame.is_none_or(|f| fs.frame == f)
-        {
+        let st = e.stats();
+        let fs = &st.frame;
+        if st.ready && fs.complete && frame.is_none_or(|f| fs.frame == f) {
             return ms(t0);
         }
         assert!(t0.elapsed() < Duration::from_secs(120), "timed out: {st:?}");
@@ -52,15 +50,16 @@ fn until_complete(e: &Engine, frame: Option<u32>) -> f64 {
     }
 }
 
-/// Ticks until a frame of the current revision (and `frame`, if given) has been
-/// presented, complete or not (coarse first); returns ms.
+/// Ticks until a frame of the current state (and `frame`, if given) has been presented,
+/// complete or not (coarse first); returns ms. Only this thread ticks, so any frame
+/// presented after the call is of the state edited before it.
 fn until_shown(e: &Engine, frame: Option<u32>) -> f64 {
     let t0 = Instant::now();
-    let rev = e.snapshot().revision;
+    let p0 = e.stats().frame.presented;
     loop {
         e.tick(Instant::now());
-        let fs = e.status().frame_stats.clone();
-        if fs.presented > 0 && fs.revision >= rev && frame.is_none_or(|f| fs.frame == f) {
+        let fs = e.stats().frame.clone();
+        if fs.presented > p0 && frame.is_none_or(|f| fs.frame == f) {
             return ms(t0);
         }
         assert!(t0.elapsed() < Duration::from_secs(120), "timed out");
@@ -97,20 +96,25 @@ fn percentile(v: &mut [f64], p: f64) -> f64 {
 
 /// Plays for `secs` and summarises the presented frames.
 fn playback(e: &Engine, store: &Hdf5Store, secs: f64) -> Value {
-    submit(e, vec![Command::SetLooping { looping: true }, Command::SetSpeed { speed: 8.0 }]);
+    edit_play(e, |_, _, p| {
+        p.looping = true;
+        p.speed = 8.0;
+    });
     until_complete(e, None);
     store.reset_io_stats();
-    submit(e, vec![Command::Play]);
+    edit_play(e, |sc, s, p| {
+        p.play(sc, s);
+    });
     let t0 = Instant::now();
-    let (mut n, mut last) = (0u64, e.status().frame_stats.presented);
+    let (mut n, mut last) = (0u64, e.stats().frame.presented);
     let (mut dec, mut up, mut ren, mut values) = (0.0, 0.0, 0.0, 0u64);
     let mut levels = std::collections::BTreeMap::<String, u8>::new();
-    let mut last_frame = e.status().frame_stats.frame;
+    let mut last_frame = e.stats().frame.frame;
     let mut advanced = 0u64;
     while t0.elapsed().as_secs_f64() < secs {
         e.tick(Instant::now());
-        let st = e.status();
-        let fs = &st.frame_stats;
+        let st = e.stats();
+        let fs = &st.frame;
         if fs.presented != last {
             last = fs.presented;
             n += 1;
@@ -129,7 +133,7 @@ fn playback(e: &Engine, store: &Hdf5Store, secs: f64) -> Value {
         std::thread::sleep(Duration::from_micros(500));
     }
     let wall = t0.elapsed().as_secs_f64();
-    submit(e, vec![Command::Pause]);
+    edit_play(e, |_, _, p| p.playing = false);
     let io = store.io_stats();
     let nf = n.max(1) as f64;
     json!({
@@ -167,7 +171,7 @@ fn main() {
     let t = Instant::now();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let options = EngineOptions {
-        budgets: Budgets { decode_threads: threads, ..Budgets::detect() },
+        budgets: Budgets { decode_threads: threads },
         viewport: SIZE,
         auto_tick: None,
         ..EngineOptions::default()
@@ -179,7 +183,7 @@ fn main() {
 
     let first_shown_ms = until_shown(&e, None);
     let first_ms = first_shown_ms + until_complete(&e, None);
-    let fs = e.status().frame_stats.clone();
+    let fs = e.stats().frame.clone();
     let first = json!({
         "decode_ms": fs.decode_ms, "upload_ms": fs.upload_ms, "render_ms": fs.render_ms,
         "values": fs.values_decoded, "bytes": fs.bytes_requested,
@@ -198,7 +202,7 @@ fn main() {
         .map(|_| {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let f = ((seed >> 33) % u64::from(nt)) as u32;
-            submit(&e, vec![Command::SetFrame { frame: f }]);
+            edit(&e, |sc, s| s.set_frame(sc, f));
             let shown = until_shown(&e, Some(f));
             scrub_shown.push(shown);
             shown + until_complete(&e, Some(f))
@@ -211,34 +215,24 @@ fn main() {
     // Drag: the east-west low cut inwards one layer at a time.
     let mut drag: Vec<f64> = (0..10)
         .map(|_| {
-            submit(
-                &e,
-                vec![Command::SetCut {
-                    axis: Axis::X,
-                    side: CutSide::Lo,
-                    to: SlicePosition::DeltaNodes(1),
-                }],
-            );
+            edit(&e, |sc, s| {
+                let lo = s.cut_indices(sc)[0][0];
+                s.set_cut_index(sc, Axis::X, CutSide::Lo, lo + 1);
+            });
             until_complete(&e, None)
         })
         .collect();
     let drag_med = percentile(&mut drag, 0.5);
     let drag_max = percentile(&mut drag, 1.0);
-    submit(&e, vec![Command::ResetCuts]);
+    edit(&e, |_, s| s.reset_cuts());
 
     // Close-up: 8 km away, looking at the domain centre at the surface.
     let g = e.scene().grid;
     let c = g.node_world_km(g.shape.map(|n| n / 2));
-    submit(
-        &e,
-        vec![Command::SetCamera {
-            camera: CameraPatch {
-                target_km: Some([c.x, c.y, 0.0]),
-                distance_km: Some(8.0),
-                ..Default::default()
-            },
-        }],
-    );
+    edit(&e, |_, s| {
+        s.camera.target_km = [c.x, c.y, 0.0];
+        s.camera.distance_km = 8.0;
+    });
     let close_first_ms = until_complete(&e, None);
     let close_play = playback(&e, &store, secs);
 
@@ -246,15 +240,7 @@ fn main() {
     store.reset_io_stats();
     let mut pan: Vec<f64> = (1..=20)
         .map(|n| {
-            submit(
-                &e,
-                vec![Command::SetCamera {
-                    camera: CameraPatch {
-                        target_km: Some([c.x + f64::from(n), c.y, 0.0]),
-                        ..Default::default()
-                    },
-                }],
-            );
+            edit(&e, |_, s| s.camera.target_km = [c.x + f64::from(n), c.y, 0.0]);
             until_complete(&e, None)
         })
         .collect();
@@ -264,18 +250,12 @@ fn main() {
 
     // Zoom in from the whole domain to a 3 km close-up: first shown (coarse) and
     // the selected levels shown (complete).
-    submit(&e, vec![Command::ResetCamera]);
+    edit(&e, |sc, s| s.set_view(sc, svs_session::ViewPreset::Default));
     until_complete(&e, None);
-    submit(
-        &e,
-        vec![Command::SetCamera {
-            camera: CameraPatch {
-                target_km: Some([c.x, c.y, 0.0]),
-                distance_km: Some(3.0),
-                ..Default::default()
-            },
-        }],
-    );
+    edit(&e, |_, s| {
+        s.camera.target_km = [c.x, c.y, 0.0];
+        s.camera.distance_km = 3.0;
+    });
     let zoom_shown_ms = until_shown(&e, None);
     let zoom_in_ms = zoom_shown_ms + until_complete(&e, None);
 
@@ -290,21 +270,19 @@ fn main() {
     let (mut crop_frames, mut crop_blank_diff) = (0usize, 0usize);
     let mut crops_seen = std::collections::HashSet::new();
     for n in -11..=11 {
-        let camera = CameraPatch {
-            target_km: Some([c.x + 6.0 * f64::from(n), c.y, 0.0]),
-            pitch_deg: Some(90.0),
-            ..Default::default()
-        };
-        let rev = submit(&e, vec![Command::SetCamera { camera }]);
-        let (t0, mut last, mut shown) = (Instant::now(), e.status().frame_stats.presented, vec![]);
+        edit(&e, |_, s| {
+            s.camera.target_km = [c.x + 6.0 * f64::from(n), c.y, 0.0];
+            s.camera.pitch_deg = 90.0;
+        });
+        let (t0, mut last, mut shown) = (Instant::now(), e.stats().frame.presented, vec![]);
         loop {
             e.tick(Instant::now());
-            let st = e.status();
-            let fs = &st.frame_stats;
-            if fs.presented != last && fs.revision >= rev {
+            let st = e.stats();
+            let fs = &st.frame;
+            if fs.presented != last {
                 last = fs.presented;
                 shown.push(blank(&e));
-                if fs.complete && st.ready && st.ready_revision >= rev {
+                if fs.complete && st.ready {
                     break;
                 }
             }

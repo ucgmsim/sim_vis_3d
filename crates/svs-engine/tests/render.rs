@@ -8,7 +8,7 @@ use common::*;
 use std::sync::Arc;
 use std::time::Duration;
 use svs_render::{RenderTarget, Renderer, StaticScene};
-use svs_session::{Axis, Command, CutSide, SlicePosition};
+use svs_session::{Axis, CutSide, SliceLayer};
 use svs_store::SceneStore;
 
 fn distinct(rgba: &[u8]) -> usize {
@@ -24,20 +24,21 @@ fn screenshot_equals_a_direct_render_of_the_same_textures() {
     let gpu = gpu();
     let e = engine(store.clone(), Some(gpu.clone()), options(2, [640, 400]));
     // A cut block, so clipped faces and the volume-sourced top face are exercised.
-    submit(
-        &e,
-        vec![Command::SetCut { axis: Axis::X, side: CutSide::Lo, to: SlicePosition::Index(8) }],
-    );
+    edit(&e, |sc, s| s.set_cut_index(sc, Axis::X, CutSide::Lo, 8));
     let (w, h) = (800, 500);
     let me = std::thread::current().id();
-    let (rgba, meta) = e.screenshot_rgba_with(w, h, None, Duration::from_secs(30)).unwrap();
+    let rgba = e.screenshot_rgba_with(w, h, false, Duration::from_secs(30)).unwrap();
     assert!(store.calls().iter().all(|c| c.thread != me), "the screenshot caller decoded");
     assert_eq!(rgba.len(), (w * h * 4) as usize);
     assert!(distinct(&rgba) > 50, "faces drawn ({} colours)", distinct(&rgba));
-    assert_eq!(meta.revision, e.snapshot().revision);
-    assert_eq!(meta.levels.len(), 3, "three faces: {:?}", meta.levels);
-
     let rec = e.last_screenshot_draw().unwrap();
+    // The drawn planes (those with a piece).
+    let drawn: Vec<_> = (rec.plan.planes.iter())
+        .filter(|pl| rec.plan.pieces.iter().any(|pc| pc.owner == pl.owner))
+        .map(|pl| pl.owner)
+        .collect();
+    assert_eq!(drawn.len(), 3, "three faces: {drawn:?}");
+    assert_eq!(rec.state, e.state(), "drawn for the current state");
     assert_eq!(rec.size, [w, h]);
     // Each side face is two pieces: the level-0 slab and the level-1 rest.
     let side = rec.plan.pieces.iter().filter(|p| !p.surface).count();
@@ -58,10 +59,6 @@ fn screenshot_equals_a_direct_render_of_the_same_textures() {
 
     // With overlays: same scene underneath, overlays on top.
     let with = e.screenshot_rgba(w, h, Duration::from_secs(30)).unwrap();
-    if let Ok(dir) = std::env::var("SVS_ENGINE_PNG_DIR") {
-        let p = std::path::Path::new(&dir).join("engine_screenshot.png");
-        image::save_buffer(&p, &with, w, h, image::ExtendedColorType::Rgba8).unwrap();
-    }
     let changed = with.chunks(4).zip(rgba.chunks(4)).filter(|(a, b)| a != b).count();
     assert!(changed > 1000, "overlays painted {changed} pixels");
 }
@@ -74,14 +71,14 @@ fn ticks_render_the_block_and_report_stats() {
     let (rgba, size) = e.read_frame_rgba().unwrap();
     assert_eq!(size, [480, 320]);
     assert!(distinct(&rgba) > 50);
-    let st = e.status();
-    let fs = &st.frame_stats;
+    let st = e.stats();
+    let fs = &st.frame;
     assert!(fs.complete && fs.values_decoded > 0 && fs.bytes_requested == fs.values_decoded);
     assert!(fs.upload_ms > 0.0 && fs.render_ms > 0.0, "{fs:?}");
     let planes: Vec<&str> = fs.levels.iter().map(|l| l.plane.as_str()).collect();
     // Each side face is two pieces: the level-0 slab and the level-1 rest.
     assert_eq!(planes, ["volume", "face:i_lo", "face:i_lo", "face:j_lo", "face:j_lo", "face:top"]);
-    assert!(st.memory.vram_bytes > 0);
+    assert!(st.vram_bytes > 0);
     let me = std::thread::current().id();
     assert!(store.calls().iter().all(|c| c.thread != me));
 }
@@ -104,40 +101,27 @@ fn seg_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 #[test]
 fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
     use svs_engine::{Face, visible_faces};
-    use svs_session::{CameraPatch, LayersPatch};
     let store = Counting::single();
     let e = engine(store, Some(gpu()), options(2, [640, 400]));
     let g = e.scene().grid;
     let centre = (g.node_world_km([0, 0, 0]) + g.node_world_km(g.shape.map(|n| n - 1))) / 2.0;
-    submit(
-        &e,
-        vec![
-            Command::SetCut { axis: Axis::X, side: CutSide::Hi, to: SlicePosition::Index(22) },
-            Command::SetLayers {
-                layers: LayersPatch {
-                    rupture: Some(false),
-                    hypocentre: Some(false),
-                    ..Default::default()
-                },
-            },
-            Command::SetCamera {
-                camera: CameraPatch {
-                    target_km: Some(centre.to_array()),
-                    yaw_deg: Some(25.0),
-                    pitch_deg: Some(28.0),
-                    distance_km: Some(28.0),
-                    vertical_exaggeration: Some(2.0),
-                    ..Default::default()
-                },
-            },
-        ],
-    );
+    edit(&e, |sc, s| {
+        s.set_cut_index(sc, Axis::X, CutSide::Hi, 22);
+        s.layers.rupture = false;
+        s.layers.hypocentre = false;
+        let cam = &mut s.camera;
+        cam.target_km = centre.to_array();
+        cam.yaw_deg = 25.0;
+        cam.pitch_deg = 28.0;
+        cam.distance_km = 28.0;
+        cam.vertical_exaggeration = 2.0;
+    });
     let (w, h) = (800u32, 500u32);
-    let (rgba, _) = e.screenshot_rgba_with(w, h, None, Duration::from_secs(30)).unwrap();
+    let rgba = e.screenshot_rgba_with(w, h, false, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
     let cam = &rec.state.camera;
     assert_eq!(cam.vertical_exaggeration, 2.0);
-    let cuts = rec.state.block.clamped(g.shape);
+    let cuts = rec.state.cut_indices(e.scene());
     let (a, b) = (
         g.node_world_km(cuts.map(|c| c[0] as usize)),
         g.node_world_km(cuts.map(|c| c[1] as usize)),
@@ -150,7 +134,7 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
             if z { hi.z } else { lo.z },
         )
     };
-    let vis: Vec<Face> = visible_faces(&g, &rec.state.block, cam).iter().map(|f| f.face).collect();
+    let vis: Vec<Face> = visible_faces(&g, cuts, cam).iter().map(|f| f.face).collect();
     let xf = |x: bool| if x { Face::JHi } else { Face::JLo };
     let yf = |y: bool| if y { Face::IHi } else { Face::ILo };
     let zf = |z: bool| if z { Face::Top } else { Face::Bottom };
@@ -186,19 +170,13 @@ fn domain_box_outlines_the_cut_block_and_hides_behind_its_faces_at_ve_two() {
 /// then samples the volume instead of the surface dataset.
 #[test]
 fn face_layer_draws_the_faces_with_vs() {
-    use svs_session::{DisplayPatch, SliceLayer};
     let store = Counting::single();
     let e = engine(store, Some(gpu()), options(2, [640, 400]));
-    let (wave, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
+    let wave = e.screenshot_rgba_with(400, 300, false, Duration::from_secs(30)).unwrap();
     assert!(e.last_screenshot_draw().unwrap().plan.pieces.iter().any(|p| p.surface));
     let layer = SliceLayer::WaveOverVs { wave_opacity: 0.3 };
-    submit(
-        &e,
-        vec![Command::SetDisplay {
-            display: DisplayPatch { face_layer: Some(layer), ..Default::default() },
-        }],
-    );
-    let (vs, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
+    edit(&e, |_, s| s.display.face_layer = layer);
+    let vs = e.screenshot_rgba_with(400, 300, false, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
     assert!(rec.plan.pieces.iter().all(|p| !p.surface));
     // Two pieces (slab and rest) per side face and the top face.
@@ -213,21 +191,13 @@ fn face_layer_draws_the_faces_with_vs() {
 /// a cut top face goes back to the volume.
 #[test]
 fn top_face_draws_the_stored_surface_vs() {
-    use svs_session::{DisplayPatch, SliceLayer};
     use svs_store::StaticField;
     let e = engine(Counting::single(), Some(gpu()), options(2, [640, 400]));
-    submit(
-        &e,
-        vec![
-            Command::SetDisplay {
-                display: DisplayPatch { face_layer: Some(SliceLayer::Vs), ..Default::default() },
-            },
-            Command::SetCamera {
-                camera: svs_session::CameraPatch { pitch_deg: Some(90.0), ..Default::default() },
-            },
-        ],
-    );
-    let (with, _) = e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
+    edit(&e, |_, s| {
+        s.display.face_layer = SliceLayer::Vs;
+        s.camera.pitch_deg = 90.0;
+    });
+    let with = e.screenshot_rgba_with(400, 300, false, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
     let has = |rec: &svs_engine::DrawRecord, f: StaticField| {
         rec.plan.statics.iter().any(|k| k.source == svs_engine::Source::Static(f))
@@ -262,15 +232,11 @@ fn top_face_draws_the_stored_surface_vs() {
     assert_ne!(direct, coarse, "surface Vs must change the top face");
 
     // Cut the top: the face is interior, no surface Vs.
-    submit(
-        &e,
-        vec![Command::SetCut {
-            axis: Axis::Z,
-            side: CutSide::Lo,
-            to: SlicePosition::DeltaNodes(2),
-        }],
-    );
-    e.screenshot_rgba_with(400, 300, None, Duration::from_secs(30)).unwrap();
+    edit(&e, |sc, s| {
+        let lo = s.cut_indices(sc)[2][0];
+        s.set_cut_index(sc, Axis::Z, CutSide::Lo, lo + 2);
+    });
+    e.screenshot_rgba_with(400, 300, false, Duration::from_secs(30)).unwrap();
     let rec = e.last_screenshot_draw().unwrap();
     assert!(!has(&rec, StaticField::SurfaceVs));
 }

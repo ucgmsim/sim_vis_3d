@@ -4,17 +4,16 @@
 //! `-` for stdin; loaded with [`svs_session::spec::load`]), then `--view`, then `--time`,
 //! then each `--set dotted.path=JSON`, then [`ViewState::clamp`]. Clamp notes go to
 //! stderr; `--print-state` writes the clamped canonical state to stdout. The engine starts
-//! headless without a driver thread, from [`ViewState::to_view_state`], while the store
-//! opens beside the GPU device; the screenshot has every overlay the
-//! state's layers allow. Exit 1 on a bad state, store, GPU or timeout error.
+//! headless without a driver thread and without ticking, while the store opens beside the
+//! GPU device; the screenshot waits for its data and has every overlay the state's layers
+//! turn on (the time label never says "loading"). Exit 1 on a bad state, store, GPU or timeout error.
 
 use clap::Args;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use svs_engine::{Engine, EngineOptions};
-use svs_render::overlay::OverlayFlags;
 use svs_session::ViewPreset;
 use svs_session::spec::{self, ViewState};
 
@@ -142,7 +141,7 @@ pub(crate) fn run(args: RenderArgs) -> ExitCode {
     let [w, h] = args.size;
     let options = EngineOptions {
         viewport: args.size,
-        initial_view: Some(state.to_view_state(&scene)),
+        initial_view: Some(state),
         auto_tick: None,
         ..EngineOptions::default()
     };
@@ -150,31 +149,12 @@ pub(crate) fn run(args: RenderArgs) -> ExitCode {
         Ok(e) => e,
         Err(e) => return fail(e),
     };
-    let l = &state.layers;
-    let flags = OverlayFlags {
-        colour_bar: l.colour_bar,
-        compass: l.compass,
-        time: l.time_label,
-        labels: l.labels,
-    };
     let timeout = Duration::from_secs_f64(args.timeout_s.max(0.0));
-    let deadline = Instant::now() + timeout;
-    // Tick (as the driver thread would) until the frame is shown: the time overlay says
-    // "loading" until then.
-    while !engine.status().ready {
-        if Instant::now() >= deadline {
-            engine.shutdown();
-            return fail(format!("timed out after {} s waiting for the data", args.timeout_s));
-        }
-        engine.tick(Instant::now());
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let left = deadline.saturating_duration_since(Instant::now());
-    let shot = engine.screenshot_rgba_with(w, h, Some(flags), left);
+    let shot = engine.screenshot_rgba(w, h, timeout);
     engine.shutdown();
     let rgba = match shot {
-        Ok((rgba, _)) => rgba,
-        Err(e) => return fail(e.message),
+        Ok(rgba) => rgba,
+        Err(e) => return fail(e),
     };
     let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else {
         return fail("screenshot size mismatch");

@@ -3,10 +3,10 @@
 //! zoom towards the cursor). Pure f64 code in world km, testable without a window.
 
 use glam::DVec3;
-use svs_core::{Axis, Camera, NodeGrid, Projection, Ray, SceneInfo};
+use svs_core::{Axis, Camera, Projection, Ray, SceneInfo};
 use svs_engine::piece::{self, Owner, Plane};
 pub use svs_engine::{Face, visible_faces};
-use svs_session::{BlockState, Orientation, ViewState};
+use svs_session::ViewState;
 
 /// What an axis plane's user position means (§3).
 pub(crate) fn axis_meaning(axis: Axis) -> &'static str {
@@ -35,10 +35,10 @@ pub fn user_position_of(axis: Axis, p: DVec3) -> f64 {
 }
 
 /// The user position (km) of a face of the block.
-pub fn face_position_km(grid: &NodeGrid, block: &BlockState, face: Face) -> f64 {
-    let cuts = block.clamped(grid.shape);
+pub fn face_position_km(scene: &SceneInfo, state: &ViewState, face: Face) -> f64 {
+    let cuts = state.cut_indices(scene);
     let a = face.axis();
-    grid.user_position_km(a, cuts[a.index()][usize::from(face.is_hi())] as usize)
+    scene.grid.user_position_km(a, cuts[a.index()][usize::from(face.is_hi())] as usize)
 }
 
 /// What the pointer is over.
@@ -46,8 +46,8 @@ pub fn face_position_km(grid: &NodeGrid, block: &BlockState, face: Face) -> f64 
 pub enum Target {
     /// A block face.
     Face(Face),
-    /// A free slice (by id).
-    Slice(u32),
+    /// A free slice (its index in the state).
+    Slice(usize),
 }
 
 /// A ray hit.
@@ -118,7 +118,7 @@ pub(crate) fn hit_test(
     for p in planes(scene, state, viewport) {
         let (target, prio) = match p.owner {
             Owner::Face(face) => (Target::Face(face), 0),
-            Owner::Slice(n) => (Target::Slice(state.slices[n].id), 1),
+            Owner::Slice(n) => (Target::Slice(n), 1),
         };
         if let Some(t) = hit_rect(ray, &p.outline) {
             let hit = Hit { target, point_km: ray.origin_km + ray.dir * t, outline: p.outline };
@@ -212,8 +212,7 @@ pub(crate) fn zoom_towards(camera: &Camera, ray: &Ray, factor: f64) -> ([f64; 3]
 }
 
 /// The normal (unit world direction) a slice moves along, and its axis.
-pub(crate) fn slice_normal(o: &Orientation) -> (DVec3, Axis) {
-    let (axis, _) = o.axis_index();
+pub(crate) fn slice_normal(axis: Axis) -> (DVec3, Axis) {
     let mut n = DVec3::ZERO;
     n[world_component(axis)] = 1.0;
     (n, axis)

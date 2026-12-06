@@ -1,4 +1,4 @@
-//! Shared fixtures: `SceneInfo` literals and small helpers around `apply`.
+//! Shared fixtures: `SceneInfo` literals.
 
 #![allow(dead_code)]
 
@@ -85,61 +85,4 @@ pub(crate) fn coarse_scene() -> SceneInfo {
     s.frame_times_s = (0..NT / 2).map(|n| 2.0 * DT * (n as f64 + 1.0)).collect();
     s.rupture = None;
     with_grid0(s)
-}
-
-/// The initial snapshot of a scene (revision 0).
-pub(crate) fn snap(scene: &SceneInfo) -> Snapshot {
-    Snapshot { revision: 0, state: ViewState::with_sections(scene), last_origin: Origin::Gui }
-}
-
-/// A batch without `if_revision`.
-pub(crate) fn batch(commands: Vec<Command>) -> CommandBatch {
-    CommandBatch { commands, if_revision: None }
-}
-
-/// Applies commands to a snapshot as the GUI.
-pub(crate) fn run(
-    scene: &SceneInfo,
-    s: &Snapshot,
-    commands: Vec<Command>,
-) -> Result<(Snapshot, Applied), CommandError> {
-    apply(scene, s, Origin::Gui, &batch(commands))
-}
-
-/// Applies and unwraps.
-pub(crate) fn ok(scene: &SceneInfo, s: &Snapshot, commands: Vec<Command>) -> (Snapshot, Applied) {
-    run(scene, s, commands).unwrap_or_else(|e| panic!("refused: {e:?}"))
-}
-
-/// Invariants every reachable state keeps.
-pub(crate) fn check_invariants(scene: &SceneInfo, s: &ViewState) {
-    let shape = scene.grid.shape;
-    for (&[lo, hi], &n) in s.block.cuts.iter().zip(&shape) {
-        assert!(lo <= hi && (hi as usize) < n, "block cuts in range: {:?}", s.block.cuts);
-    }
-    assert!((s.time.frame as usize) < scene.nt().max(1), "frame in range");
-    assert_eq!(s.time.time_s, scene.frame_times_s[s.time.frame as usize], "time_s synced");
-    assert!((MIN_SPEED..=MAX_SPEED).contains(&s.time.speed));
-    assert!(s.time.direction == 1 || s.time.direction == -1);
-    let mut ids: Vec<u32> = s.slices.iter().map(|x| x.id).collect();
-    ids.sort();
-    ids.dedup();
-    assert_eq!(ids.len(), s.slices.len(), "slice ids unique");
-    assert!(ids.iter().all(|&id| id < s.next_slice_id), "next_slice_id above all ids");
-    for sl in &s.slices {
-        match sl.orientation {
-            Orientation::Depth { k } => assert!((k as usize) < shape[2]),
-            Orientation::EastWest { i } => assert!((i as usize) < shape[0]),
-            Orientation::NorthSouth { j } => assert!((j as usize) < shape[1]),
-        }
-        if let SliceLayer::WaveOverVs { wave_opacity } = sl.layer {
-            assert!((0.0..=1.0).contains(&wave_opacity));
-        }
-    }
-    assert!((-90.0..=90.0).contains(&s.camera.pitch_deg));
-    assert!(s.camera.distance_km > 0.0);
-    // Serialisable and round-trips.
-    let text = serde_json::to_string(s).expect("serialises");
-    let back: ViewState = serde_json::from_str(&text).expect("parses");
-    assert_eq!(&back, s, "round trip");
 }

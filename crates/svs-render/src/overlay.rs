@@ -13,23 +13,11 @@
 use crate::{geom, wave_normalisers};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use glam::DVec3;
+use svs_core::Axis;
 use svs_core::colour::{display_spec, vs_normaliser};
 use svs_core::{Luts, Normaliser, Scale, SceneInfo};
 use svs_schema::LutName;
-use svs_session::{Orientation, SliceLayer, Status, ViewState};
-
-/// Which overlays to paint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OverlayFlags {
-    /// Colour bar (bottom-right).
-    pub colour_bar: bool,
-    /// Compass (top-right).
-    pub compass: bool,
-    /// Time label (top-left).
-    pub time: bool,
-    /// Slice labels.
-    pub labels: bool,
-}
+use svs_session::{SliceLayer, ViewState};
 
 /// What the overlays need to know beyond the scene and state.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -79,16 +67,16 @@ pub(crate) fn colour_bar_ticks(n: &Normaliser) -> Vec<(f64, f32)> {
 /// Unit of the displayed `mag`.
 const MAG_UNIT: &str = "m/s";
 
-/// The generated label of a slice ("E–W section 2, grid north 18.0 km").
-pub fn slice_label(scene: &SceneInfo, id: u32, o: &Orientation) -> String {
+/// The generated label of slice number `n` (its index + 1) normal to `axis` at level-0
+/// `index` ("E–W section 2, grid north 18.0 km").
+pub fn slice_label(scene: &SceneInfo, n: usize, axis: Axis, index: u32) -> String {
     let g = &scene.grid;
-    let (axis, index) = o.axis_index();
     let index = index as usize;
     let pos = g.user_position_km(axis, index);
     match axis {
-        svs_core::Axis::Z => format!("depth slice {id}, depth {pos:.1} km"),
-        svs_core::Axis::X => format!("E–W section {id}, grid north {pos:.1} km"),
-        svs_core::Axis::Y => format!("N–S section {id}, grid east {pos:.1} km"),
+        Axis::Z => format!("depth slice {n}, depth {pos:.1} km"),
+        Axis::X => format!("E–W section {n}, grid north {pos:.1} km"),
+        Axis::Y => format!("N–S section {n}, grid east {pos:.1} km"),
     }
 }
 
@@ -107,8 +95,10 @@ pub struct ColourBar {
 
 /// Whether the free surface is drawn with its own dataset (and so its own range): the
 /// surface layer is on, the top face is not cut down and the faces show the wavefield.
-pub(crate) fn surface_shown(state: &ViewState) -> bool {
-    state.layers.surface && state.block.cuts[2][0] == 0 && state.display.face_layer.is_wave()
+pub(crate) fn surface_shown(scene: &SceneInfo, state: &ViewState) -> bool {
+    state.layers.surface
+        && state.cut_indices(scene)[2][0] == 0
+        && state.display.face_layer.is_wave()
 }
 
 /// Whether any visible face or slice shows Vs (alone or under the wave).
@@ -123,7 +113,8 @@ pub(crate) fn vs_shown(state: &ViewState) -> bool {
 pub fn colour_bars(scene: &SceneInfo, state: &ViewState) -> Vec<ColourBar> {
     let (wave, surface) = wave_normalisers(scene, state);
     let spec = display_spec(state.display.kind);
-    let own = state.display.surface_own_range && surface_shown(state) && surface.vmax != wave.vmax;
+    let own =
+        state.display.surface_own_range && surface_shown(scene, state) && surface.vmax != wave.vmax;
     let mut bars = vec![ColourBar {
         lut: spec.lut,
         title: format!("{} ({MAG_UNIT})", spec.label),
@@ -223,13 +214,14 @@ pub fn paint(
     scene: &SceneInfo,
     luts: &Luts,
     state: &ViewState,
-    status: &Status,
-    flags: OverlayFlags,
+    loading: bool,
 ) {
-    paint_with(painter, rect, scene, luts, state, status, flags, &OverlayExtras::default());
+    paint_with(painter, rect, scene, luts, state, loading, &OverlayExtras::default());
 }
 
-/// Paints the overlays into `rect` of `painter`. Deterministic: no hover, no animation.
+/// Paints the overlays the state's layers turn on (`colour_bar`, `compass`, `time_label`,
+/// `labels`, the context layers) into `rect` of `painter`; `loading` (the frame shown is
+/// not yet the state's) paints the time label amber. Deterministic: no hover, no animation.
 /// `luts` are the store's tables (`StoreMeta::luts`; `SceneInfo` carries none).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_with(
@@ -238,10 +230,10 @@ pub fn paint_with(
     scene: &SceneInfo,
     luts: &Luts,
     state: &ViewState,
-    status: &Status,
-    flags: OverlayFlags,
+    loading: bool,
     extras: &OverlayExtras,
 ) {
+    let l = &state.layers;
     let text = Color32::from_gray(235);
     let font = FontId::proportional(13.0);
     let shadow = Color32::from_black_alpha(160);
@@ -250,25 +242,25 @@ pub fn paint_with(
         painter.text(pos, align, s, font.clone(), c);
     };
 
-    if flags.time {
+    if l.time_label {
         let nt = scene.nt();
         let mut t = format!(
             "t = {:.2} s (frame {}/{})",
-            state.time.time_s,
-            state.time.frame,
+            state.time_s,
+            state.frame(scene),
             nt.saturating_sub(1)
         );
         if let Some(b) = extras.envelope_badge() {
             t.push_str(" · ");
             t.push_str(&b);
         }
-        let amber = status.shown_frame != state.time.frame;
+        let amber = loading;
         let c = if amber { Color32::from_rgb(255, 191, 0) } else { text };
         let s = if amber { format!("{t} loading") } else { t };
         label(rect.left_top() + Vec2::new(10.0, 10.0), Align2::LEFT_TOP, &s, c);
     }
 
-    if flags.colour_bar {
+    if l.colour_bar {
         let (w, h) = (16.0, 200.0);
         let mut right_edge = rect.right() - 74.0;
         for bar in colour_bars(scene, state) {
@@ -323,7 +315,7 @@ pub fn paint_with(
         }
     }
 
-    if flags.compass {
+    if l.compass {
         let names = [("map N", Color32::from_rgb(230, 80, 70)), ("map E", text)];
         let size = names
             .iter()
@@ -347,19 +339,19 @@ pub fn paint_with(
         }
     }
 
-    if flags.labels {
+    if l.labels {
         let size = [rect.width().max(1.0) as u32, rect.height().max(1.0) as u32];
-        for s in state.slices.iter().filter(|s| s.visible) {
-            let (axis, index) = s.orientation.axis_index();
-            let index = index as usize;
-            let q = geom::axis_quad(&scene.grid, axis, index);
+        for (n, s) in state.slices.iter().enumerate().filter(|(_, s)| s.visible) {
+            let Some((axis, index)) = s.axis_index(scene) else { continue };
+            let label_n = n + 1;
+            let q = geom::axis_quad(&scene.grid, axis, index as usize);
             let corner = q.corner + q.edge_y;
             let (px, visible) = state.camera.project(size, corner.to_array());
             if !visible {
                 continue;
             }
             let text_s =
-                s.label.clone().unwrap_or_else(|| slice_label(scene, s.id, &s.orientation));
+                s.label.clone().unwrap_or_else(|| slice_label(scene, label_n, axis, index));
             let pos = rect.left_top() + Vec2::new(px[0] as f32 + 4.0, px[1] as f32 + 2.0);
             label(pos, Align2::LEFT_TOP, &text_s, text);
         }
@@ -435,7 +427,7 @@ struct LabelKey {
 impl LabelKey {
     fn of(painter: &egui::Painter, scene: &SceneInfo, state: &ViewState, size: [u32; 2]) -> Self {
         let mut state = state.clone();
-        state.time = Default::default();
+        state.time_s = 0.0;
         LabelKey {
             context: scene.context.clone(),
             topography: scene.topography.clone(),

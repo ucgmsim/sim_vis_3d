@@ -12,6 +12,7 @@ name = "svs"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 svs-core.workspace = true
 svs-session.workspace = true
 svs-store.workspace = true

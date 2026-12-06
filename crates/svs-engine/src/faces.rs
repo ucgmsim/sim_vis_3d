@@ -7,7 +7,7 @@
 
 use glam::DVec3;
 use svs_core::{Axis, Camera, NodeGrid, Projection};
-use svs_session::{BlockState, CutSide, Orientation};
+use svs_session::CutSide;
 
 /// A face is front-facing when (eye − p)·n exceeds this (km), or for orthographic
 /// views when −forward·n exceeds it, so a face seen exactly edge-on (map view, pitch 90°,
@@ -104,10 +104,14 @@ pub struct BlockBox {
 }
 
 impl BlockBox {
-    /// The block of `block` on `grid`. The box runs between node positions (not the
-    /// cell box), so the faces close exactly.
-    pub fn of(grid: &NodeGrid, block: &BlockState) -> BlockBox {
-        let cuts = block.clamped(grid.shape);
+    /// The block of level-0 cut indices `cuts` (`[lo, hi]` along `[i, j, k]`, clamped here)
+    /// on `grid`. The box runs between node positions (not the cell box), so the faces
+    /// close exactly.
+    pub fn of(grid: &NodeGrid, cuts: [[u32; 2]; 3]) -> BlockBox {
+        let cuts = [0, 1, 2].map(|a| {
+            let hi = cuts[a][1].min(grid.shape[a].saturating_sub(1) as u32);
+            [cuts[a][0].min(hi), hi]
+        });
         let a = grid.node_world_km(cuts.map(|c| c[0] as usize));
         let b = grid.node_world_km(cuts.map(|c| c[1] as usize));
         BlockBox { cuts, lo_km: a.min(b), hi_km: a.max(b) }
@@ -139,8 +143,8 @@ pub struct FacePlane {
 
 /// The faces of the cut block whose outward normal points at the camera (at most three),
 /// in [`Face::ALL`] order. None when the eye is inside the block.
-pub fn visible_faces(grid: &NodeGrid, block: &BlockState, camera: &Camera) -> Vec<FacePlane> {
-    let b = BlockBox::of(grid, block);
+pub fn visible_faces(grid: &NodeGrid, cuts: [[u32; 2]; 3], camera: &Camera) -> Vec<FacePlane> {
+    let b = BlockBox::of(grid, cuts);
     let eye = camera.eye_km();
     let (_, _, forward) = camera.basis();
     let ortho = matches!(camera.projection, Projection::Orthographic { .. });
@@ -185,16 +189,16 @@ fn face_corners(face: Face, lo: DVec3, hi: DVec3) -> [DVec3; 4] {
 /// from a camera outside (never requested).
 pub fn slice_hidden_by_block(
     grid: &NodeGrid,
-    block: &BlockState,
+    cuts: [[u32; 2]; 3],
     camera: &Camera,
-    orientation: &Orientation,
+    axis: Axis,
+    index: u32,
 ) -> bool {
-    let b = BlockBox::of(grid, block);
+    let b = BlockBox::of(grid, cuts);
     let ortho = matches!(camera.projection, Projection::Orthographic { .. });
     if !ortho && b.contains(camera.eye_km()) {
         return false;
     }
-    let (axis, index) = orientation.axis_index();
     let a = axis.index();
     let index = index.min(grid.shape[a].saturating_sub(1) as u32);
     (b.cuts[a][0]..=b.cuts[a][1]).contains(&index)

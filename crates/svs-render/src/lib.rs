@@ -1083,8 +1083,8 @@ impl Renderer {
             viewport: [size[0] as f32, size[1] as f32, 1.0 / size[0] as f32, 1.0 / size[1] as f32],
             params: [
                 camera.exaggeration() as f32,
-                state.time.time_s as f32,
-                ((state.time.time_s - self.slip_t0_dt.0) / self.slip_t0_dt.1) as f32,
+                state.time_s as f32,
+                ((state.time_s - self.slip_t0_dt.0) / self.slip_t0_dt.1) as f32,
                 LINE_DEPTH_PULL,
             ],
         };

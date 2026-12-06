@@ -7,14 +7,9 @@ mod common;
 fn overlays_paint_shapes_deterministically() {
     let store = common::single_store();
     let scene = svs_store::scene_info(&*store);
-    let state = svs_session::ViewState::with_sections(&scene);
-    let status = svs_session::Status::default();
-    let flags = svs_render::overlay::OverlayFlags {
-        colour_bar: true,
-        compass: true,
-        time: true,
-        labels: true,
-    };
+    let mut state = common::with_sections(&scene);
+    let l = &mut state.layers;
+    (l.colour_bar, l.compass, l.time_label, l.labels) = (true, true, true, true);
     let run = || {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -22,7 +17,7 @@ fn overlays_paint_shapes_deterministically() {
             let painter = ctx.layer_painter(egui::LayerId::background());
             let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
             let luts = &svs_store::SceneStore::meta(&*store).luts;
-            svs_render::overlay::paint(&painter, rect, &scene, luts, &state, &status, flags);
+            svs_render::overlay::paint(&painter, rect, &scene, luts, &state, false);
         });
         {
             out.textures_delta.clear();
@@ -39,7 +34,7 @@ fn overlays_paint_shapes_deterministically() {
     assert!(a > 256 * 4, "colour bar alone is 256 rects; got {a} vertices");
     assert_eq!(a, run());
     assert_eq!(
-        svs_render::overlay::slice_label(&scene, 2, &svs_session::Orientation::EastWest { i: 10 }),
+        svs_render::overlay::slice_label(&scene, 2, svs_session::Axis::X, 10),
         "E–W section 2, grid north 8.0 km"
     );
 }
@@ -97,9 +92,9 @@ fn colour_bars_name_their_ranges_and_add_vs() {
     assert!(b.left.is_none() && b.right.1.is_none(), "{b:?}");
     // A cut-down top face is no longer the surface: one range.
     s.display.surface_own_range = true;
-    s.block.cuts[2][0] = 3;
+    common::cut_at(&scene, &mut s, 2, 0, 3);
     assert!(colour_bars(&scene, &s)[0].left.is_none());
-    s.block.cuts[2][0] = 0;
+    common::cut_at(&scene, &mut s, 2, 0, 0);
     // Vs on the faces, or under the wave on a slice: a second, Vs bar.
     s.display.face_layer = SliceLayer::Vs;
     let bars = colour_bars(&scene, &s);
@@ -108,7 +103,7 @@ fn colour_bars_name_their_ranges_and_add_vs() {
     assert!(bars[1].right.0.len() >= 2 && bars[1].title.starts_with("Vs"));
     assert!(bars[0].left.is_none(), "the top face shows Vs, not the surface");
     s.display.face_layer = SliceLayer::Wave;
-    let mut sl = ViewState::with_sections(&scene).slices[0].clone();
+    let mut sl = common::with_sections(&scene).slices[0].clone();
     sl.layer = SliceLayer::WaveOverVs { wave_opacity: 0.5 };
     s.slices = vec![sl];
     assert_eq!(colour_bars(&scene, &s).len(), 2);

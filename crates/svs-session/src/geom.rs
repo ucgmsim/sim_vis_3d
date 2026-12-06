@@ -1,10 +1,10 @@
-//! Grid facts the reducer needs (DESIGN.md §3), on [`SceneInfo`].
+//! The snapping helpers `clamp` uses (DESIGN.md §3), on [`SceneInfo`].
 //!
 //! The §3 formulas (rounding, clamping, node positions) come from svs-core
 //! (`NodeGrid::{index_from_user, plane_index, fractional_index, try_user_position_km,
 //! node_world_km}`), golden-tested against
 //! Python. What stays here is what svs-core does not offer:
-//! - whether a rounded index was clamped (svs-core clamps silently; the reducer must
+//! - whether a rounded index was clamped (svs-core clamps silently; `clamp` and the edits
 //!   report clamps as notes);
 //! - the domain box, its centre and radius;
 //! - snapping a time to a frame (`SceneInfo` has frame times, svs-core no snapping).
@@ -51,9 +51,9 @@ fn was_clamped(u: f64, index: usize) -> bool {
 
 /// User position (km) of an axis plane (svs-core `user_position_km` at level 0).
 ///
-/// Uses the checked `try_user_position_km`. The reducer only ever holds clamped
+/// Uses the checked `try_user_position_km`. Clamped states only ever hold clamped
 /// indices, so the unchecked fallback (svs-core's linear extrapolation) is unreachable
-/// from reduced states; it exists so this function stays total.
+/// from them; it exists so this function stays total.
 pub(crate) fn user_position_km(scene: &SceneInfo, axis: Axis, index: u32) -> f64 {
     let i = index as usize;
     // A multi-grid scene's k is the stacked scene layer; its depth is the owning

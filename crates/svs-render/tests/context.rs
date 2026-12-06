@@ -5,10 +5,10 @@ mod common;
 
 use common::*;
 use glam::DVec3;
-use svs_core::{LineKind, PlaceKind};
+use svs_core::{Axis, LineKind, PlaceKind};
 use svs_render::FrameView;
 use svs_render::context::{self as cx, LIFT_KM};
-use svs_session::{Orientation, SliceLayer, ViewState};
+use svs_session::{SliceLayer, ViewState};
 use svs_store::SceneStore;
 
 fn fixture(hill: bool) -> Fixture {
@@ -22,7 +22,7 @@ fn context(fx: &Fixture) -> std::sync::Arc<svs_core::Context> {
 
 /// The relief top face with every context layer of `Layers::default()` on.
 fn context_state(fx: &Fixture) -> ViewState {
-    let mut s = bare_state(&fx.scene, &[(Orientation::Depth { k: 0 }, SliceLayer::Relief)]);
+    let mut s = bare_state(&fx.scene, &[(Axis::Z, 0, SliceLayer::Relief)]);
     let d = svs_session::Layers::default();
     s.layers.towns = d.towns;
     s.layers.stations = d.stations;
@@ -225,7 +225,7 @@ fn cuts_remove_lines_and_labels() {
     // Cut the east part away at X = 9 km (j index of the node nearest 9 km).
     let g = fx.scene.grid;
     let j = ((9.0 * 1000.0 - g.origin_m[1]) / g.h_m[1]).round() as u32;
-    state.block.cuts[1][1] = j;
+    cut_at(&fx.scene, &mut state, 1, 1, j);
     let x_cut = g.node_world_km([0, j as usize, 0]).x;
     let l = lists(&fx, &state, &cam, size);
     assert!(!l.lines.is_empty());
@@ -237,7 +237,7 @@ fn cuts_remove_lines_and_labels() {
     assert!(!names.iter().any(|n| n == "Wānaka"), "{names:?}");
     assert!(names.iter().any(|n| n == "Glenorchy"), "{names:?}");
     // The top cut down: nothing is draped.
-    state.block.cuts[2][0] = 2;
+    cut_at(&fx.scene, &mut state, 2, 0, 2);
     let l = lists(&fx, &state, &cam, size);
     assert!(l.lines.is_empty() && l.places.is_empty());
     assert!(labels(&fx.scene, &state, size).is_empty());
@@ -290,18 +290,15 @@ fn save_sample(name: &str, img: &Image) {
 fn painted_texts(fx: &Fixture, state: &ViewState) -> Vec<String> {
     let scene = &fx.scene;
     let ctx = egui::Context::default();
-    let flags = svs_render::overlay::OverlayFlags {
-        colour_bar: false,
-        compass: false,
-        time: false,
-        labels: false,
-    };
+    // The context only: no colour bar, compass, time or slice labels.
+    let mut state = state.clone();
+    let l = &mut state.layers;
+    (l.colour_bar, l.compass, l.time_label, l.labels) = (false, false, false, false);
     let luts = fx.luts();
-    let status = svs_session::Status::default();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         let painter = ui.ctx().layer_painter(egui::LayerId::background());
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
-        svs_render::overlay::paint(&painter, rect, scene, luts, state, &status, flags);
+        svs_render::overlay::paint(&painter, rect, scene, luts, &state, false);
     });
     out.textures_delta.clear();
     let mut texts: Vec<String> = out
@@ -350,8 +347,7 @@ fn label_cache_invalidation() {
     assert_eq!(stats(), (h0 + 1, m0 + 1), "same inputs: a hit");
 
     let mut later = state.clone();
-    later.time.frame += 1;
-    later.time.time_s += 0.1;
+    later.set_frame(&fx.scene, later.frame(&fx.scene) + 1);
     assert_eq!(labels(&fx.scene, &later, size), first);
     assert_eq!(stats(), (h0 + 2, m0 + 1), "the time does not invalidate");
 
